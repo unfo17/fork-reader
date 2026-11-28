@@ -44,6 +44,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     required this.onPage,
     required this.onAction,
     required this.onTap,
+    required this.onPlainPageTap,
     required this.onUserNavigation,
     required this.onPageTurn,
     required this.onAnnotation,
@@ -106,6 +107,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
   final ValueChanged<int> onPage;
   final void Function(String action, String text) onAction;
   final ValueChanged<Offset> onTap;
+  final bool Function(Offset position) onPlainPageTap;
   final VoidCallback onUserNavigation;
   final VoidCallback onPageTurn;
   final ValueChanged<String> onAnnotation;
@@ -954,6 +956,11 @@ class ReadiumReaderBridge extends ChangeNotifier {
           if (!await _landFrame(destination ?? origin, publish: false)) {
             throw StateError('阅读位置未能恢复');
           }
+          if (controls.value && !_disposed) {
+            // Keep the visible page in place until the restored viewport has
+            // reached Android's rendered surface, even when the menu opens.
+            await native.invokeMethod<void>('present');
+          }
           if (destination != null) turns.previewHandedOff();
         }
       }
@@ -1077,6 +1084,12 @@ class ReadiumReaderBridge extends ChangeNotifier {
       anchor: pixels['anchor'] as String?,
       returnBottoms: (pixels['returnBottoms'] as List?)?.cast<double>() ?? const [],
       sampled: pixels['sampled'] == true,
+      nativeTapRegions: (pixels['nativeTapRegions'] as List?)?.map((entry) {
+        final r = (entry as List).cast<num>();
+        return Rect.fromLTRB(
+          r[0].toDouble(), r[1].toDouble(), r[2].toDouble(), r[3].toDouble(),
+        );
+      }).toList(),
     );
     return frame;
   }
@@ -1761,6 +1774,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
       refreshRateLimit: _refreshRateLimit,
       onPrioritize: _interruptPreview,
       canWarm: () => !controls.value && !_paletteApplying,
+      onPlainPageTap: onPlainPageTap,
       onTurnAvailable: _continueHeldDrag,
       replayTap: (point) => native.invokeMethod<void>('tap', {'x': point.dx, 'y': point.dy}),
       replayPress: Platform.isAndroid

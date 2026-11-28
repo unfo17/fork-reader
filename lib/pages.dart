@@ -6176,6 +6176,23 @@ class _ReaderPageState extends State<ReaderPage>
     _toggleChrome();
   }
 
+  TapUpDetails _readerTapDetails(Offset point) {
+    final box = context.findRenderObject() as RenderBox?;
+    return TapUpDetails(
+      globalPosition: point,
+      localPosition: box?.globalToLocal(point) ?? point,
+      kind: PointerDeviceKind.touch,
+    );
+  }
+
+  bool _tapRetainedPage(Offset point) {
+    if (!_ready || _activityOverlays.isNotEmpty || _selection.value) return false;
+    final details = _readerTapDetails(point);
+    if (_contentTapDirection(details) != 0 && !_autoRunning) return false;
+    _contentTap(details);
+    return true;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -6257,16 +6274,8 @@ class _ReaderPageState extends State<ReaderPage>
         onAnnotation: _nativeOpenAnnotation,
         onSelection: _nativeSelected,
         onSelectionEnd: _nativeSelectionEnded,
-        onTap: (point) {
-          final box = context.findRenderObject() as RenderBox?;
-          _contentTap(
-            TapUpDetails(
-              globalPosition: point,
-              localPosition: box?.globalToLocal(point) ?? point,
-              kind: PointerDeviceKind.touch,
-            ),
-          );
-        },
+        onTap: (point) => _contentTap(_readerTapDetails(point)),
+        onPlainPageTap: _tapRetainedPage,
         onUserNavigation: () {
           _stopAutoScroll();
           _suspendListeningFollow();
@@ -7442,7 +7451,7 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   void _nativeChromeMotionChanged(AnimationStatus status) {
-    _readium?.turns.setChromeAnimating(status.isAnimating);
+    _readium?.turns.setChromeOpen(status != AnimationStatus.dismissed);
   }
 
   void _scheduleChromeHint() {

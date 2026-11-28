@@ -28,11 +28,14 @@ class ReadiumLoadingIndicator extends StatelessWidget {
 class ReadiumPageFrame {
   ReadiumPageFrame(this.image, this.location, this.bands, this.paper, {
     this.anchor, this.returnBottoms = const [], this.sampled = false,
+    this.nativeTapRegions,
   });
   final ui.Image image;
   final String location;
   final List<Rect> bands;
   final List<double> returnBottoms;
+  /// Bounds in page fractions. Null means the navigator must handle every tap.
+  final List<Rect>? nativeTapRegions;
   final Color paper;
   final String? anchor;
   final bool sampled;
@@ -290,7 +293,7 @@ class ReadiumPageTurnController {
   Future<void> freezeForRoute() async => _owner?._freezeForRoute();
   Future<void> thawAfterRoute() async => _owner?._thawAfterRoute();
   void setOverlayOpen(bool open) => _owner?._setOverlayOpen(open);
-  void setChromeAnimating(bool animating) => _owner?._setChromeAnimating(animating);
+  void setChromeOpen(bool open) => _owner?._setChromeOpen(open);
   void setSelectionActive(bool active) => _owner?._setSelectionActive(active);
   void setNativeContact(bool active) => _owner?._setNativeContact(active);
 
@@ -335,6 +338,7 @@ class ReadiumPageSurface extends StatefulWidget {
     this.coverInitialEntry = false,
     this.captureEntry,
     this.replayTap,
+    this.onPlainPageTap,
     this.replayPress,
     this.onRetainedDrag,
     this.refreshRateLimit = 0,
@@ -356,6 +360,7 @@ class ReadiumPageSurface extends StatefulWidget {
   final bool coverInitialEntry;
   final Future<ReadiumPageFrame?> Function()? captureEntry;
   final Future<void> Function(Offset fraction)? replayTap;
+  final bool Function(Offset globalPosition)? onPlainPageTap;
   final Future<void> Function(String phase, Offset fraction)? replayPress;
   final ValueChanged<Map<String, dynamic>>? onRetainedDrag;
   final Future<bool> Function(int direction)? canTurn;
@@ -417,7 +422,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
   bool _previewHandedOff = false;
   bool _preparationInterrupted = false, _routePaused = false;
   bool _overlayOpen = false;
-  bool _chromeAnimating = false;
+  bool _chromeOpen = false;
   bool _selectionActive = false, _nativeContact = false, _retainedContact = false;
   bool get _inputActive => _selectionActive || _nativeContact || _retainedContact;
   ReadiumPageFrame? _routeCover;
@@ -426,6 +431,9 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
   Duration? _nextDragTick;
   bool _shapeChanged = false;
   bool get _entering => _coverInitialEntry || _returnFrame != null;
+  bool get _mayPrepareSpeculatively =>
+      !_preparationInterrupted && !_overlayOpen && !_chromeOpen &&
+      !_inputActive && widget.canWarm?.call() != false;
 
   double _visualDirection(int direction) =>
       (widget.rightToLeft || widget.preferences.mode == ReaderMode.vertical
@@ -443,10 +451,10 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     }
   }
 
-  void _setChromeAnimating(bool animating) {
-    if (animating == _chromeAnimating) return;
-    _chromeAnimating = animating;
-    if (animating) {
+  void _setChromeOpen(bool open) {
+    if (open == _chromeOpen) return;
+    _chromeOpen = open;
+    if (open) {
       _warmTimer?.cancel();
       if (!_busy && _preparing != null) widget.onPrioritize?.call();
     } else {
@@ -482,7 +490,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
       _warmLater();
     } else {
       unawaited(warming.whenComplete(() {
-        if (mounted && !_overlayOpen && !_chromeAnimating) _warmLater();
+        if (mounted && !_overlayOpen && !_chromeOpen) _warmLater();
       }));
     }
   }
@@ -670,6 +678,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
 
   Future<void> _prepareNeighbors(ReadiumPageFrame origin, {int? requiredDirection}) async {
     if (widget.preview == null) return;
+    if (requiredDirection == null && !_mayPrepareSpeculatively) return;
     if (requiredDirection != null &&
         (_neighbors.containsKey(requiredDirection) || _edges.contains(requiredDirection))) return;
     final key = widget.frameKey;
@@ -738,9 +747,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
       }
       for (final run in runs) {
         if (!mounted || key != widget.frameKey || _routePaused ||
-            (requiredDirection == null &&
-                (_preparationInterrupted || _overlayOpen || _chromeAnimating ||
-                    _inputActive))) break;
+            (requiredDirection == null && !_mayPrepareSpeculatively)) break;
         final missing = <int>[];
         for (final offset in run) {
           if (offset.abs() > 1 && _edges.contains(offset.sign)) _edges.add(offset);
@@ -773,17 +780,34 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     }
   }
 
+  ReadiumPageFrame? get _restingInputFrame {
+    if (!_sceneCoversPage) return _previewCover ?? _presented;
+    if (_overlaps case [..., final last]) {
+      return last.committed && last.clock.isCompleted ? last.target : null;
+    }
+    return _primaryCommit && _clock.isCompleted ? _to : null;
+  }
+
   Future<void> _replayPreviewTap(Offset position) async {
-    if (widget.replayTap == null || _busy) return;
-    final key = widget.frameKey;
     final box = context.findRenderObject();
-    if (box is! RenderBox || !box.hasSize) return;
+    if (box is! RenderBox || !box.hasSize || box.size.isEmpty) return;
     final fraction = Offset(position.dx / box.size.width, position.dy / box.size.height);
-    _prioritizeTurn(_dragDirection);
+    final regions = _restingInputFrame?.nativeTapRegions;
+    if (!_selectionActive && !_routePaused && !_overlayOpen &&
+        regions != null && !regions.any((region) => region.contains(fraction)) &&
+        widget.onPlainPageTap?.call(box.localToGlobal(position)) == true) return;
+
+    final replayTap = widget.replayTap;
+    if (replayTap == null || _busy) return;
+    final key = widget.frameKey;
+    _stopReturnAnimation();
+    if (!_preparationInterrupted && _preparing != null) widget.onPrioritize?.call();
+    _preparationInterrupted = true;
+    _warmTimer?.cancel();
     try {
       await _preparing;
-      if (!mounted || _busy || key != widget.frameKey) return;
-      await widget.replayTap!(fraction);
+      if (!mounted || _busy || _overlayOpen || _routePaused || key != widget.frameKey) return;
+      await replayTap(fraction);
     } finally {
       _preparationInterrupted = false;
       if (mounted) _warmLater();
@@ -1358,9 +1382,8 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
   void _warmLater() {
     _warmTimer?.cancel();
     _warmTimer = Timer(Duration(milliseconds: _cached == null ? 48 : 32), () async {
-      if (!mounted || _busy || _warming || _routePaused || _overlayOpen ||
-          _chromeAnimating || _entering || _inputActive ||
-          _preparationInterrupted || widget.canWarm?.call() == false) return;
+      if (!mounted || _busy || _warming || _routePaused || _entering ||
+          !_mayPrepareSpeculatively) return;
       if (MediaQuery.disableAnimationsOf(context) ||
           (_cached != null && (widget.preview == null || _windowComplete)) ||
           !widget.preferences.mode.paginated || widget.preferences.pageEffect == ReaderPageEffect.none) {
@@ -1965,14 +1988,15 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
         Positioned.fill(
           key: const ValueKey('readium-retained-input'),
           child: IgnorePointer(
-            ignoring: _previewCover == null &&
+            ignoring: _previewCover == null && _presented == null &&
                 !(_sceneCoversPage && widget.onRetainedDrag != null),
             child: _ReadiumRetainedInput(
               onDrag: widget.onRetainedDrag,
-              onTap: widget.replayTap != null && _previewCover != null
+              onTap: widget.replayTap != null
                   ? (position) => unawaited(_replayPreviewTap(position))
                   : null,
-              onHold: widget.replayPress != null && _previewCover != null && !_sceneCoversPage
+              onHold: widget.replayPress != null &&
+                      (_previewCover != null || _presented != null) && !_sceneCoversPage
                   ? _holdPreviewPress
                   : null,
               selectionActive: _selectionActive,

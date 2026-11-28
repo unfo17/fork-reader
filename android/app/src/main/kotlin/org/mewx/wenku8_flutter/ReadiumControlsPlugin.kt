@@ -88,6 +88,10 @@ class ReadiumControlsPlugin : FlutterPlugin {
                                 call.argument<Boolean>("stable") == true,
                                 call.argument<Boolean>("waitForPaint") != false,
                             ))
+                            "present" -> {
+                                ReadiumReader.appAwaitPagePresentation()
+                                result.success(null)
+                            }
                             "tap" -> { ReadiumReader.appReplayTap(call.argument<Double>("x") ?: 0.5, call.argument<Double>("y") ?: 0.5); result.success(null) }
                             "press" -> {
                                 ReadiumReader.appReplayPress(call.argument<String>("phase") ?: "",

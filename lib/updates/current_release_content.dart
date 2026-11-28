@@ -6,8 +6,8 @@ class ReleaseSection {
   final List<String> items;
 }
 
-const _opening = '展开阅读控件、目录或阅读设置时，正文保留原来的尺寸、分行和阅读位置。';
-const _readerPalette = '阅读菜单覆盖在实时书页上，Android 正文边距按固定的系统安全区域计算。';
+const _opening = 'Android EPUB 的阅读菜单更早响应点按，正在预载相邻页时也能展开。';
+const _readerPalette = '暂停菜单展开时的预载，保留当前书页直到 Readium 恢复绘制。';
 const _androidInstall = '已安装本仓库固定签名版的 Android 用户可以直接覆盖更新，书籍和阅读记录会保留。';
 
 const publicReleaseNotes =
