@@ -653,8 +653,8 @@ object ReadiumReader :
             root.setBackgroundColor(color)
     }
 
-    fun appSetViewportInsets(top: Double, bottom: Double, minimumStatus: Double) =
-        currentReaderWidget?.setAppViewportInsets(top, bottom, minimumStatus)
+    fun appSetViewportInsets(left: Double, top: Double, right: Double, bottom: Double) =
+        currentReaderWidget?.setAppViewportInsets(left, top, right, bottom)
 
     fun appOwnsPageGestures(): Boolean = appSelectionToolbar &&
         epubNavigator != null && epubNavigator?.preferences?.scroll != true &&
@@ -677,8 +677,6 @@ object ReadiumReader :
         val locator = appPageKeyJson() ?: return null
         val viewport = appVisualPageState()?.get("key") ?: return null
         val rootSize = root.width to root.height
-        val recordTapRegions = !appIsFixedLayout()
-        val traceTapRegions = android.util.Log.isLoggable("ReadiumControlTiming", android.util.Log.DEBUG)
         kotlinx.coroutines.withTimeoutOrNull(80) {
             kotlinx.coroutines.suspendCancellableCoroutine<Unit> { c ->
                 view.postVisualStateCallback(System.nanoTime(), object : android.webkit.WebView.VisualStateCallback() {
@@ -755,42 +753,8 @@ object ReadiumReader :
                             }
                         }
                         var color=getComputedStyle(document.documentElement).backgroundColor.match(/[\d.]+/g)||[255,255,255];
-                        // A retained page can handle a tap on ordinary text in
-                        // Flutter. Links, illustrations and authored controls
-                        // still need the live navigator's hit testing.
-                        var tapsUnavailable;
-                        function nativeTapRegions(){
-                            if(!$recordTapRegions){tapsUnavailable='fixed layout';return null;}
-                            if(Array.from(document.querySelectorAll('script')).some(function(script){
-                                if(script.getAttribute('$APP_INJECTED_SCRIPT')==='true')return false;
-                                return !/\/readium\/scripts\/readium-(reflowable|fixed)\.js(?:[?#]|$)/.test(script.src||'');
-                            })){tapsUnavailable='publisher scripts';return null;}
-                            var visual=window.visualViewport;
-                            var vw=visual?visual.width:w,vh=visual?visual.height:h;
-                            var x=visual?visual.offsetLeft:0,y=visual?visual.offsetTop:0;
-                            if(!vw||!vh){tapsUnavailable='empty viewport';return null;}
-                            var targets=document.querySelectorAll(
-                                'a,img,image,svg,video,audio,canvas,iframe,object,embed,area,button,input,textarea,'+
-                                'select,option,label,details,summary,[tabindex],[contenteditable],[role="button"],[role="link"],'+
-                                '[data-activable],[data-group="wenku-annotations"] [data-style] > *,'+
-                                '[onclick],[onmousedown],[onmouseup],[ontouchstart],[ontouchend],[onpointerdown],[onpointerup]');
-                            if(targets.length>512){tapsUnavailable='too many targets';return null;}
-                            var regions=[];
-                            for(var target of targets){
-                                for(var rect of target.getClientRects()){
-                                    if(rect.width<=0||rect.height<=0||rect.right<=x||rect.left>=x+vw||
-                                        rect.bottom<=y||rect.top>=y+vh)continue;
-                                    if(regions.length>=128){tapsUnavailable='too many regions';return null;}
-                                    regions.push([Math.max(0,rect.left-x-4)/vw,Math.max(0,rect.top-y-4)/vh,
-                                        Math.min(vw,rect.right-x+4)/vw,Math.min(vh,rect.bottom-y+4)/vh]);
-                                }
-                            }
-                            return regions;
-                        }
-                        var tapRegions=nativeTapRegions();
                         return JSON.stringify({gaps:gaps,color:color.slice(0,3).map(Number),geometry:geometry(),
-                            imageOnly:imageOnly,nativeTapRegions:tapRegions,
-                            tapsUnavailable:$traceTapRegions?tapsUnavailable:undefined});
+                            imageOnly:imageOnly});
                     })();
                 """.trimIndent()) { value -> if (c.isActive) c.resumeWith(Result.success(value)) }
             }
@@ -801,23 +765,6 @@ object ReadiumReader :
         val geometry = info.getJSONObject("geometry")
         val rootPosition = IntArray(2).also(root::getLocationInWindow)
         val pagePosition = IntArray(2).also(view::getLocationInWindow)
-        val left = pagePosition[0] - rootPosition[0]
-        val top = pagePosition[1] - rootPosition[1]
-        val nativeTapRegions = info.optJSONArray("nativeTapRegions")?.let { regions ->
-            List(regions.length()) { index ->
-                val rect = regions.getJSONArray(index)
-                listOf(
-                    (left + rect.getDouble(0) * view.width) / root.width,
-                    (top + rect.getDouble(1) * view.height) / root.height,
-                    (left + rect.getDouble(2) * view.width) / root.width,
-                    (top + rect.getDouble(3) * view.height) / root.height,
-                )
-            }
-        }
-        if (traceTapRegions) {
-            val summary = nativeTapRegions?.size?.toString() ?: info.optString("tapsUnavailable")
-            android.util.Log.d("ReadiumControlTiming", "nativeTapRegions $summary")
-        }
         val visibleLocator = appLocatorAtGeometry(locator, view, geometry)
         val color = info.getJSONArray("color")
         val paper = fixedLayoutPaper ?: android.graphics.Color.rgb(color.getInt(0), color.getInt(1), color.getInt(2))
@@ -914,8 +861,7 @@ object ReadiumReader :
                     "color" to listOf(android.graphics.Color.red(paper), android.graphics.Color.green(paper), android.graphics.Color.blue(paper)),
                     "locator" to visibleLocator, "identity" to identity,
                     "anchor" to JSONObject().put("locator", JSONObject(visibleLocator)).put("geometry", geometry)
-                        .put("x", geometry.getDouble("x")).put("y", geometry.getDouble("y")).toString()) +
-                    (nativeTapRegions?.let { mapOf("nativeTapRegions" to it) } ?: emptyMap())
+                        .put("x", geometry.getDouble("x")).put("y", geometry.getDouble("y")).toString())
             }
         } finally { bitmap.recycle() }
     }

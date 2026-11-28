@@ -731,7 +731,11 @@ class EpubReaderFragment :
                 override fun onTap(event: TapEvent): Boolean {
                     val density = resources.displayMetrics.density
                     ReadiumReader.currentReaderWidget?.let { reader ->
-                        reader.channel.onReaderTap(event.point.x / density, (event.point.y + reader.getView().paddingTop) / density)
+                        val viewport = reader.getView()
+                        reader.channel.onReaderTap(
+                            (event.point.x + viewport.paddingLeft) / density,
+                            (event.point.y + viewport.paddingTop) / density,
+                        )
                     }
                     return true
                 }

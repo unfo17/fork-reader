@@ -5425,24 +5425,9 @@ class _ReaderPageState extends State<ReaderPage>
     bridge.motionPreferences(prefs, dark, systemPalette: scheme);
     final hidden = widget.state.hiddenReaderLanguagesFor(widget.novel.id);
     final only = widget.state.onlyReaderLanguageFor(widget.novel.id);
-    final safe = MediaQuery.viewPaddingOf(context);
-    final nativeSafeArea = LocalPlatform.android;
-    final statusBand = ReaderStatusFooter.contentHeightFor(
-      context,
-      fontSize: prefs.statusFontSize,
-    ) + math.max(0.0, prefs.statusTopOffset);
-    final pageInsets = EdgeInsets.fromLTRB(
-      (nativeSafeArea ? 0 : safe.left) + prefs.leftMargin,
-      (nativeSafeArea ? 0 : math.max(safe.top, statusBand)) + prefs.marginTop,
-      (nativeSafeArea ? 0 : safe.right) + prefs.rightMargin,
-      (nativeSafeArea ? 0 : safe.bottom) +
-          prefs.marginBottom +
-          // Visibility belongs to the footer overlay. Keep its page margin
-          // stable so toggling information never reflows the native chapter.
-          ReaderScrollLocation.extentOf(context),
-    );
+    final viewportInsets = _readerViewportInsets(context, prefs);
     final geometry =
-        '$pageInsets|$statusBand|${prefs.layoutKey}|$_fontSize|$_lineHeight|'
+        '$viewportInsets|${prefs.layoutKey}|$_fontSize|$_lineHeight|'
         '$_readerFontId|$hidden|$only';
     final key = '$geometry|${prefs.backgroundImage}|${prefs.backgroundOpacity}|'
         '${prefs.backgroundFit}|${prefs.paper.name}|${prefs.nightTextBrightness}|'
@@ -5470,8 +5455,7 @@ class _ReaderPageState extends State<ReaderPage>
             selectionColor: selectionColor,
             systemPalette: scheme,
             fontFamily: null,
-            pageInsets: pageInsets,
-            minimumStatusInset: statusBand,
+            viewportInsets: viewportInsets,
             defaultsOnly: true,
             backgroundFile: widget.state.backgrounds.file,
           ),
@@ -5488,8 +5472,7 @@ class _ReaderPageState extends State<ReaderPage>
               selectionColor: selectionColor,
               systemPalette: scheme,
               fontFamily: _readerFontFamily,
-              pageInsets: pageInsets,
-              minimumStatusInset: statusBand,
+              viewportInsets: viewportInsets,
               fontFile: font,
               backgroundFile: widget.state.backgrounds.file,
               hiddenLanguages: hidden,
@@ -5508,8 +5491,7 @@ class _ReaderPageState extends State<ReaderPage>
               systemPalette: scheme,
               fontFamily: null,
               backgroundFile: widget.state.backgrounds.file,
-              pageInsets: pageInsets,
-              minimumStatusInset: statusBand,
+              viewportInsets: viewportInsets,
               hiddenLanguages: hidden,
               onlyLanguage: only,
             );
@@ -5521,12 +5503,9 @@ class _ReaderPageState extends State<ReaderPage>
     final view = bridge.view();
     return ReaderTouchSurface(
       canRecord: () => _activityEligible && !_selection.value,
-      child: nativeSafeArea
+      child: LocalPlatform.android
           ? view
-          : Padding(
-              padding: EdgeInsets.only(top: pageInsets.top, bottom: pageInsets.bottom),
-              child: view,
-            ),
+          : Padding(padding: viewportInsets, child: view),
     );
   }
 
@@ -6176,23 +6155,6 @@ class _ReaderPageState extends State<ReaderPage>
     _toggleChrome();
   }
 
-  TapUpDetails _readerTapDetails(Offset point) {
-    final box = context.findRenderObject() as RenderBox?;
-    return TapUpDetails(
-      globalPosition: point,
-      localPosition: box?.globalToLocal(point) ?? point,
-      kind: PointerDeviceKind.touch,
-    );
-  }
-
-  bool _tapRetainedPage(Offset point) {
-    if (!_ready || _activityOverlays.isNotEmpty || _selection.value) return false;
-    final details = _readerTapDetails(point);
-    if (_contentTapDirection(details) != 0 && !_autoRunning) return false;
-    _contentTap(details);
-    return true;
-  }
-
   @override
   void initState() {
     super.initState();
@@ -6274,8 +6236,16 @@ class _ReaderPageState extends State<ReaderPage>
         onAnnotation: _nativeOpenAnnotation,
         onSelection: _nativeSelected,
         onSelectionEnd: _nativeSelectionEnded,
-        onTap: (point) => _contentTap(_readerTapDetails(point)),
-        onPlainPageTap: _tapRetainedPage,
+        onTap: (point) {
+          final box = context.findRenderObject() as RenderBox?;
+          _contentTap(
+            TapUpDetails(
+              globalPosition: point,
+              localPosition: box?.globalToLocal(point) ?? point,
+              kind: PointerDeviceKind.touch,
+            ),
+          );
+        },
         onUserNavigation: () {
           _stopAutoScroll();
           _suspendListeningFollow();
@@ -7422,20 +7392,21 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   void _showChrome(bool visible) {
-    final changed = _chromeTarget != visible;
-    _chromeTarget = visible;
-    if (_readium != null && _readium!.controls.value != visible)
-      _readium!.controls.value = visible;
     if (visible) {
       _dismissChromeHint?.call();
       _dismissChromeHint = null;
     }
+    final changed = _chromeTarget != visible;
     if (changed) {
       unawaited(
         widget.state.setReaderChromeVisible(visible).catchError((Object _) {
           if (mounted) showNovelFeedback(context, '控件显示偏好未保存，请重试');
         }),
       );
+    }
+    _chromeTarget = visible;
+    if (_readium case final reader? when reader.controls.value != visible) {
+      reader.controls.value = visible;
     }
     _animateChrome(visible);
   }
@@ -8266,9 +8237,16 @@ class _ReaderPageState extends State<ReaderPage>
           AppWindowInsets.viewPaddingOf(context).top,
         );
 
-  double _readingStatusInset(BuildContext context, ReaderPreferences prefs) =>
-      ReaderStatusFooter.heightFor(context, fontSize: prefs.statusFontSize) +
-      math.max(0.0, prefs.statusTopOffset);
+  EdgeInsets _readerViewportInsets(BuildContext context, ReaderPreferences prefs) {
+    final safe = MediaQuery.viewPaddingOf(context);
+    final top = prefs.hideSystemStatus ? _systemStatusExtent(context) : safe.top;
+    return EdgeInsets.fromLTRB(
+      safe.left,
+      top + prefs.marginTop,
+      safe.right,
+      safe.bottom + prefs.marginBottom + ReaderScrollLocation.extentOf(context),
+    );
+  }
 
   double _chromeStatusInset(BuildContext context) => _hideSystemStatus
       ? (_systemStatusExtent(context) - MediaQuery.viewPaddingOf(context).top)
@@ -10234,17 +10212,12 @@ class _ReaderPageState extends State<ReaderPage>
       shareGlass: true,
       archiveBackdrop: false,
       child: Stack(
-        fit: StackFit.expand,
         children: [
-          Positioned(
-            top: 0,
-            left: 0,
-            child: ReaderScreenBinding(
-              state: widget.state,
-              onPage: _pageBy,
-              readerOverlayOpen: () =>
-                  _toolsOpen || _catalogueOpen || _findOpen || _noteOpen,
-            ),
+          ReaderScreenBinding(
+            state: widget.state,
+            onPage: _pageBy,
+            readerOverlayOpen: () =>
+                _toolsOpen || _catalogueOpen || _findOpen || _noteOpen,
           ),
           Positioned.fill(
             child: NativeGlassGroup(
@@ -10622,17 +10595,7 @@ class _ReaderPageState extends State<ReaderPage>
         return false;
       },
       child: Padding(
-        padding: EdgeInsets.only(
-          top:
-              _readingStatusInset(context, prefs) + prefs.marginTop,
-          left: safe.left,
-          right: safe.right,
-          // Hidden information and visible controls share this fixed viewport.
-          bottom:
-              safe.bottom +
-              prefs.marginBottom +
-              ReaderScrollLocation.extentOf(context),
-        ),
+        padding: _readerViewportInsets(context, prefs),
         child: ClipRect(
           key: const ValueKey('reader-scroll-safe-viewport'),
           child: content == null
@@ -10844,16 +10807,11 @@ class _ReaderPageState extends State<ReaderPage>
               _paragraphWidgetSpec = rowSpec;
               _paragraphWidgets.clear();
             }
-            final safe = MediaQuery.viewPaddingOf(context);
-            // Fixed information rows keep their home-indicator clearance in
-            // both chrome states; showing controls never changes this geometry.
-            final pagedPadding = EdgeInsets.fromLTRB(
-              prefs.leftMargin + safe.left,
-              _readingStatusInset(context, prefs) + prefs.marginTop,
-              prefs.rightMargin + safe.right,
-              safe.bottom +
-                  prefs.marginBottom +
-                  ReaderScrollLocation.extentOf(context),
+            // Share the same viewport with scrolling and the Readium surface.
+            final viewportInsets = _readerViewportInsets(context, prefs);
+            final pagedPadding = viewportInsets.copyWith(
+              left: viewportInsets.left + prefs.leftMargin,
+              right: viewportInsets.right + prefs.rightMargin,
             );
             ReaderPagedChapter? adjacent(int direction) {
               final index = _chapter + direction;

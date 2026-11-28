@@ -134,7 +134,6 @@ fun decorationStyleFromMap(decoMap: Map<*, *>?): Decoration.Style? {
 
 private const val READIUM_FLUTTER_PATH_PREFIX =
     "https://readium_assets/flutter_assets/packages/flutter_readium"
-internal const val APP_INJECTED_SCRIPT = "data-wenku-reader-script"
 
 // Helper for injecting extra files into an epub.
 fun Resource.injectScriptsAndStyles(
@@ -185,9 +184,9 @@ fun Resource.injectScriptsAndStyles(
 
         val injectLines =
             listOf(
-                """<script $APP_INJECTED_SCRIPT="true" type="text/javascript" src="$READIUM_FLUTTER_PATH_PREFIX/assets/helpers/flutterReadiumTools.js"></script>""",
+                """<script type="text/javascript" src="$READIUM_FLUTTER_PATH_PREFIX/assets/helpers/flutterReadiumTools.js"></script>""",
                 """<link rel="stylesheet" type="text/css" href="$READIUM_FLUTTER_PATH_PREFIX/assets/helpers/flutterReadiumTools.css"></link>""",
-                """<script $APP_INJECTED_SCRIPT="true" type="text/javascript">
+                """<script type="text/javascript">
                 const isAndroid = true;
                 const isIos = false;
                 window.readiumTocIDs = ${jsonEncode(tocIds)};

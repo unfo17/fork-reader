@@ -37,7 +37,6 @@ class ReadiumReaderWidget extends StatefulWidget {
     this.preloadPreviousPositionCount = 2,
     this.preloadNextPositionCount = 6,
     this.appContentPadding = EdgeInsets.zero,
-    this.appMinimumStatusInset = 0,
     super.key,
   });
 
@@ -54,7 +53,6 @@ class ReadiumReaderWidget extends StatefulWidget {
 
   /// Android reader-owned space inside the full-viewport paper surface.
   final EdgeInsets appContentPadding;
-  final double appMinimumStatusInset;
 
   /// Notifier that tells client whether it should show controls, based on user-interaction with the native viewer.
   final ValueNotifier<bool>? shouldShowControls;
@@ -333,9 +331,10 @@ class _ReadiumReaderWidgetState extends State<ReadiumReaderWidget>
       'appSelectionToolbar': widget.onReaderTap != null,
       if (Platform.isAndroid && widget.onReaderTap != null)
         'appViewportInsets': [
+          widget.appContentPadding.left,
           widget.appContentPadding.top,
+          widget.appContentPadding.right,
           widget.appContentPadding.bottom,
-          widget.appMinimumStatusInset,
         ],
       'preferences': defaultPreferences,
       'initialLocator': widget.initialLocator == null

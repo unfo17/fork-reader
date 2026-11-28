@@ -35,6 +35,7 @@ import org.json.JSONObject
 import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.util.AbsoluteUrl
+import kotlin.math.roundToInt
 
 private const val TAG = "ReadiumReaderView"
 internal const val VIEW_TYPE_CHANNEL_NAME = "dk.nota.flutter_readium/ReadiumReaderWidget"
@@ -66,8 +67,8 @@ class ReadiumReaderWidget(
 
     private val layout: AppPageGestureLayout
 
-    internal fun setAppViewportInsets(top: Double, bottom: Double, minimumStatus: Double) {
-        layout.setReaderInsets(top, bottom, minimumStatus)
+    internal fun setAppViewportInsets(left: Double, top: Double, right: Double, bottom: Double) {
+        layout.setReaderInsets(left, top, right, bottom)
     }
 
     // Source the host activity from the plugin's ActivityAware binding (via ReadiumReader),
@@ -163,6 +164,7 @@ class ReadiumReaderWidget(
                 (values.getOrNull(0) as? Number)?.toDouble() ?: 0.0,
                 (values.getOrNull(1) as? Number)?.toDouble() ?: 0.0,
                 (values.getOrNull(2) as? Number)?.toDouble() ?: 0.0,
+                (values.getOrNull(3) as? Number)?.toDouble() ?: 0.0,
             )
         }
         layout.setBackgroundColor(Color.TRANSPARENT)
@@ -560,25 +562,25 @@ private class AppPageGestureLayout(
     private var dragging = false
     private var multiplePointers = false
     private var marginTouch = false
-    private var contentTop = 0
-    private var contentBottom = 0
-    private var minimumStatus = 0
     private var hasReaderInsets = false
     private val readerInsetTypes = WindowInsetsCompat.Type.statusBars() or
         WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
-    private var systemInsets = Insets.NONE
 
-    fun setReaderInsets(top: Double, bottom: Double, status: Double) {
+    fun setReaderInsets(left: Double, top: Double, right: Double, bottom: Double) {
         val density = resources.displayMetrics.density
-        contentTop = kotlin.math.round(top * density).toInt()
-        contentBottom = kotlin.math.round(bottom * density).toInt()
-        minimumStatus = kotlin.math.round(status * density).toInt()
+        val leftPx = (left * density).roundToInt()
+        val topPx = (top * density).roundToInt()
+        val rightPx = (right * density).roundToInt()
+        val bottomPx = (bottom * density).roundToInt()
+        if (paddingLeft != leftPx || paddingTop != topPx ||
+            paddingRight != rightPx || paddingBottom != bottomPx) {
+            setPadding(leftPx, topPx, rightPx, bottomPx)
+        }
         if (!hasReaderInsets) {
             hasReaderInsets = true
             ViewCompat.setOnApplyWindowInsetsListener(this) { _, window ->
-                applyReaderInsets(window)
-                // The host has already reserved these insets. Readium's pager
-                // should not see a second set that changes with transient bars.
+                // Flutter supplies the original reader's full viewport
+                // padding. Readium's pager must not reserve these bands again.
                 WindowInsetsCompat.Builder(window)
                     .setDisplayCutout(null)
                     .setInsets(readerInsetTypes, Insets.NONE)
@@ -586,22 +588,7 @@ private class AppPageGestureLayout(
                     .setVisible(readerInsetTypes, false)
                     .build()
             }
-        }
-        applyReaderInsets(ViewCompat.getRootWindowInsets(this))
-    }
-
-    private fun applyReaderInsets(window: WindowInsetsCompat?) {
-        // The IME, fullscreen switches and transient system bars must not
-        // resize the same book page. Use the host window, independent of how
-        // Flutter is compositing the platform view under the reader chrome.
-        val decor = ReadiumReader.fragmentActivity?.window?.decorView
-        val root = decor?.let(ViewCompat::getRootWindowInsets) ?: window
-        if (root != null) systemInsets = root.getInsetsIgnoringVisibility(readerInsetTypes)
-        val top = maxOf(systemInsets.top, minimumStatus) + contentTop
-        val bottom = systemInsets.bottom + contentBottom
-        if (paddingLeft != systemInsets.left || paddingRight != systemInsets.right ||
-            paddingTop != top || paddingBottom != bottom) {
-            setPadding(systemInsets.left, top, systemInsets.right, bottom)
+            ViewCompat.requestApplyInsets(this)
         }
     }
 
@@ -686,7 +673,8 @@ private class AppPageGestureLayout(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!dragging && event.actionMasked == MotionEvent.ACTION_DOWN) {
-            marginTouch = hasReaderInsets && (event.y < paddingTop || event.y >= height - paddingBottom)
+            marginTouch = hasReaderInsets && (event.x < paddingLeft || event.x >= width - paddingRight ||
+                event.y < paddingTop || event.y >= height - paddingBottom)
         }
         if (marginTouch && !dragging) {
             when (event.actionMasked) {

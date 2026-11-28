@@ -28,14 +28,11 @@ class ReadiumLoadingIndicator extends StatelessWidget {
 class ReadiumPageFrame {
   ReadiumPageFrame(this.image, this.location, this.bands, this.paper, {
     this.anchor, this.returnBottoms = const [], this.sampled = false,
-    this.nativeTapRegions,
   });
   final ui.Image image;
   final String location;
   final List<Rect> bands;
   final List<double> returnBottoms;
-  /// Bounds in page fractions. Null means the navigator must handle every tap.
-  final List<Rect>? nativeTapRegions;
   final Color paper;
   final String? anchor;
   final bool sampled;
@@ -338,7 +335,6 @@ class ReadiumPageSurface extends StatefulWidget {
     this.coverInitialEntry = false,
     this.captureEntry,
     this.replayTap,
-    this.onPlainPageTap,
     this.replayPress,
     this.onRetainedDrag,
     this.refreshRateLimit = 0,
@@ -360,7 +356,6 @@ class ReadiumPageSurface extends StatefulWidget {
   final bool coverInitialEntry;
   final Future<ReadiumPageFrame?> Function()? captureEntry;
   final Future<void> Function(Offset fraction)? replayTap;
-  final bool Function(Offset globalPosition)? onPlainPageTap;
   final Future<void> Function(String phase, Offset fraction)? replayPress;
   final ValueChanged<Map<String, dynamic>>? onRetainedDrag;
   final Future<bool> Function(int direction)? canTurn;
@@ -780,23 +775,10 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     }
   }
 
-  ReadiumPageFrame? get _restingInputFrame {
-    if (!_sceneCoversPage) return _previewCover ?? _presented;
-    if (_overlaps case [..., final last]) {
-      return last.committed && last.clock.isCompleted ? last.target : null;
-    }
-    return _primaryCommit && _clock.isCompleted ? _to : null;
-  }
-
   Future<void> _replayPreviewTap(Offset position) async {
     final box = context.findRenderObject();
     if (box is! RenderBox || !box.hasSize || box.size.isEmpty) return;
     final fraction = Offset(position.dx / box.size.width, position.dy / box.size.height);
-    final regions = _restingInputFrame?.nativeTapRegions;
-    if (!_selectionActive && !_routePaused && !_overlayOpen &&
-        regions != null && !regions.any((region) => region.contains(fraction)) &&
-        widget.onPlainPageTap?.call(box.localToGlobal(position)) == true) return;
-
     final replayTap = widget.replayTap;
     if (replayTap == null || _busy) return;
     final key = widget.frameKey;
@@ -1988,15 +1970,14 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
         Positioned.fill(
           key: const ValueKey('readium-retained-input'),
           child: IgnorePointer(
-            ignoring: _previewCover == null && _presented == null &&
+            ignoring: _previewCover == null &&
                 !(_sceneCoversPage && widget.onRetainedDrag != null),
             child: _ReadiumRetainedInput(
               onDrag: widget.onRetainedDrag,
-              onTap: widget.replayTap != null
+              onTap: widget.replayTap != null && _previewCover != null
                   ? (position) => unawaited(_replayPreviewTap(position))
                   : null,
-              onHold: widget.replayPress != null &&
-                      (_previewCover != null || _presented != null) && !_sceneCoversPage
+              onHold: widget.replayPress != null && _previewCover != null && !_sceneCoversPage
                   ? _holdPreviewPress
                   : null,
               selectionActive: _selectionActive,

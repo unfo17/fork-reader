@@ -70,9 +70,10 @@ class ReadiumControlsPlugin : FlutterPlugin {
                             "fixedLayout" -> result.success(ReadiumReader.appIsFixedLayout())
                             "viewportInsets" -> {
                                 ReadiumReader.appSetViewportInsets(
+                                    call.argument<Number>("left")?.toDouble() ?: 0.0,
                                     call.argument<Number>("top")?.toDouble() ?: 0.0,
+                                    call.argument<Number>("right")?.toDouble() ?: 0.0,
                                     call.argument<Number>("bottom")?.toDouble() ?: 0.0,
-                                    call.argument<Number>("minimumStatus")?.toDouble() ?: 0.0,
                                 )
                                 result.success(null)
                             }

@@ -44,7 +44,6 @@ class ReadiumReaderBridge extends ChangeNotifier {
     required this.onPage,
     required this.onAction,
     required this.onTap,
-    required this.onPlainPageTap,
     required this.onUserNavigation,
     required this.onPageTurn,
     required this.onAnnotation,
@@ -107,7 +106,6 @@ class ReadiumReaderBridge extends ChangeNotifier {
   final ValueChanged<int> onPage;
   final void Function(String action, String text) onAction;
   final ValueChanged<Offset> onTap;
-  final bool Function(Offset position) onPlainPageTap;
   final VoidCallback onUserNavigation;
   final VoidCallback onPageTurn;
   final ValueChanged<String> onAnnotation;
@@ -1084,12 +1082,6 @@ class ReadiumReaderBridge extends ChangeNotifier {
       anchor: pixels['anchor'] as String?,
       returnBottoms: (pixels['returnBottoms'] as List?)?.cast<double>() ?? const [],
       sampled: pixels['sampled'] == true,
-      nativeTapRegions: (pixels['nativeTapRegions'] as List?)?.map((entry) {
-        final r = (entry as List).cast<num>();
-        return Rect.fromLTRB(
-          r[0].toDouble(), r[1].toDouble(), r[2].toDouble(), r[3].toDouble(),
-        );
-      }).toList(),
     );
     return frame;
   }
@@ -1277,8 +1269,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
 
   int _preferencesTicket = 0;
   rd.Locator? _layoutAnchor;
-  EdgeInsets _pageInsets = EdgeInsets.zero;
-  double _minimumStatusInset = 0;
+  EdgeInsets _viewportInsets = EdgeInsets.zero;
   int _paletteTicket = 0;
   bool _paletteApplying = false;
   int _paintRevision = 0;
@@ -1485,8 +1476,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     required Color selectionColor,
     ColorScheme? systemPalette,
     required String? fontFamily,
-    required EdgeInsets pageInsets,
-    required double minimumStatusInset,
+    required EdgeInsets viewportInsets,
     bool defaultsOnly = false,
     File? fontFile,
     required Future<File?> Function(String? id) backgroundFile,
@@ -1494,8 +1484,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     String? onlyLanguage,
   }) {
     final ticket = ++_preferencesTicket;
-    _pageInsets = pageInsets;
-    _minimumStatusInset = minimumStatusInset;
+    _viewportInsets = viewportInsets;
     motionPreferences(prefs, dark, systemPalette: systemPalette);
     final paperColor = systemPalette?.surface ?? prefs.background(dark);
     final darkPaper = prefs.darkPaper(dark);
@@ -1539,16 +1528,17 @@ class ReadiumReaderBridge extends ChangeNotifier {
       await api.setEPUBPreferences(nextPreferences);
       if (Platform.isAndroid) {
         await native.invokeMethod<void>('viewportInsets', {
-          'top': pageInsets.top,
-          'bottom': pageInsets.bottom,
-          'minimumStatus': minimumStatusInset,
+          'left': viewportInsets.left,
+          'top': viewportInsets.top,
+          'right': viewportInsets.right,
+          'bottom': viewportInsets.bottom,
         });
         _fixedLayout ??=
             await native.invokeMethod<bool>('fixedLayout') ?? false;
         _appliedStyleSignature = '${identityHashCode(this)}:$ticket';
         final css = StringBuffer(
           'body{box-sizing:border-box;'
-          'padding:0 ${pageInsets.right}px 0 ${pageInsets.left}px !important;'
+          'padding:0 ${prefs.rightMargin}px 0 ${prefs.leftMargin}px !important;'
           '-webkit-box-decoration-break:clone;box-decoration-break:clone;line-height:$lineHeight !important;}',
         );
         if (prefs.indent) css.write('p{text-indent:2em !important;}');
@@ -1630,7 +1620,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
                 s=document.createElement('style');s.id='wenku-reader-preferences';
                 s.textContent=${jsonEncode(css.toString())};
                 document.head.appendChild(s);
-                body.style.setProperty('padding','0 ${pageInsets.right}px 0 ${pageInsets.left}px','important');
+                body.style.setProperty('padding','0 ${prefs.rightMargin}px 0 ${prefs.leftMargin}px','important');
               })();''',
         });
       }
@@ -1774,7 +1764,6 @@ class ReadiumReaderBridge extends ChangeNotifier {
       refreshRateLimit: _refreshRateLimit,
       onPrioritize: _interruptPreview,
       canWarm: () => !controls.value && !_paletteApplying,
-      onPlainPageTap: onPlainPageTap,
       onTurnAvailable: _continueHeldDrag,
       replayTap: (point) => native.invokeMethod<void>('tap', {'x': point.dx, 'y': point.dy}),
       replayPress: Platform.isAndroid
@@ -1796,8 +1785,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
                 key: _viewKey,
                 publication: publication!,
                 initialLocator: initialLocator,
-                appContentPadding: _pageInsets,
-                appMinimumStatusInset: _minimumStatusInset,
+                appContentPadding: _viewportInsets,
                 shouldShowControls: controls,
                 // Android forwards only unhandled Readium taps through InputListener.
                 // Links, footnotes, annotations and selection handles retain their taps.
