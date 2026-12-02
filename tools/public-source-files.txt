@@ -152,12 +152,14 @@ android/app/src/main/res/mipmap-xhdpi/ic_launcher.png
 android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png
 android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
 android/app/src/main/res/raw/listening_keep.xml
+android/app/src/main/res/values-land/readium_reader.xml
 android/app/src/main/res/values-night/styles.xml
 android/app/src/main/res/values-v26/reading_widget_typography.xml
 android/app/src/main/res/values-v31/reader_selection.xml
 android/app/src/main/res/values/archive_icon.xml
 android/app/src/main/res/values/reading_widget_typography.xml
 android/app/src/main/res/values/reading_widgets.xml
+android/app/src/main/res/values/readium_reader.xml
 android/app/src/main/res/values/styles.xml
 android/app/src/main/res/xml/backup_rules.xml
 android/app/src/main/res/xml/data_extraction_rules.xml

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The reader viewport already reserves the system safe area and user margins.
+         Readium applies this extra gutter asynchronously even with inset padding off. -->
+    <dimen name="readium_navigator_epub_vertical_padding">0dp</dimen>
+</resources>
