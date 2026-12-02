@@ -6,24 +6,24 @@ class ReleaseSection {
   final List<String> items;
 }
 
-const _readerMenu = '阅读菜单直接覆盖 EPUB 书页，打开和关闭时保持封面、插图和正文的位置。';
-const _readerMargins = 'EPUB 分页统一使用阅读设置中的上下边距和设备安全区。';
+const _predictiveBack = 'Android 14 及以上使用手势导航时，从屏幕边缘返回可预览上一页，滑回边缘可取消。';
+const _readerBack = '阅读页、目录和设置弹层支持预测性返回，退出阅读时自动保存进度。';
 const _androidInstall = '已安装本仓库固定签名版的 Android 用户可以直接覆盖更新，书籍和阅读记录会保留。';
 
 const publicReleaseNotes =
     '''
 ### $appDisplayName · Android 预览
 
-- $_readerMenu
-- $_readerMargins
+- $_predictiveBack
+- $_readerBack
 
 $_androidInstall
 ''';
 const currentReleaseNotes = publicReleaseNotes;
 const currentReleaseSummary = [
   currentReleaseSourcePolicy,
-  _readerMenu,
-  _readerMargins,
+  _predictiveBack,
+  _readerBack,
 ];
 const currentReleaseSections = [
   ReleaseSection('欢迎使用$appDisplayName', [
@@ -32,5 +32,5 @@ const currentReleaseSections = [
     projectRightsNotice,
     projectDataNotice,
   ]),
-  ReleaseSection('本次更新', [_readerMenu, _readerMargins, _androidInstall]),
+  ReleaseSection('本次更新', [_predictiveBack, _readerBack, _androidInstall]),
 ];

@@ -376,6 +376,7 @@ lib/app_interactions.dart
 lib/app_language.dart
 lib/app_licenses.dart
 lib/app_palette.dart
+lib/app_predictive_back.dart
 lib/app_repository.dart
 lib/app_search_field.dart
 lib/app_typography.dart

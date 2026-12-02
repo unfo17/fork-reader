@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
+import 'app_predictive_back.dart';
 import 'app_ui.dart';
 import 'app_interactions.dart';
 import 'catalog.dart';
@@ -508,27 +509,34 @@ class CloudBookBrowser extends StatefulWidget {
   State<CloudBookBrowser> createState() => _CloudBookBrowserState();
 }
 
+class _CloudFolderListing {
+  _CloudFolderListing(this.id, this.name);
+
+  final String id, name;
+  List<CloudBookEntry> entries = const [];
+  int? nextPage;
+  bool loaded = false;
+}
+
 class _CloudBookBrowserState extends State<CloudBookBrowser> {
   late CloudBookClient _client;
-  final _folders = <({String id, String name})>[];
+  final _folders = <_CloudFolderListing>[];
   final _selected = <String, CloudBookEntry>{};
   final _imported = <String>{};
-  List<CloudBookEntry> _entries = [];
-  int? _next;
   bool _loading = true,
       _importing = false,
       _cancelled = false,
       _committing = false;
   int _generation = 0, _received = 0;
   int? _total;
-  String? _error, _current, _loadedFolder;
+  String? _error, _current;
   @override
   void initState() {
     super.initState();
     _client =
         widget.client ??
         CloudBookClient(widget.config, settings: widget.settings);
-    _folders.add((id: _client.root, name: '全部文件'));
+    _folders.add(_CloudFolderListing(_client.root, '全部文件'));
     _load();
   }
 
@@ -541,25 +549,26 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
 
   Future<void> _load({bool more = false}) async {
     final token = ++_generation;
+    final folder = _folders.last;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final listing = await _client.list(
-        _folders.last.id,
-        page: more ? _next! : 1,
+        folder.id,
+        page: more ? folder.nextPage! : 1,
       );
       if (!mounted || token != _generation) return;
       setState(() {
-        final old = more ? _entries : <CloudBookEntry>[];
+        final old = more ? folder.entries : <CloudBookEntry>[];
         final values = {
           for (final e in old) e.id: e,
           for (final e in listing.entries) e.id: e,
         };
-        _entries = values.values.toList();
-        _loadedFolder = _folders.last.id;
-        _next = listing.nextPage;
+        folder.entries = values.values.toList();
+        folder.loaded = true;
+        folder.nextPage = listing.nextPage;
       });
     } catch (e) {
       if (mounted && token == _generation) {
@@ -573,10 +582,8 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
   void _enter(CloudBookEntry entry) {
     if (_importing || _loading) return;
     setState(() {
-      _folders.add((id: entry.id, name: entry.name));
-      _entries = [];
+      _folders.add(_CloudFolderListing(entry.id, entry.name));
       _selected.clear();
-      _next = null;
     });
     _load();
   }
@@ -585,9 +592,7 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
     if (_folders.length <= 1 || _importing) return;
     setState(() {
       _folders.removeLast();
-      _entries = [];
       _selected.clear();
-      _next = null;
     });
     _load();
   }
@@ -692,18 +697,66 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
   }
 
   @override
-  Widget build(BuildContext context) => PopScope<void>(
-    canPop: !_committing && _folders.length == 1,
-    onPopInvokedWithResult: (didPop, _) {
-      if (!didPop && !_committing) _up();
-    },
-    child: _CloudScaffold(
+  Widget build(BuildContext context) {
+    final nested = _folders.length > 1;
+    final parent = nested ? _folders[_folders.length - 2] : null;
+    return PopScope<void>(
+      canPop: !_committing && !nested,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_committing) _up();
+      },
+      child: AppPredictiveBackPreview(
+        enabled: nested && !_importing,
+        onCommit: _up,
+        builder: (context, progress, child) {
+          if (parent == null || MediaQuery.disableAnimationsOf(context)) {
+            return child;
+          }
+          return AnimatedBuilder(
+            animation: progress,
+            child: child,
+            builder: (context, child) {
+              final fraction = progress.value;
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (fraction > 0)
+                    IgnorePointer(
+                      child: ExcludeSemantics(
+                        child: _folderPage(context, parent, preview: true),
+                      ),
+                    ),
+                  Transform.scale(
+                    scale: 1 - .04 * fraction,
+                    child: Opacity(opacity: 1 - fraction, child: child),
+                  ),
+                ],
+              );
+            },
+          );
+        },
+        child: _folderPage(context, _folders.last),
+      ),
+    );
+  }
+
+  Widget _folderPage(
+    BuildContext context,
+    _CloudFolderListing folder, {
+    bool preview = false,
+  }) {
+    final loading = !preview && _loading;
+    final importing = !preview && _importing;
+    final error = preview ? null : _error;
+    final selected = preview ? const <String, CloudBookEntry>{} : _selected;
+    return _CloudScaffold(
       title: widget.config.label,
       code: 'LOCAL / FILE BROWSER',
-      onBack: _folders.length > 1 ? _up : null,
+      onBack: !preview && _folders.length > 1 ? _up : null,
       sliverBody: LoadedContentSequence(
-        generation: _folders.last.id,
+        generation: preview ? null : folder.id,
         child: CustomScrollView(
+          primary: preview ? false : null,
           slivers: [
             SliverPadding(
               padding: EdgeInsets.fromLTRB(
@@ -722,7 +775,7 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                       children: [
                         Expanded(
                           child: AppText(
-                            _folders.last.name,
+                            folder.name,
                             style: const TextStyle(
                               fontSize: 20,
                               fontWeight: FontWeight.w600,
@@ -732,7 +785,7 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                         GlassIconButton(
                           icon: CupertinoIcons.refresh,
                           label: '刷新网盘目录',
-                          onPressed: _loading || _importing
+                          onPressed: preview || loading || importing
                               ? null
                               : () => _load(),
                         ),
@@ -744,7 +797,7 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                       style: TextStyle(height: 1.65),
                     ),
                     const SizedBox(height: 16),
-                    if (_importing) ...[
+                    if (importing) ...[
                       AppText(
                         '正在导入 · $_current',
                         style: const TextStyle(height: 1.6),
@@ -764,34 +817,32 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                               },
                         child: const AppText('取消导入'),
                       ),
-                    ] else if (_selected.isNotEmpty) ...[
+                    ] else if (selected.isNotEmpty) ...[
                       GlassPillButton(
                         icon: CupertinoIcons.arrow_down_doc,
-                        label: '导入选中的 ${_selected.length} 本',
-                        onPressed: () => _import(_selected.values.toList()),
+                        label: '导入选中的 ${selected.length} 本',
+                        onPressed: () => _import(selected.values.toList()),
                       ),
                       const SizedBox(height: 12),
                     ],
-                    if (_error != null) ...[
+                    if (error != null) ...[
                       AppText(
-                        _error!,
+                        error,
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.error,
                           height: 1.6,
                         ),
                       ),
                       GlassTextButton(
-                        onPressed: _loading || _importing
+                        onPressed: preview || loading || importing
                             ? null
                             : () => _load(),
                         child: const AppText('刷新目录'),
                       ),
                     ],
-                    if (_loading &&
-                        _entries.isEmpty &&
-                        _loadedFolder != _folders.last.id)
+                    if (loading && folder.entries.isEmpty && !folder.loaded)
                       const BookRowSkeleton(label: '正在读取网盘目录'),
-                    if (!_loading && _error == null && _entries.isEmpty)
+                    if (!loading && error == null && folder.entries.isEmpty)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 32),
                         child: AppText(
@@ -806,9 +857,9 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
               sliver: SliverList.builder(
-                itemCount: _entries.length,
+                itemCount: folder.entries.length,
                 itemBuilder: (context, index) {
-                  final entry = _entries[index];
+                  final entry = folder.entries[index];
                   return LoadedContentItem(
                     key: ValueKey(('cloud-entry', entry.id)),
                     index: index,
@@ -825,7 +876,7 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                           const SizedBox(width: 14),
                           Expanded(
                             child: JellyTapSurface(
-                              onTap: _importing || _loading
+                              onTap: preview || importing || loading
                                   ? null
                                   : () => entry.folder
                                         ? _enter(entry)
@@ -871,17 +922,17 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                             )
                           else
                             GlassIconButton(
-                              icon: _selected.containsKey(entry.id)
+                              icon: selected.containsKey(entry.id)
                                   ? CupertinoIcons.checkmark_circle_fill
                                   : CupertinoIcons.circle,
                               label: '选择 ${entry.name}',
-                              onPressed: _importing
+                              onPressed: preview || importing
                                   ? null
                                   : () => setState(() {
-                                      if (_selected.containsKey(entry.id)) {
-                                        _selected.remove(entry.id);
+                                      if (selected.containsKey(entry.id)) {
+                                        selected.remove(entry.id);
                                       } else {
-                                        _selected[entry.id] = entry;
+                                        selected[entry.id] = entry;
                                       }
                                     }),
                             ),
@@ -903,11 +954,13 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (_loading && _entries.isNotEmpty)
+                    if (loading && folder.entries.isNotEmpty)
                       const BookRowSkeleton(label: '正在读取更多文件'),
-                    if (!_loading && _next != null)
+                    if (!loading && folder.nextPage != null)
                       GlassTextButton(
-                        onPressed: _importing ? null : () => _load(more: true),
+                        onPressed: preview || importing
+                            ? null
+                            : () => _load(more: true),
                         child: const AppText('加载更多文件'),
                       ),
                   ],
@@ -917,8 +970,8 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
           ],
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _CloudScaffold extends StatelessWidget {

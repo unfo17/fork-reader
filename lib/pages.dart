@@ -10,6 +10,7 @@ import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 
 import 'app_ui.dart';
+import 'app_predictive_back.dart';
 import 'readium_reader_page.dart';
 import 'app_window_insets.dart';
 import 'app_search_field.dart';
@@ -451,6 +452,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     setState(() {
       _searchOpen = false;
       _searchCovered = false;
+      if (_searchExpansion.isDismissed) _searchMounted = false;
     });
     if (_reduceMotion) {
       _searchExpansion.value = 0;
@@ -591,12 +593,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
 
   Widget _buildWorkspace(BuildContext context) => LibraryWorkspace(
     reduceMotion: widget.state.reduceMotion,
-    child: PopScope<void>(
-      canPop: !_searchMounted,
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && _searchMounted) _closeSearch();
-      },
-      child: Scaffold(
+    detailBackEnabled: !_searchMounted,
+    child: _searchBack(
+      Scaffold(
         body: Atmosphere(
           // Each tab/search paints its own archive diagram; the shell only
           // supplies the fallback canvas during a transition.
@@ -819,6 +818,20 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
           ),
         ),
       ),
+    ),
+  );
+
+  Widget _searchBack(Widget child) => PopScope<void>(
+    canPop: !_searchMounted,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && _searchMounted) _closeSearch();
+    },
+    child: AppPredictiveBackPreview(
+      enabled: _searchOpen,
+      reverseController: _searchExpansion,
+      onStart: () => setState(() => _searchCovered = false),
+      onCommit: _closeSearch,
+      child: child,
     ),
   );
 
@@ -5730,37 +5743,45 @@ class _ReaderPageState extends State<ReaderPage>
         ModalRoute.of(context)?.isCurrent == false) {
       return;
     }
-    _showingMoment = true;
+    setState(() => _showingMoment = true);
     _activityOverlay('reading-moment', true);
     try {
       await _verifiedReading.settled;
-      final moment = await widget.state.readingMoments.takePending(
-        canPresent: () =>
-            mounted &&
-            _activityForeground &&
-            ModalRoute.of(context)?.isCurrent != false,
-      );
-      if (moment == null ||
-          !mounted ||
-          !_activityForeground ||
-          ModalRoute.of(context)?.isCurrent == false) {
-        return;
+      if (mounted) {
+        await _showPendingReadingMoment(
+          context,
+          widget.state,
+          canPresent: () =>
+              mounted &&
+              _activityForeground &&
+              ModalRoute.of(context)?.isCurrent != false,
+        );
       }
-      await showReadingMoment(
-        context,
-        moment: moment,
-        reduceMotion: widget.state.reduceMotion,
-        confetti: widget.state.readingMoments.preferences.confetti,
-        theme: ReadingVisualTheme.fromId(
-          widget.state.readingMoments.preferences.themeId,
-        ),
-      );
     } catch (_) {
       if (mounted) showNovelFeedback(context, '阅读纪念暂未保存，请稍后重试');
     } finally {
-      _showingMoment = false;
-      if (mounted) _activityOverlay('reading-moment', false);
+      if (mounted) {
+        setState(() => _showingMoment = false);
+        _activityOverlay('reading-moment', false);
+      }
     }
+  }
+
+  static Future<void> _showPendingReadingMoment(
+    BuildContext context,
+    LibraryState state, {
+    required bool Function() canPresent,
+  }) async {
+    final moments = state.readingMoments;
+    final moment = await moments.takePending(canPresent: canPresent);
+    if (moment == null || !context.mounted || !canPresent()) return;
+    await showReadingMoment(
+      context,
+      moment: moment,
+      reduceMotion: state.reduceMotion,
+      confetti: moments.preferences.confetti,
+      theme: ReadingVisualTheme.fromId(moments.preferences.themeId),
+    );
   }
 
   Future<Novel>? _navigationPreparation;
@@ -9323,16 +9344,19 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   Future<void> _requestExit() async {
-    if (_allowExit) return;
+    if (_allowExit || _showingMoment) return;
     if (_toolsOpen || _catalogueOpen || _findOpen) {
       _cancelExitRequest();
       return;
     }
     if (_selection.value) {
       _selection.clear();
+      unawaited(_readium?.clearSelection());
+      _nativeSelectionEnded();
       _cancelExitRequest();
       return;
     }
+    if (LocalPlatform.android) return;
     final now = DateTime.now();
     if (_exitRequestedAt == null ||
         now.difference(_exitRequestedAt!) > const Duration(seconds: 2)) {
@@ -9351,6 +9375,57 @@ class _ReaderPageState extends State<ReaderPage>
     setState(() => _allowExit = true);
     await WidgetsBinding.instance.endOfFrame;
     if (mounted) Navigator.pop(context);
+  }
+
+  void _readerPopped(bool didPop) {
+    if (!didPop) {
+      unawaited(_requestExit());
+      return;
+    }
+    if (!LocalPlatform.android || _allowExit || _sourceChanged) return;
+    // Android commits the route synchronously. Save while the reader is still
+    // attached, then present any earned moment over the revealed page.
+    _savePosition(notify: false, finalSave: true);
+    final route = RouteIdentity.read(context);
+    if (route == null) return;
+    final destination = _handoffNavigation?.pageBelow(route);
+    if (destination != null) {
+      unawaited(
+        _presentMomentAfterExit(
+          route,
+          destination,
+          widget.state,
+          _verifiedReading.settled,
+        ),
+      );
+    }
+  }
+
+  static Future<void> _presentMomentAfterExit(
+    ModalRoute<dynamic> reader,
+    PageRoute<dynamic> destination,
+    LibraryState state,
+    Future<void> settled,
+  ) async {
+    await reader.completed;
+    final context = destination.subtreeContext;
+    if (context == null) return;
+    bool canPresent() {
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      return context.mounted &&
+          destination.isCurrent &&
+          destination.navigator?.userGestureInProgress != true &&
+          (lifecycle == null || lifecycle == AppLifecycleState.resumed);
+    }
+    try {
+      await settled;
+      if (!context.mounted) return;
+      await _showPendingReadingMoment(context, state, canPresent: canPresent);
+    } catch (_) {
+      if (context.mounted && canPresent()) {
+        showNovelFeedback(context, '阅读纪念暂未保存，请稍后重试');
+      }
+    }
   }
 
   void _cancelExitRequest() {
@@ -9434,11 +9509,15 @@ class _ReaderPageState extends State<ReaderPage>
     }
     _layoutWidth = MediaQuery.sizeOf(context).width;
     _layoutTypeface = _readerFontId;
-    return PopScope<void>(
-      canPop: _allowExit,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _requestExit();
-      },
+    return ValueListenableBuilder<bool>(
+      valueListenable: _selection,
+      builder: (context, selecting, child) => PopScope<void>(
+        canPop:
+            _allowExit ||
+            (LocalPlatform.android && !selecting && !_showingMoment),
+        onPopInvokedWithResult: (didPop, _) => _readerPopped(didPop),
+        child: child!,
+      ),
       child: ReaderAppearance(
         state: widget.state,
         bookId: widget.novel.id,

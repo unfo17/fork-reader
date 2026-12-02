@@ -42,7 +42,7 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
   String _group = LocalLibraryPreferences.unfiled;
   bool _busy = false;
   String? _error;
-  bool _coverChanged = false;
+  bool _needsManualCoverResult = false;
   Future<void> _chooseCover() async {
     final volumes = widget.books.volumeCoverChoices(widget.book.id);
     if (volumes.isEmpty) return _cover();
@@ -104,7 +104,12 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
           await documents.releaseBooks([selected]);
         }
       }
-      _coverChanged = true;
+      if (mounted) {
+        _needsManualCoverResult = !setNovelPageBackResult(
+          context,
+          LocalBookEditResult.saved,
+        );
+      }
       final book = widget.books.book(widget.book.id)!;
       await widget.library.setShelfMembership(
         book.id,
@@ -266,8 +271,10 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
     );
   }
 
-  void _back() =>
-      Navigator.pop(context, _coverChanged ? LocalBookEditResult.saved : null);
+  void _back() => Navigator.pop(
+    context,
+    _needsManualCoverResult ? LocalBookEditResult.saved : null,
+  );
 
   Future<void> _originalFiles() async {
     await showJellySheet<void>(
@@ -477,7 +484,7 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
 
   @override
   Widget build(BuildContext context) => PopScope<LocalBookEditResult>(
-    canPop: !_busy && !_coverChanged,
+    canPop: !_busy && !_needsManualCoverResult,
     onPopInvokedWithResult: (didPop, result) {
       if (!didPop && !_busy) Navigator.pop(context, LocalBookEditResult.saved);
     },

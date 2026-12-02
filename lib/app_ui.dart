@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'library_reflow.dart';
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, defaultTargetPlatform, kIsWeb;
 import 'dart:ui' show ImageFilter, TileMode;
 
 import 'package:flutter/cupertino.dart';
@@ -12,6 +13,7 @@ import 'package:liquid_glass_easy/liquid_glass_easy.dart' as easy;
 import 'archive_design.dart';
 import 'archive_icons.dart';
 import 'app_haptics.dart';
+import 'app_predictive_back.dart';
 import 'app_window_insets.dart';
 import 'catalog.dart';
 import 'local_book_media.dart';
@@ -1902,6 +1904,14 @@ PageRoute<T> softRoute<T>(
   settings: settings,
 );
 
+/// Provide the result when the system pops a page without an explicit value.
+bool setNovelPageBackResult<T>(BuildContext context, T result) {
+  final route = RouteIdentity.read(context);
+  if (route is! _NovelPageRoute<T>) return false;
+  route._backResult = result;
+  return true;
+}
+
 class _NovelPageRoute<T> extends CupertinoPageRoute<T> {
   _NovelPageRoute({
     required Widget page,
@@ -1912,6 +1922,19 @@ class _NovelPageRoute<T> extends CupertinoPageRoute<T> {
 
   final bool reduceMotion;
   final bool paperFlight;
+  bool get _androidBack =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  static const _androidTransitions = PredictiveBackPageTransitionsBuilder();
+
+  @override
+  DelegatedTransitionBuilder? get delegatedTransition => _androidBack
+      ? _androidTransitions.delegatedTransition
+      : super.delegatedTransition;
+  T? _backResult;
+
+  @override
+  T? get currentResult => _backResult;
 
   @override
   Widget buildPage(
@@ -1922,6 +1945,25 @@ class _NovelPageRoute<T> extends CupertinoPageRoute<T> {
     route: this,
     child: super.buildPage(context, animation, secondaryAnimation),
   );
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (_androidBack) {
+      return _androidTransitions.buildTransitions(
+        this,
+        context,
+        animation,
+        secondaryAnimation,
+        child,
+      );
+    }
+    return super.buildTransitions(context, animation, secondaryAnimation, child);
+  }
 
   @override
   Duration get transitionDuration => reduceMotion
@@ -2327,7 +2369,7 @@ class GlassMenuItem extends StatelessWidget {
 }
 
 class _GlassOverlayRoute<T> extends PopupRoute<T>
-    with AppHapticModalBarrier<T> {
+    with AppHapticModalBarrier<T>, AppPredictiveBackOverlay<T> {
   _GlassOverlayRoute({
     required this.builder,
     required this.kind,

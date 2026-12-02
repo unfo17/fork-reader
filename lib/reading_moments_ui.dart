@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import 'app_predictive_back.dart';
 import 'app_ui.dart';
 import 'app_interactions.dart';
 import 'gallery_save_button.dart';
@@ -28,25 +29,38 @@ Future<void> showReadingMoment(
 }) async {
   final quiet = reduceMotion || MediaQuery.disableAnimationsOf(context);
   if (celebrate && !isPreview) AppHaptics.play(context, HapticCue.success);
-  await showGeneralDialog<void>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: '关闭阅读纪念',
-    barrierColor: Colors.black.withValues(alpha: .36),
-    transitionDuration: quiet
-        ? Duration.zero
-        : const Duration(milliseconds: 260),
-    transitionBuilder: (context, animation, _, child) =>
-        FadeTransition(opacity: animation, child: child),
-    pageBuilder: (context, _, _) => ReadingMomentDialog(
-      moment: moment,
-      reduceMotion: quiet,
-      celebrate: celebrate,
-      confetti: confetti,
-      isPreview: isPreview,
-      theme: theme,
+  await Navigator.of(context, rootNavigator: true).push<void>(
+    _ReadingMomentRoute(
+      barrierDismissible: true,
+      barrierLabel: '关闭阅读纪念',
+      barrierColor: Colors.black.withValues(alpha: .36),
+      transitionDuration: quiet
+          ? Duration.zero
+          : const Duration(milliseconds: 260),
+      transitionBuilder: (context, animation, _, child) =>
+          FadeTransition(opacity: animation, child: child),
+      pageBuilder: (context, _, _) => ReadingMomentDialog(
+        moment: moment,
+        reduceMotion: quiet,
+        celebrate: celebrate,
+        confetti: confetti,
+        isPreview: isPreview,
+        theme: theme,
+      ),
     ),
   );
+}
+
+class _ReadingMomentRoute extends RawDialogRoute<void>
+    with AppPredictiveBackOverlay<void> {
+  _ReadingMomentRoute({
+    required super.pageBuilder,
+    required super.barrierDismissible,
+    required super.barrierLabel,
+    required super.barrierColor,
+    required super.transitionDuration,
+    required super.transitionBuilder,
+  });
 }
 
 Future<void> showReadingMomentPreview(
