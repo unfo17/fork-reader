@@ -114,13 +114,18 @@ class _AppPredictiveBackPreviewState extends State<AppPredictiveBackPreview>
   @override
   void handleCommitBackGesture() {
     if (!_tracking) return;
+    if (!widget.enabled || _route?.isCurrent != true) {
+      handleCancelBackGesture();
+      return;
+    }
     _tracking = false;
     _progress.reset();
-    if (widget.enabled && _route?.isCurrent == true) widget.onCommit();
+    widget.onCommit();
   }
 
   @override
   void dispose() {
+    _gesture++;
     WidgetsBinding.instance.removeObserver(this);
     _progress.dispose();
     super.dispose();
@@ -131,20 +136,24 @@ class _AppPredictiveBackPreviewState extends State<AppPredictiveBackPreview>
       widget.builder?.call(context, _progress, widget.child) ?? widget.child;
 }
 
-/// Lets Android drive the existing transition of a non-page route.
-mixin AppPredictiveBackOverlay<T> on PopupRoute<T> {
-  _OverlayBackGesture? _backGesture;
+/// Drives an existing route controller without replacing its content subtree.
+mixin AppPredictiveBackRoute<T> on ModalRoute<T> {
+  _RouteBackGesture? _backGesture;
+
+  SwipeEdge? get predictiveBackEdge => _backGesture?.edge;
+
+  double predictiveBackProgress(double fraction) => fraction;
 
   @override
   void install() {
     super.install();
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      final gesture = _backGesture = _OverlayBackGesture(this);
+      final gesture = _backGesture = _RouteBackGesture(this);
       WidgetsBinding.instance.addObserver(gesture);
     }
   }
 
-  void _restoreOverlay() => controller!.forward();
+  void _restoreAfterBack() => controller!.forward();
 
   @override
   void dispose() {
@@ -157,12 +166,13 @@ mixin AppPredictiveBackOverlay<T> on PopupRoute<T> {
   }
 }
 
-class _OverlayBackGesture with WidgetsBindingObserver {
-  _OverlayBackGesture(this.route);
+class _RouteBackGesture with WidgetsBindingObserver {
+  _RouteBackGesture(this.route);
 
-  final AppPredictiveBackOverlay<dynamic> route;
+  final AppPredictiveBackRoute<dynamic> route;
   NavigatorState? _navigator;
   Animation<double>? _settling;
+  SwipeEdge? edge;
 
   @override
   bool handleStartBackGesture(PredictiveBackEvent event) {
@@ -172,15 +182,22 @@ class _OverlayBackGesture with WidgetsBindingObserver {
         !route.popGestureEnabled) {
       return false;
     }
-    _navigator = route.navigator;
-    route.handleStartBackGesture(progress: 1 - event.progress);
+    final navigator = route.navigator;
+    if (navigator == null || navigator.userGestureInProgress) return false;
+    _navigator = navigator;
+    edge = event.swipeEdge;
+    route.handleStartBackGesture(
+      progress: 1 - route.predictiveBackProgress(event.progress),
+    );
     return true;
   }
 
   @override
   void handleUpdateBackGestureProgress(PredictiveBackEvent event) {
     if (_navigator != null && _settling == null) {
-      route.handleUpdateBackGestureProgress(progress: 1 - event.progress);
+      route.handleUpdateBackGestureProgress(
+        progress: 1 - route.predictiveBackProgress(event.progress),
+      );
     }
   }
 
@@ -199,11 +216,11 @@ class _OverlayBackGesture with WidgetsBindingObserver {
     }
     final motion = _settling = route.animation!;
     motion.addStatusListener(_finishAtRest);
-    // A form inside the overlay may have become busy since the swipe started.
+    // A form may have become busy since the swipe started.
     if (commit && route.popDisposition == RoutePopDisposition.pop) {
       navigator.pop();
     } else {
-      route._restoreOverlay();
+      route._restoreAfterBack();
     }
     // A zero-duration animation can already be at its endpoint.
     _finishAtRest(motion.status);
@@ -216,6 +233,7 @@ class _OverlayBackGesture with WidgetsBindingObserver {
   void finish() {
     _settling?.removeStatusListener(_finishAtRest);
     _settling = null;
+    edge = null;
     final navigator = _navigator;
     _navigator = null;
     if (navigator != null && navigator.mounted) {

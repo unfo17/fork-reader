@@ -268,7 +268,7 @@ class _AppUpdateMonitorState extends State<AppUpdateMonitor>
 }
 
 class _AppUpdatePromptRoute extends PopupRoute<bool>
-    with AppHapticModalBarrier<bool>, AppPredictiveBackOverlay<bool> {
+    with AppHapticModalBarrier<bool>, AppPredictiveBackRoute<bool> {
   _AppUpdatePromptRoute({
     required this.release,
     required this.canDownload,

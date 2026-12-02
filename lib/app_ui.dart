@@ -1912,7 +1912,8 @@ bool setNovelPageBackResult<T>(BuildContext context, T result) {
   return true;
 }
 
-class _NovelPageRoute<T> extends CupertinoPageRoute<T> {
+class _NovelPageRoute<T> extends CupertinoPageRoute<T>
+    with AppPredictiveBackRoute<T> {
   _NovelPageRoute({
     required Widget page,
     required this.reduceMotion,
@@ -1925,12 +1926,9 @@ class _NovelPageRoute<T> extends CupertinoPageRoute<T> {
   bool get _androidBack =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  static const _androidTransitions = PredictiveBackPageTransitionsBuilder();
-
   @override
-  DelegatedTransitionBuilder? get delegatedTransition => _androidBack
-      ? _androidTransitions.delegatedTransition
-      : super.delegatedTransition;
+  DelegatedTransitionBuilder? get delegatedTransition =>
+      _androidBack ? null : super.delegatedTransition;
   T? _backResult;
 
   @override
@@ -1953,16 +1951,49 @@ class _NovelPageRoute<T> extends CupertinoPageRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    if (_androidBack) {
-      return _androidTransitions.buildTransitions(
-        this,
+    if (!_androidBack) {
+      return super.buildTransitions(
         context,
         animation,
         secondaryAnimation,
         child,
       );
     }
-    return super.buildTransitions(context, animation, secondaryAnimation, child);
+    final width = MediaQuery.sizeOf(context).width;
+    final forward = Directionality.of(context) == TextDirection.ltr ? 1 : -1;
+    final quiet = reduceMotion || MediaQuery.disableAnimationsOf(context);
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        animation,
+        navigator?.userGestureInProgressNotifier,
+      ]),
+      child: child,
+      builder: (context, child) {
+        final edge = predictiveBackEdge;
+        final progress = quiet
+            ? 0.0
+            : 1 -
+                  (edge == null
+                      ? Curves.easeOutCubic.transform(animation.value)
+                      : animation.value);
+        final offset = edge == null
+            ? forward * width * progress
+            : (edge == SwipeEdge.left ? 1 : -1) * width * .18 * progress;
+        final rounded = edge != null && progress > 0;
+        // Keep the platform view attached across drag, cancellation and commit.
+        return Transform.translate(
+          offset: Offset(offset, 0),
+          child: Transform.scale(
+            scale: rounded ? 1 - .08 * progress : 1,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(28 * progress),
+              clipBehavior: rounded ? Clip.hardEdge : Clip.none,
+              child: child,
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -2369,7 +2400,7 @@ class GlassMenuItem extends StatelessWidget {
 }
 
 class _GlassOverlayRoute<T> extends PopupRoute<T>
-    with AppHapticModalBarrier<T>, AppPredictiveBackOverlay<T> {
+    with AppHapticModalBarrier<T>, AppPredictiveBackRoute<T> {
   _GlassOverlayRoute({
     required this.builder,
     required this.kind,
@@ -2402,6 +2433,10 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
   final Widget Function(Widget)? surfaceWrapper;
   final bool preferBelow;
   final bool guardDragDismiss;
+
+  @override
+  double predictiveBackProgress(double fraction) =>
+      Curves.easeOut.transform(fraction);
 
   @override
   void install() {

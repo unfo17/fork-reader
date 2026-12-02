@@ -52,7 +52,7 @@ Future<void> showReadingMoment(
 }
 
 class _ReadingMomentRoute extends RawDialogRoute<void>
-    with AppPredictiveBackOverlay<void> {
+    with AppPredictiveBackRoute<void> {
   _ReadingMomentRoute({
     required super.pageBuilder,
     required super.barrierDismissible,

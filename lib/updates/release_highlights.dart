@@ -115,7 +115,7 @@ Future<bool> showInstalledReleaseNotes(
 }
 
 class _ReleaseDetailsRoute extends RawDialogRoute<bool>
-    with AppHapticModalBarrier<bool>, AppPredictiveBackOverlay<bool> {
+    with AppHapticModalBarrier<bool>, AppPredictiveBackRoute<bool> {
   _ReleaseDetailsRoute({
     required super.pageBuilder,
     required super.barrierDismissible,
