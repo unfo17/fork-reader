@@ -9,10 +9,15 @@ import 'app_typography.dart';
 import 'font_download.dart';
 
 const followAppFont = 'followApp';
+const bookOriginalFont = 'bookOriginal';
+
+bool isReaderFontChoice(String choice) =>
+    choice == followAppFont || choice == bookOriginalFont;
+
 bool validFontChoice(Object? value, {bool follow = false}) =>
     value is String &&
     (AppTypeface.values.any((font) => font.name == value) ||
-        (follow && value == followAppFont) ||
+        (follow && isReaderFontChoice(value)) ||
         RegExp(r'^font_[a-z0-9-]{1,64}$').hasMatch(value));
 
 class UserFont {
@@ -66,9 +71,11 @@ class UserFontStore extends ChangeNotifier {
       id == AppTypeface.system.name ||
       _availableDownloads.contains(id) ||
       find(id) != null;
-  String label(String id) => id == followAppFont
-      ? '跟随 App'
-      : find(id)?.name ?? AppTypeface.fromRecord(id).label;
+  String label(String id) => switch (id) {
+    followAppFont => '跟随 App',
+    bookOriginalFont => '书籍原始字体',
+    _ => find(id)?.name ?? AppTypeface.fromRecord(id).label,
+  };
   String? family(String id) => available(id)
       ? find(id)?.family ?? AppTypeface.fromRecord(id).family
       : null;

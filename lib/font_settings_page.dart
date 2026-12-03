@@ -63,6 +63,7 @@ class _FontSettingsPageState extends State<FontSettingsPage> {
           const SizedBox(height: 18),
           for (final id in [
             if (reader) followAppFont,
+            if (reader) bookOriginalFont,
             AppTypeface.system.name,
             ...fonts.fonts.map((font) => font.id),
             ...downloadableFonts
@@ -211,7 +212,11 @@ class _FontSettingsPageState extends State<FontSettingsPage> {
         'Roboto';
     return _FontFacePreview(
       fonts: state.fonts,
-      id: id == followAppFont ? state.appFontId : id,
+      id: switch (id) {
+        followAppFont => state.appFontId,
+        bookOriginalFont => AppTypeface.system.name,
+        _ => id,
+      },
       builder: (ready, failed) => GlassTextButton(
         key: ValueKey('${reader ? 'reader' : 'app'}-font-$id'),
         selected: selected,
@@ -244,12 +249,14 @@ class _FontSettingsPageState extends State<FontSettingsPage> {
                   ),
                   const SizedBox(height: 5),
                   AppText(
-                    download != null && !state.fonts.available(id)
+                    id == bookOriginalFont
+                        ? '按 EPUB 排版使用书内字体'
+                        : download != null && !state.fonts.available(id)
                         ? '下载并使用 · ${download.sizeLabel}'
                         : failed
                         ? '字体预览暂不可用'
                         : download?.previewText ?? '春日的光，落在书页上。',
-                    maxLines: 1,
+                    maxLines: id == bookOriginalFont ? 2 : 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontFamily: ready ? family : null,

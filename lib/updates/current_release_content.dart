@@ -6,24 +6,24 @@ class ReleaseSection {
   final List<String> items;
 }
 
-const _readerMargins = '阅读页默认上下边距各为 12 dp，已保存的边距设置会保留。';
-const _readerImages = 'EPUB 插图和封面的分页缓存按阅读视口分辨率渲染。';
+const _readerFont = '阅读字体可选择书籍原始字体，按 EPUB 排版使用书内字体。';
+const _readerMenus = '阅读菜单显示当前字体，拖动进度条时使用书内章节名并保留百分比。';
 const _androidInstall = '已安装本仓库固定签名版的 Android 用户可以直接覆盖更新，书籍和阅读记录会保留。';
 
 const publicReleaseNotes =
     '''
 ### $appDisplayName · Android 预览
 
-- $_readerMargins
-- $_readerImages
+- $_readerFont
+- $_readerMenus
 
 $_androidInstall
 ''';
 const currentReleaseNotes = publicReleaseNotes;
 const currentReleaseSummary = [
   currentReleaseSourcePolicy,
-  _readerMargins,
-  _readerImages,
+  _readerFont,
+  _readerMenus,
 ];
 const currentReleaseSections = [
   ReleaseSection('欢迎使用$appDisplayName', [
@@ -32,5 +32,5 @@ const currentReleaseSections = [
     projectRightsNotice,
     projectDataNotice,
   ]),
-  ReleaseSection('本次更新', [_readerMargins, _readerImages, _androidInstall]),
+  ReleaseSection('本次更新', [_readerFont, _readerMenus, _androidInstall]),
 ];

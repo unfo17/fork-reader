@@ -1029,8 +1029,7 @@ class LibraryState extends ChangeNotifier {
       : 'system';
   String? get readerFontFamily => fonts.family(readerFontId);
   String fontLabel(String choice) =>
-      choice == followAppFont ||
-          validFontChoice(choice) && !choice.startsWith('font_') ||
+      validFontChoice(choice, follow: true) && !choice.startsWith('font_') ||
           fonts.available(choice)
       ? fonts.label(choice)
       : '字体未在本机导入';
@@ -3062,7 +3061,7 @@ class LibraryState extends ChangeNotifier {
       );
     }
     if (_readerStyleFor(bookId) case final style?) {
-      if (choice != followAppFont && !fonts.available(choice)) {
+      if (!isReaderFontChoice(choice) && !fonts.available(choice)) {
         throw const FormatException('请先导入这款字体');
       }
       await fonts.ensureLoaded(choice);
@@ -3075,7 +3074,7 @@ class LibraryState extends ChangeNotifier {
     if (_restoreBarrier case final barrier?) {
       return barrier.future.then((_) => _setFont(choice, reader: reader));
     }
-    if (!(reader && choice == followAppFont) && !fonts.available(choice)) {
+    if (!(reader && isReaderFontChoice(choice)) && !fonts.available(choice)) {
       throw const FormatException('请先导入这款字体');
     }
     await fonts.ensureLoaded(choice);
@@ -3101,7 +3100,8 @@ class LibraryState extends ChangeNotifier {
           _application.notifyListeners();
           _appearance.notifyListeners();
         }
-        if (oldReader != readerFontId ||
+        if (reader ||
+            oldReader != readerFontId ||
             oldApp != appFontId &&
                 _bookReaderStyles.values.any(
                   (style) => style.enabled && style.typeface == followAppFont,

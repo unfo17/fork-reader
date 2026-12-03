@@ -144,13 +144,20 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
                   children: [
                     Flexible(
                       child: AppText(
-                        '${widget.chapterLabel ?? '本章'} · ${(value * 100).round()}%',
+                        widget.chapterLabel ?? '本章',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                         ),
+                      ),
+                    ),
+                    AppText(
+                      ' · ${(value * 100).round()}%',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ],
@@ -1352,10 +1359,26 @@ class _ReaderToolsState extends State<ReaderTools>
             children: [
               const ArchiveIcon(CupertinoIcons.textformat, size: 20),
               const SizedBox(width: 12),
-              const Expanded(
-                child: AppText(
-                  '阅读字体',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const AppText(
+                      '阅读字体',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                    ),
+                    AppText(
+                      widget.state.fontLabel(
+                        widget.state.readerTypefaceFor(widget.novel.id),
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(width: 8),

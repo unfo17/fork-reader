@@ -10,6 +10,7 @@ import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 
 import 'app_ui.dart';
+import 'user_fonts.dart' show bookOriginalFont;
 import 'readium_reader_page.dart';
 import 'app_window_insets.dart';
 import 'app_search_field.dart';
@@ -5425,10 +5426,12 @@ class _ReaderPageState extends State<ReaderPage>
     bridge.motionPreferences(prefs, dark, systemPalette: scheme);
     final hidden = widget.state.hiddenReaderLanguagesFor(widget.novel.id);
     final only = widget.state.onlyReaderLanguageFor(widget.novel.id);
+    final useBookFont =
+        widget.state.readerTypefaceFor(widget.novel.id) == bookOriginalFont;
     final viewportInsets = _readerViewportInsets(context, prefs);
     final geometry =
         '$viewportInsets|${prefs.layoutKey}|$_fontSize|$_lineHeight|'
-        '$_readerFontId|$hidden|$only';
+        '$_readerFontId|$useBookFont|$hidden|$only';
     final key = '$geometry|${prefs.backgroundImage}|${prefs.backgroundOpacity}|'
         '${prefs.backgroundFit}|${prefs.paper.name}|${prefs.nightTextBrightness}|'
         '$dark|${scheme?.surface.toARGB32()}|${scheme?.onSurface.toARGB32()}|'
@@ -5462,7 +5465,9 @@ class _ReaderPageState extends State<ReaderPage>
         );
         unawaited(
           () async {
-            final font = await widget.state.fonts.readerFile(_readerFontId);
+            final font = useBookFont
+                ? null
+                : await widget.state.fonts.readerFile(_readerFontId);
             if (!mounted || _nativePreferencesKey != key) return;
             await bridge.preferences(
               prefs,
@@ -5471,7 +5476,7 @@ class _ReaderPageState extends State<ReaderPage>
               dark: dark,
               selectionColor: selectionColor,
               systemPalette: scheme,
-              fontFamily: _readerFontFamily,
+              fontFamily: useBookFont ? null : _readerFontFamily,
               viewportInsets: viewportInsets,
               fontFile: font,
               backgroundFile: widget.state.backgrounds.file,
@@ -9835,14 +9840,16 @@ class _ReaderPageState extends State<ReaderPage>
                 Flexible(
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
-                    child: AppText(
-                      label,
-                      maxLines: 1,
-                      style: TextStyle(
-                        fontSize: DockLayout.labelFontSize,
-                        color: onPressed == null
-                            ? Theme.of(context).disabledColor
-                            : null,
+                    child: ExcludeSemantics(
+                      child: AppText(
+                        label,
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: DockLayout.labelFontSize,
+                          color: onPressed == null
+                              ? Theme.of(context).disabledColor
+                              : null,
+                        ),
                       ),
                     ),
                   ),
@@ -9934,9 +9941,10 @@ class _ReaderPageState extends State<ReaderPage>
                                 : _sourceBook.chapters[_chapter].id,
                           )),
                           compact: true,
-                          chapterLabel: _sourceBook.chapters.isEmpty
-                              ? '目录为空'
-                              : '第${_authoredDirectory ? _directoryOrdinal + 1 : _chapter + 1}章',
+                          chapterLabel: _readium?.chapterTitle ??
+                              (_sourceBook.chapters.isEmpty
+                                  ? '目录为空'
+                                  : _sourceBook.readingTitleFor(_chapter)),
                           position: _paginated || sourceFraction != null
                               ? _currentPosition()
                               : null,
