@@ -102,13 +102,15 @@ enum ReaderTextWeight {
 
 /// Reader-only settings: changing paper never changes the rest of the app.
 class ReaderPreferences {
+  static const defaultVerticalMargin = 12.0;
+
   const ReaderPreferences({
     this.paper = ReaderPaper.system,
     this.margin = 26,
     this.marginLeft,
     this.marginRight,
-    this.marginTop = 8,
-    this.marginBottom = 8,
+    this.marginTop = defaultVerticalMargin,
+    this.marginBottom = defaultVerticalMargin,
     this.paragraphGap = 12,
     this.paragraphGapOverride = false,
     this.catalogueReversed = false,
@@ -170,17 +172,18 @@ class ReaderPreferences {
   final double backgroundOpacity;
   final BoxFit backgroundFit;
   String get layoutKey {
+    // Preserve the layout key of reading positions saved with 8 dp margins.
+    final legacyMargins = marginTop == 8 && marginBottom == 8;
     final geometry =
         leftMargin == 26 &&
             rightMargin == 26 &&
-            marginTop == 8 &&
-            marginBottom == 8 &&
+            legacyMargins &&
             paragraphGap == 12 &&
             !indent &&
             !justify &&
             mode == ReaderMode.scroll
         ? ''
-        : '${leftMargin == rightMargin && marginTop == 8 && marginBottom == 8 ? '$leftMargin' : '$leftMargin,$marginTop,$rightMargin,$marginBottom'}:$paragraphGap:$indent:$justify';
+        : '${leftMargin == rightMargin && legacyMargins ? '$leftMargin' : '$leftMargin,$marginTop,$rightMargin,$marginBottom'}:$paragraphGap:$indent:$justify';
     final modeKey = mode == ReaderMode.scroll ? '' : ':${mode.name}';
     final gapKey = paragraphGapOverride ? ':gap=custom' : '';
     final textKey =
@@ -299,8 +302,8 @@ class ReaderPreferences {
       marginRight: json['marginRight'] == null
           ? null
           : number('marginRight', 0, 80, 26),
-      marginTop: number('marginTop', 0, 80, 8),
-      marginBottom: number('marginBottom', 0, 80, 8),
+      marginTop: number('marginTop', 0, 80, defaultVerticalMargin),
+      marginBottom: number('marginBottom', 0, 80, defaultVerticalMargin),
       paragraphGap: number('paragraphGap', 0, 32, 12),
       paragraphGapOverride:
           json['paragraphGapOverride'] as bool? ??

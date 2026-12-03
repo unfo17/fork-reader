@@ -10986,8 +10986,8 @@ class _ReaderPageState extends State<ReaderPage>
             _applyReaderPreferences(
               _readerPreferences.copyWith(
                 margin: 26,
-                marginTop: 8,
-                marginBottom: 8,
+                marginTop: ReaderPreferences.defaultVerticalMargin,
+                marginBottom: ReaderPreferences.defaultVerticalMargin,
                 paragraphGap: 12,
                 paragraphGapOverride: false,
                 letterSpacing: .1,

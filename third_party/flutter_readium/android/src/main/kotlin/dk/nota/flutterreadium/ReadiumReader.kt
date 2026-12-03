@@ -666,7 +666,6 @@ object ReadiumReader :
     suspend fun appCapturePage(
         includeBands: Boolean = false, vertical: Boolean = false,
         allowLateCapture: Boolean = false, fixedLayoutPaper: Int? = null,
-        fullResolution: Boolean = false,
     ): Map<String, Any>? {
         // Use the selected resource for DOM geometry, but draw its parent tree:
         // ViewGroup.drawChild supplies the WebView's native scroll translation.
@@ -769,13 +768,10 @@ object ReadiumReader :
         val color = info.getJSONArray("color")
         val paper = fixedLayoutPaper ?: android.graphics.Color.rgb(color.getInt(0), color.getInt(1), color.getInt(2))
         val imageOnly = info.optBoolean("imageOnly")
-        // Preserve text at device resolution. Illustration transitions can
-        // share smaller textures while Readium keeps the full-size live page.
-        val scale = if (imageOnly && !fullResolution) minOf(1.0, 1600.0 / maxOf(root.width, root.height)) else 1.0
+        // Retained illustration frames are also visible during preloading.
+        // Capture at the same pixel size as the live viewport.
         val bitmap = android.graphics.Bitmap.createBitmap(
-            (root.width * scale).roundToInt().coerceAtLeast(1),
-            (root.height * scale).roundToInt().coerceAtLeast(1),
-            android.graphics.Bitmap.Config.ARGB_8888,
+            root.width, root.height, android.graphics.Bitmap.Config.ARGB_8888,
         )
         val axis = if (vertical) 0 else 1
         val bandOffset = pagePosition[axis] - rootPosition[axis]
@@ -784,7 +780,6 @@ object ReadiumReader :
             val canvas = android.graphics.Canvas(bitmap)
             appSetPaper(paper)
             canvas.drawColor(paper)
-            canvas.scale(bitmap.width.toFloat() / root.width, bitmap.height.toFloat() / root.height)
             root.draw(canvas)
             val identity = "${view.url}|${view.scrollX}|${view.scrollY}|${root.width}|${root.height}"
             withContext(Dispatchers.Default) {
@@ -856,7 +851,6 @@ object ReadiumReader :
                     else -> appHorizontalCuts(rgba, width, height)
                 }
                 mapOf("width" to width, "height" to height, "pixels" to rgba,
-                    "sampled" to (scale < 1.0),
                     "bands" to bands, "returnBottoms" to returnBottoms,
                     "color" to listOf(android.graphics.Color.red(paper), android.graphics.Color.green(paper), android.graphics.Color.blue(paper)),
                     "locator" to visibleLocator, "identity" to identity,

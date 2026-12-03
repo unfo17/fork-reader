@@ -1023,9 +1023,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     }
   }
 
-  Future<ReadiumPageFrame?> _capturePage({
-    bool allowNavigating = false, bool fullResolution = false,
-  }) async {
+  Future<ReadiumPageFrame?> _capturePage({bool allowNavigating = false}) async {
     if (!Platform.isAndroid || _disposed || _owner != this || !_styleReady || _paletteApplying)
       return null;
     if (_navigating && !allowNavigating) return null;
@@ -1034,7 +1032,6 @@ class ReadiumReaderBridge extends ChangeNotifier {
       'bands': _appearance.pageEffect == ReaderPageEffect.staggered,
       'vertical': _preferences.verticalText == true,
       'allowLateCapture': allowNavigating,
-      if (fullResolution) 'fullResolution': true,
       if (_systemPaper case final paper? when _fixedLayout == true)
         'paper': paper.toARGB32(),
     });
@@ -1081,7 +1078,6 @@ class ReadiumReaderBridge extends ChangeNotifier {
       Color.fromARGB(255, color[0].round(), color[1].round(), color[2].round()),
       anchor: pixels['anchor'] as String?,
       returnBottoms: (pixels['returnBottoms'] as List?)?.cast<double>() ?? const [],
-      sampled: pixels['sampled'] == true,
     );
     return frame;
   }
@@ -1754,7 +1750,6 @@ class ReadiumReaderBridge extends ChangeNotifier {
       step: _stepPage,
       onPageTurn: onPageTurn,
       coverInitialEntry: coverInitialEntry,
-      captureEntry: () => _capturePage(fullResolution: true),
       canTurn: _canTurnPage,
       preview: useSnapshots ? _previewPage : null,
       previewRun: useSnapshots ? _previewRun : null,

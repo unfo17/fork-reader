@@ -27,7 +27,7 @@ class ReadiumLoadingIndicator extends StatelessWidget {
 /// A retained image of Readium's rendered page, never re-typeset Flutter text.
 class ReadiumPageFrame {
   ReadiumPageFrame(this.image, this.location, this.bands, this.paper, {
-    this.anchor, this.returnBottoms = const [], this.sampled = false,
+    this.anchor, this.returnBottoms = const [],
   });
   final ui.Image image;
   final String location;
@@ -35,8 +35,6 @@ class ReadiumPageFrame {
   final List<double> returnBottoms;
   final Color paper;
   final String? anchor;
-  final bool sampled;
-  FilterQuality get filterQuality => sampled ? FilterQuality.low : FilterQuality.none;
   int _references = 1;
   ReadiumPageFrame retain() { _references++; return this; }
   ui.ImageShader? _shader;
@@ -493,7 +491,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
   Widget _pageImage(ReadiumPageFrame frame) => RawImage(
     image: frame.image,
     fit: BoxFit.fill,
-    filterQuality: frame.filterQuality,
+    filterQuality: FilterQuality.none,
   );
 
   void _holdPresentedPage(ReadiumPageFrame frame) {
@@ -2160,7 +2158,7 @@ void _drawReadiumPage(Canvas canvas, Size size, ReadiumPageFrame frame) {
   final image = frame.image;
   canvas.drawImageRect(image,
     Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
-    Offset.zero & size, Paint()..filterQuality = frame.filterQuality);
+    Offset.zero & size, Paint());
 }
 
 /// A turn paints the next turn in its destination's place. Earlier sheets
@@ -2317,7 +2315,7 @@ class _ReadiumParagraphTurn extends CustomPainter {
   late double _scaleX, _scaleY;
   late Float32List _transforms, _sources;
   final _mask = Path();
-  late final _ink = Paint()..filterQuality = frame.filterQuality;
+  final _ink = Paint();
   final _paper = Paint();
 
   void _layout(Size size) {
