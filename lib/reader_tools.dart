@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show MatrixUtils;
 import 'package:flutter/services.dart';
 
 import 'app_ui.dart';
@@ -389,6 +390,7 @@ class _ReaderToolsState extends State<ReaderTools>
   final _bodyKey = GlobalKey();
   late final AnimationController _expand;
   Rect? _categoryOrigin;
+  int _categoryTransition = 0;
 
   @override
   void initState() {
@@ -1048,6 +1050,7 @@ class _ReaderToolsState extends State<ReaderTools>
       _categories.where((item) => item.$1 == id).firstOrNull?.$2 ?? '阅读设置';
 
   void _returnCategories() {
+    _categoryTransition++;
     _expand.stop();
     setState(() {
       _category = null;
@@ -1057,16 +1060,26 @@ class _ReaderToolsState extends State<ReaderTools>
   }
 
   void _openCategory(String id, BuildContext tileContext) {
+    final reduced =
+        widget.state.reduceMotion || MediaQuery.disableAnimationsOf(context);
     final tile = tileContext.findRenderObject();
-    _categoryOrigin = tile is RenderBox
-        ? tile.localToGlobal(Offset.zero) & tile.size
+    final origin = tile is RenderBox && tile.attached && tile.hasSize
+        ? MatrixUtils.transformRect(
+            tile.getTransformTo(null),
+            Offset.zero & tile.size,
+          )
         : null;
-    setState(() => _category = id);
-    if (widget.state.reduceMotion || MediaQuery.disableAnimationsOf(context)) {
-      _expand.value = 1;
-    } else {
-      _expand.forward(from: 0);
-    }
+    final ticket = ++_categoryTransition;
+    _expand.value = reduced ? 1 : 0;
+    setState(() {
+      _categoryOrigin = origin;
+      _category = id;
+    });
+    if (reduced) return;
+    // Resolve the original card reveal against the newly laid-out sheet.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && ticket == _categoryTransition) _expand.forward();
+    });
   }
 
   Widget _categoryGrid(BuildContext context, {required bool compact}) {

@@ -62,8 +62,8 @@ class _FontSettingsPageState extends State<FontSettingsPage> {
           ),
           const SizedBox(height: 18),
           for (final id in [
-            if (reader) followAppFont,
             if (reader) bookOriginalFont,
+            if (reader) followAppFont,
             AppTypeface.system.name,
             ...fonts.fonts.map((font) => font.id),
             ...downloadableFonts

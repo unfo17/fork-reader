@@ -1472,6 +1472,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     required Color selectionColor,
     ColorScheme? systemPalette,
     required String? fontFamily,
+    required bool useBookFont,
     required EdgeInsets viewportInsets,
     bool defaultsOnly = false,
     File? fontFile,
@@ -1492,9 +1493,10 @@ class ReadiumReaderBridge extends ChangeNotifier {
       publisherStyles: true,
       fontSize: fontSize / 18,
       lineHeight: lineHeight,
-      fontFamily: fontFamily,
+      fontFamily: useBookFont ? null : fontFamily,
+      textNormalization: useBookFont ? false : null,
       fontWeight: switch (prefs.textWeight) {
-        ReaderTextWeight.regular => 1.0,
+        ReaderTextWeight.regular => useBookFont ? null : 1.0,
         ReaderTextWeight.medium => 1.25,
         ReaderTextWeight.bold => 1.5,
       },
@@ -1554,7 +1556,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
         if (prefs.verticalLatinOrientation ==
             ReaderVerticalLatinOrientation.upright)
           css.write('body{text-orientation:upright !important;}');
-        if (fontFile != null && fontFamily != null) {
+        if (!useBookFont && fontFile != null && fontFamily != null) {
           final data = await _dataUrl(fontFile, 'font/ttf');
           final family = jsonEncode(fontFamily);
           css.write(
@@ -1582,6 +1584,10 @@ class ReadiumReaderBridge extends ChangeNotifier {
               '''(function(){
                 var root=document.documentElement,body=document.body;
                 if(!body||${_fixedLayout == true})return;
+                if(${useBookFont}){
+                  root.style.removeProperty('--USER__fontFamily');
+                  root.style.removeProperty('--USER__fontOverride');
+                }
                 if(!window.__wenkuPageReady)window.__wenkuPageReady=function(){
                   // Off-screen images in this chapter can finish independently.
                   if(document.readyState==='loading')return false;

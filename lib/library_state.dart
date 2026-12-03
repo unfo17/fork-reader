@@ -478,7 +478,7 @@ class LibraryState extends ChangeNotifier {
     final reader = _prefs.get('readerTypeface');
     _readerTypeface = validFontChoice(reader, follow: true)
         ? reader as String
-        : followAppFont;
+        : bookOriginalFont;
     _performance = PerformancePreferences.fromRecords({
       for (final key in [
         PerformancePreferences.modeKey,
@@ -789,7 +789,7 @@ class LibraryState extends ChangeNotifier {
   HapticPreferences _haptics = const HapticPreferences();
   AppTypeface _appTypeface = AppTypeface.system;
   String? _appCustomFont;
-  String _readerTypeface = followAppFont;
+  String _readerTypeface = bookOriginalFont;
   PerformancePreferences _performance = const PerformancePreferences();
   double _glassBlur = 8;
   double _glassOpacity = .87;
