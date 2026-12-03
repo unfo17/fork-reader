@@ -3673,8 +3673,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       offset: state.positionFor(novel.id)?.textOffset ?? 0,
     );
     for (final volume in volumes) {
-      if (current >= volume.start &&
-          current < volume.end &&
+      if (volume.contains(current) &&
           !_directoryVolumeKeys.contains(volume.key)) {
         _expandedVolumes.add(volume.key);
       }
@@ -4739,10 +4738,16 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
 
   Widget _volumeRow(BuildContext context, NovelVolume volume, {int? chapter}) {
     final expanded = _expandedVolumes.contains(volume.key);
+    final resume = _resumeDirectory;
+    final current =
+        resume != null &&
+        (resume == chapter || (!expanded && volume.contains(resume)));
     final entry = chapter == null ? null : novel.directory[chapter];
     final count = novel.directoryLayout.chapterCountIn(volume);
     void toggle() => _changeDirectory(() {
-      if (!_expandedVolumes.add(volume.key)) _expandedVolumes.remove(volume.key);
+      if (!_expandedVolumes.add(volume.key)) {
+        _expandedVolumes.remove(volume.key);
+      }
     });
     final ids = novel.directory
         .skip(volume.start)
@@ -4753,6 +4758,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       final cached = _cacheLabel(ids);
       return Semantics(
         expanded: expanded,
+        selected: current,
         child: JellyTapSurface(
           key: ValueKey('detail-volume-${volume.key}'),
           onTap: entry == null
@@ -4760,7 +4766,9 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
               : () => _openReader(context, entry.chapter, target: entry.target),
           child: Container(
             padding: EdgeInsets.only(
-              left: volume.depth.clamp(0, 6) * 12.0,
+              left: volume.depth == 0
+                  ? 0
+                  : 36 + directoryTitleIndent(volume.depth),
               top: 18,
               bottom: 18,
             ),
@@ -4788,7 +4796,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                       ),
                       const SizedBox(height: 5),
                       AppText(
-                        '$count ${novel.navigation?.entries.isNotEmpty == true ? '项' : '章'}${cached == null ? '' : ' · $cached'}',
+                        '$count ${novel.navigation?.entries.isNotEmpty == true ? '项' : '章'}${current ? ' · 上次阅读' : ''}${cached == null ? '' : ' · $cached'}',
                         style: TextStyle(
                           fontSize: 13,
                           height: 1.5,
@@ -4808,24 +4816,13 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                   ),
                 ],
                 const SizedBox(width: 14),
-                if (entry != null)
-                  DirectoryGroupChevron(
-                    title: volume.title,
-                    expanded: expanded,
-                    reduceMotion: _reduceMotion,
-                    onTap: toggle,
-                    iconSize: 13,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  )
-                else AnimatedRotation(
-                  turns: expanded ? .25 : 0,
-                  duration: _reduceMotion ? Duration.zero : NovelMotion.enter,
-                  curve: NovelMotion.ease,
-                  child: ArchiveIcon(
-                    CupertinoIcons.chevron_right,
-                    size: 13,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
+                DirectoryGroupChevron(
+                  title: volume.title,
+                  expanded: expanded,
+                  reduceMotion: _reduceMotion,
+                  onTap: toggle,
+                  iconSize: 13,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ],
             ),
@@ -4876,7 +4873,9 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                 ),
               Expanded(
                 child: Padding(
-                  padding: EdgeInsets.only(left: layout.depthOf(index).clamp(0, 6) * 12.0),
+                  padding: EdgeInsets.only(
+                    left: directoryTitleIndent(layout.depthOf(index)),
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -4894,7 +4893,9 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                           '上次阅读',
                           style: TextStyle(
                             fontSize: 12,
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -10961,84 +10962,114 @@ class _ReaderPageState extends State<ReaderPage>
     _toolsOpen = true;
     _followTicket++;
     _followScroll.cancel();
-    final preview = ValueNotifier(false);
+    final position = _currentPosition();
+    final anchor = fromDock ? _readerDockAnchor : null;
+    final dock = !fromDock || _chrome.value == 0
+        ? null
+        : _readerDockKey.currentContext;
+    final maxHeight = math.min(760.0, MediaQuery.sizeOf(context).height * .86);
+
+    Future<ReaderToolAction?> openTools(
+      BuildContext menuContext, {
+      String? appearanceCategory,
+    }) async {
+      final preview = ValueNotifier(false);
+      final isCategory = appearanceCategory != null;
+      try {
+        return await showJellySheet<ReaderToolAction>(
+          context: menuContext,
+          anchor: anchor,
+          sourceContext: isCategory ? menuContext : dock,
+          replaceParentSheet: isCategory,
+          reduceMotion: widget.state.effectiveReduceMotion,
+          previewing: preview,
+          maxWidth: 720,
+          maxHeight: maxHeight,
+          surfaceWrapper: _readerSurface,
+          builder: (context) => ReaderTools(
+            novel: _sourceBook,
+            state: widget.state,
+            position: position,
+            onAddBookmark: _addBookmark,
+            rangeContextResolver: _annotationRangeContext,
+            onFontSize: (value) => _applyTypography(fontSize: value),
+            onLineHeight: (value) => _applyTypography(lineHeight: value),
+            onFontPreview: (value) =>
+                _applyTypography(fontSize: value, persist: false),
+            onLineHeightPreview: (value) =>
+                _applyTypography(lineHeight: value, persist: false),
+            onPreviewChanged: (value) {
+              _typographyPreviewing = value;
+              preview.value = value;
+            },
+            onReset: () {
+              _applyTypography(fontSize: 19, lineHeight: 1.72);
+              _applyReaderPreferences(
+                _readerPreferences.copyWith(
+                  margin: 26,
+                  marginTop: ReaderPreferences.defaultVerticalMargin,
+                  marginBottom: ReaderPreferences.defaultVerticalMargin,
+                  paragraphGap: 12,
+                  paragraphGapOverride: false,
+                  letterSpacing: .1,
+                  textWeight: ReaderTextWeight.regular,
+                  indent: false,
+                  justify: false,
+                ),
+                true,
+              );
+            },
+            initialBookmarks: bookmarks,
+            initialTab: appearanceCategory ?? initialTab,
+            scope: scope,
+            appearanceCategoryRoute: isCategory,
+            onAppearanceCategory:
+                !isCategory && scope == ReaderToolsScope.appearance
+                ? (category, source) async {
+                    final action = await openTools(
+                      source,
+                      appearanceCategory: category,
+                    );
+                    if (action != null && source.mounted) {
+                      Navigator.pop(source, action);
+                    }
+                  }
+                : null,
+            canHandoff: _canHandoff(context),
+            listeningBuilder: _listening == null
+                ? null
+                : (sheetContext) => ListeningPanel(
+                    controller: _listening!,
+                    novel: _sourceBook,
+                    chapter: _chapter,
+                    paragraph: position?.paragraphIndex ?? 0,
+                    embedded: true,
+                    languages: _unfilteredContent?.languages ?? const {},
+                    onOpenReader: (target) async {
+                      final route = ModalRoute.of(sheetContext);
+                      Navigator.pop(sheetContext);
+                      if (route != null) await route.completed;
+                      if (mounted) await _openListeningReader(target);
+                    },
+                  ),
+            onPreferencesChanged: _applyReaderPreferences,
+            onStyleScopeChanged: _applyStyleScope,
+            onReaderTypefaceChanged: _applyReaderTypeface,
+            languages: _unfilteredContent?.languages ?? const {},
+            onHiddenLanguagesChanged: _applyHiddenLanguages,
+            onIllustrations: isLocalBook(widget.novel.id)
+                ? null
+                : () => Navigator.pop(context, const ReaderOpenIllustrations()),
+          ),
+        );
+      } finally {
+        _typographyPreviewing = false;
+        preview.dispose();
+      }
+    }
 
     try {
-      final position = _currentPosition();
-      final action = await showJellySheet<ReaderToolAction>(
-        context: context,
-        anchor: fromDock ? _readerDockAnchor : null,
-        sourceContext: !fromDock || _chrome.value == 0
-            ? null
-            : _readerDockKey.currentContext,
-        reduceMotion: widget.state.reduceMotion,
-        previewing: preview,
-        maxWidth: 720,
-        maxHeight: math.min(760, MediaQuery.sizeOf(context).height * .86),
-        surfaceWrapper: _readerSurface,
-        builder: (context) => ReaderTools(
-          novel: _sourceBook,
-          state: widget.state,
-          position: position,
-          onAddBookmark: _addBookmark,
-          rangeContextResolver: _annotationRangeContext,
-          onFontSize: (value) => _applyTypography(fontSize: value),
-          onLineHeight: (value) => _applyTypography(lineHeight: value),
-          onFontPreview: (value) =>
-              _applyTypography(fontSize: value, persist: false),
-          onLineHeightPreview: (value) =>
-              _applyTypography(lineHeight: value, persist: false),
-          onPreviewChanged: (value) {
-            _typographyPreviewing = value;
-            preview.value = value;
-          },
-          onReset: () {
-            _applyTypography(fontSize: 19, lineHeight: 1.72);
-            _applyReaderPreferences(
-              _readerPreferences.copyWith(
-                margin: 26,
-                marginTop: ReaderPreferences.defaultVerticalMargin,
-                marginBottom: ReaderPreferences.defaultVerticalMargin,
-                paragraphGap: 12,
-                paragraphGapOverride: false,
-                letterSpacing: .1,
-                textWeight: ReaderTextWeight.regular,
-                indent: false,
-                justify: false,
-              ),
-              true,
-            );
-          },
-          initialBookmarks: bookmarks,
-          initialTab: initialTab,
-          scope: scope,
-          canHandoff: _canHandoff(context),
-          listeningBuilder: _listening == null
-              ? null
-              : (sheetContext) => ListeningPanel(
-                  controller: _listening!,
-                  novel: _sourceBook,
-                  chapter: _chapter,
-                  paragraph: position?.paragraphIndex ?? 0,
-                  embedded: true,
-                  languages: _unfilteredContent?.languages ?? const {},
-                  onOpenReader: (target) async {
-                    final route = ModalRoute.of(sheetContext);
-                    Navigator.pop(sheetContext);
-                    if (route != null) await route.completed;
-                    if (mounted) await _openListeningReader(target);
-                  },
-                ),
-          onPreferencesChanged: _applyReaderPreferences,
-          onStyleScopeChanged: _applyStyleScope,
-          onReaderTypefaceChanged: _applyReaderTypeface,
-          languages: _unfilteredContent?.languages ?? const {},
-          onHiddenLanguagesChanged: _applyHiddenLanguages,
-          onIllustrations: isLocalBook(widget.novel.id)
-              ? null
-              : () => Navigator.pop(context, const ReaderOpenIllustrations()),
-        ),
-      );
+      final action = await openTools(context);
       if (!mounted) return;
       await _handleReaderAction(action);
       if (mounted && _readium != null) {
@@ -11048,7 +11079,6 @@ class _ReaderPageState extends State<ReaderPage>
     } finally {
       _toolsOpen = false;
       _typographyPreviewing = false;
-      preview.dispose();
       _listeningTarget = null;
       if (mounted) _listeningChanged();
       _savePosition(notify: false);

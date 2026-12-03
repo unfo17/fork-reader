@@ -346,6 +346,8 @@ class ReaderTools extends StatefulWidget {
     this.listeningBuilder,
     this.initialTab,
     this.scope = ReaderToolsScope.all,
+    this.onAppearanceCategory,
+    this.appearanceCategoryRoute = false,
     this.canHandoff = false,
     this.onStyleScopeChanged,
     this.onReaderTypefaceChanged,
@@ -365,6 +367,9 @@ class ReaderTools extends StatefulWidget {
   final WidgetBuilder? listeningBuilder;
   final String? initialTab;
   final ReaderToolsScope scope;
+  final void Function(String category, BuildContext source)?
+  onAppearanceCategory;
+  final bool appearanceCategoryRoute;
   final bool canHandoff;
   final ValueChanged<double>? onFontPreview, onLineHeightPreview;
   final ValueChanged<bool>? onPreviewChanged;
@@ -933,7 +938,10 @@ class _ReaderToolsState extends State<ReaderTools> {
         _ => _layout(context, compact: compact, category: category),
       },
     );
-    final body = reduceMotion
+    final body =
+        reduceMotion ||
+            widget.onAppearanceCategory != null ||
+            widget.appearanceCategoryRoute
         ? controls
         : AnimatedSwitcher(
             duration: _panelTransition,
@@ -969,7 +977,9 @@ class _ReaderToolsState extends State<ReaderTools> {
                     label: widget.scope == ReaderToolsScope.appearance
                         ? '返回外观分类'
                         : '返回阅读设置分类',
-                    onPressed: _returnCategories,
+                    onPressed: widget.appearanceCategoryRoute
+                        ? () => Navigator.pop(context)
+                        : _returnCategories,
                   )
                 else
                   const SizedBox(width: 10),
@@ -1012,9 +1022,9 @@ class _ReaderToolsState extends State<ReaderTools> {
           )
         : contents;
     return PopScope<ReaderToolAction>(
-      canPop: !nested,
+      canPop: !nested || widget.appearanceCategoryRoute,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && nested) {
+        if (!didPop && nested && !widget.appearanceCategoryRoute) {
           _returnCategories();
         }
       },
@@ -1114,54 +1124,67 @@ class _ReaderToolsState extends State<ReaderTools> {
                 final item = categories[index];
                 final enabled =
                     item.$1 != 'listening' || widget.listeningBuilder != null;
+                final key = ValueKey('reader-settings-category-${item.$1}');
+                const padding = EdgeInsets.all(14);
+                final scheme = Theme.of(context).colorScheme;
+                final foreground = Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        ArchiveIcon(item.$3, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: AppText(
+                            item.$2,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const Spacer(),
+                    AppText(
+                      summaries[item.$1]!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                );
+                if (widget.onAppearanceCategory case final open?) {
+                  return GlassMenuAnchor(
+                    child: Builder(
+                      builder: (source) => LiquidGlass(
+                        key: key,
+                        radius: 18,
+                        padding: padding,
+                        tintColor: scheme.surfaceContainerHighest,
+                        tintOpacity: .42,
+                        onTap: () => open(item.$1, source),
+                        child: foreground,
+                      ),
+                    ),
+                  );
+                }
                 return JellyTapSurface(
-                  key: ValueKey('reader-settings-category-${item.$1}'),
+                  key: key,
                   onTap: enabled
                       ? () => setState(() => _category = item.$1)
                       : null,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .surfaceContainerHighest
-                          .withValues(alpha: enabled ? .42 : .22),
+                      color: scheme.surfaceContainerHighest.withValues(
+                        alpha: enabled ? .42 : .22,
+                      ),
                       borderRadius: BorderRadius.circular(18),
                     ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              ArchiveIcon(item.$3, size: 20),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: AppText(
-                                  item.$2,
-                                  style: const TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const Spacer(),
-                          AppText(
-                            summaries[item.$1]!,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                    child: Padding(padding: padding, child: foreground),
                   ),
                 );
               },
