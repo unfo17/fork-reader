@@ -367,7 +367,7 @@ class ReaderTools extends StatefulWidget {
   final WidgetBuilder? listeningBuilder;
   final String? initialTab;
   final ReaderToolsScope scope;
-  final void Function(String category, BuildContext source)?
+  final void Function(String category, BuildContext context)?
   onAppearanceCategory;
   final bool appearanceCategoryRoute;
   final bool canHandoff;
@@ -1158,18 +1158,14 @@ class _ReaderToolsState extends State<ReaderTools> {
                   ],
                 );
                 if (widget.onAppearanceCategory case final open?) {
-                  return GlassMenuAnchor(
-                    child: Builder(
-                      builder: (source) => LiquidGlass(
-                        key: key,
-                        radius: 18,
-                        padding: padding,
-                        tintColor: scheme.surfaceContainerHighest,
-                        tintOpacity: .42,
-                        onTap: () => open(item.$1, source),
-                        child: foreground,
-                      ),
-                    ),
+                  return LiquidGlass(
+                    key: key,
+                    radius: 18,
+                    padding: padding,
+                    tintColor: scheme.surfaceContainerHighest,
+                    tintOpacity: .42,
+                    onTap: () => open(item.$1, context),
+                    child: foreground,
                   );
                 }
                 return JellyTapSurface(

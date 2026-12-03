@@ -10979,10 +10979,9 @@ class _ReaderPageState extends State<ReaderPage>
         return await showJellySheet<ReaderToolAction>(
           context: menuContext,
           anchor: anchor,
-          sourceContext: isCategory ? menuContext : dock,
+          sourceContext: dock,
           replaceParentSheet: isCategory,
           reduceMotion: widget.state.effectiveReduceMotion,
-          animateEntrance: !isCategory,
           previewing: preview,
           maxWidth: 720,
           maxHeight: maxHeight,
@@ -11026,13 +11025,13 @@ class _ReaderPageState extends State<ReaderPage>
             appearanceCategoryRoute: isCategory,
             onAppearanceCategory:
                 !isCategory && scope == ReaderToolsScope.appearance
-                ? (category, source) async {
+                ? (category, categoryContext) async {
                     final action = await openTools(
-                      source,
+                      categoryContext,
                       appearanceCategory: category,
                     );
-                    if (action != null && source.mounted) {
-                      Navigator.pop(source, action);
+                    if (action != null && categoryContext.mounted) {
+                      Navigator.pop(categoryContext, action);
                     }
                   }
                 : null,

@@ -1942,7 +1942,6 @@ Future<T?> showJellySheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   bool reduceMotion = false,
-  bool animateEntrance = true,
   bool guardDragDismiss = false,
   bool replaceParentSheet = false,
   ValueListenable<bool>? previewing,
@@ -1956,7 +1955,6 @@ Future<T?> showJellySheet<T>({
   context: context,
   builder: builder,
   reduceMotion: reduceMotion,
-  animateEntrance: animateEntrance,
   kind: GlassOverlayKind.sheet,
   guardDragDismiss: guardDragDismiss,
   replaceParentSheet: replaceParentSheet,
@@ -2104,7 +2102,6 @@ Future<T?> _showGlassOverlay<T>({
   required WidgetBuilder builder,
   required bool reduceMotion,
   required GlassOverlayKind kind,
-  bool animateEntrance = true,
   bool guardDragDismiss = false,
   bool replaceParentSheet = false,
   Rect? anchor,
@@ -2139,7 +2136,6 @@ Future<T?> _showGlassOverlay<T>({
         : null,
     source: source,
     reduceMotion: reduceMotion || MediaQuery.disableAnimationsOf(context),
-    animateEntrance: animateEntrance,
     appearance: GlassAppearance.of(context),
     themes: InheritedTheme.capture(from: context, to: navigator.context),
     previewing: previewing,
@@ -2149,7 +2145,6 @@ Future<T?> _showGlassOverlay<T>({
     surfaceWrapper: surfaceWrapper,
     guardDragDismiss: guardDragDismiss,
     replacesParentSheet: covered != null,
-    sheetPlacementAnchor: covered?.anchor,
   );
   _activeGlassOverlays[context] = true;
   owner?.setOpen(true);
@@ -2361,10 +2356,8 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
     this.maxHeight,
     this.surfaceWrapper,
     this.preferBelow = false,
-    this.animateEntrance = true,
     this.guardDragDismiss = false,
     this.replacesParentSheet = false,
-    this.sheetPlacementAnchor,
   });
   final WidgetBuilder builder;
   final GlassOverlayKind kind;
@@ -2380,10 +2373,8 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
   final double? maxHeight;
   final Widget Function(Widget)? surfaceWrapper;
   final bool preferBelow;
-  final bool animateEntrance;
   final bool guardDragDismiss;
   final bool replacesParentSheet;
-  final Rect? sheetPlacementAnchor;
   final _covered = ValueNotifier(false);
   ValueListenable<bool>? _coverPreview;
 
@@ -2411,7 +2402,7 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
 
   @override
   Duration get transitionDuration =>
-      reduceMotion || !animateEntrance ? Duration.zero : NovelMotion.enter;
+      reduceMotion ? Duration.zero : NovelMotion.enter;
   @override
   Duration get reverseTransitionDuration =>
       reduceMotion ? Duration.zero : NovelMotion.exit;
@@ -2515,13 +2506,8 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
                 );
               }
               final width = math.min(maxWidth, math.max(0.0, safe.width - 24));
-              final placement = replacesParentSheet
-                  ? sheetPlacementAnchor
-                  : origin;
               final sheetBottom = math.min(
-                dockSheet
-                    ? placement?.bottom ?? safe.bottom
-                    : placement?.top ?? safe.bottom,
+                dockSheet ? origin.bottom : origin?.top ?? safe.bottom,
                 safe.bottom,
               );
               final height = math.min(
