@@ -92,23 +92,29 @@ class Novel {
   }
 
   int directoryIndexFor(int chapter, {int paragraph = 0, int offset = 0}) {
-    var best = 0;
+    var bestIndex = 0;
+    NovelDirectoryEntry? best;
     final rows = directory;
-    var bestPosition = -1;
     for (var i = 0; i < rows.length; i++) {
-      final e = rows[i];
-      if (e.chapter < chapter ||
-          e.chapter == chapter &&
-              (e.target.paragraph < paragraph ||
-                  e.target.paragraph == paragraph &&
-                      e.target.offset <= offset)) {
-        if (e.chapter >= bestPosition) {
-          best = i;
-          bestPosition = e.chapter;
-        }
+      final entry = rows[i];
+      final target = entry.target;
+      if (entry.chapter > chapter ||
+          entry.chapter == chapter &&
+              (target.paragraph > paragraph ||
+                  target.paragraph == paragraph && target.offset > offset)) {
+        continue;
+      }
+      if (best == null ||
+          entry.chapter > best.chapter ||
+          entry.chapter == best.chapter &&
+              (target.paragraph > best.target.paragraph ||
+                  target.paragraph == best.target.paragraph &&
+                      target.offset >= best.target.offset)) {
+        bestIndex = i;
+        best = entry;
       }
     }
-    return best;
+    return bestIndex;
   }
 
   /// A page title belongs to its reading resource and source position. The

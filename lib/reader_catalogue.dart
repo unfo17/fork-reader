@@ -64,10 +64,11 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
     paragraph: widget.position?.paragraphIndex ?? 0,
     offset: widget.position?.textOffset ?? 0,
   );
-  late final Set<String> _expanded = {
+  late final Set<String> _currentGroups = {
     for (final volume in _layout.volumes)
       if (_current >= volume.start && _current < volume.end) volume.key,
   };
+  late final Set<String> _expanded = {..._currentGroups};
 
   @override
   void initState() {
@@ -98,6 +99,17 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
     _resetScrollAfterFrame();
   }
 
+  void _locateCurrentChapter() {
+    _searchFocus.unfocus();
+    _search.clear();
+    setState(() {
+      _searchOpen = false;
+      _matches = null;
+      _expanded.addAll(_currentGroups);
+    });
+    _resetScrollAfterFrame();
+  }
+
   void _resetScrollAfterFrame() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
@@ -125,16 +137,14 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
     return SizedBox(
       height: height,
       child: LayoutBuilder(
-        builder: (context, constraints) {
-          // Small landscape/keyboard viewports can scroll the header as well;
-          // the chapter list still has its own finite lazy viewport.
-          if (constraints.maxHeight < 210) {
-            return SingleChildScrollView(
-              child: SizedBox(height: 300, child: _contents(context)),
-            );
-          }
-          return _contents(context);
-        },
+        // Keep the input mounted when the keyboard makes the drawer shorter.
+        builder: (context, constraints) => SingleChildScrollView(
+          primary: false,
+          child: SizedBox(
+            height: constraints.maxHeight < 210 ? 300 : constraints.maxHeight,
+            child: _contents(context),
+          ),
+        ),
       ),
     );
   }
@@ -150,6 +160,30 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
       _search.clear();
       _filterChanged('');
     }
+  }
+
+  Widget _searchBar(BuildContext context) {
+    final child = _searchOpen
+        ? Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: AppSearchField(
+              inputKey: const ValueKey('reader-chapter-search'),
+              controller: _search,
+              focusNode: _searchFocus,
+              hint: '搜索章节名或输入章序',
+              onChanged: _filterChanged,
+              onSubmitted: (_) => FocusScope.of(context).unfocus(),
+            ),
+          )
+        : const SizedBox.shrink();
+    if (widget.reduceMotion || MediaQuery.disableAnimationsOf(context)) {
+      return child;
+    }
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 180),
+      alignment: Alignment.topCenter,
+      child: child,
+    );
   }
 
   Widget _contents(BuildContext context) => Padding(
@@ -171,6 +205,13 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
               label: _searchOpen ? '收起搜索' : '搜索目录',
               onPressed: _toggleSearch,
             ),
+            GlassIconButton(
+              key: const ValueKey('reader-catalogue-locate-current'),
+              icon: CupertinoIcons.location,
+              label: '定位当前章节',
+              onPressed: _entries.isEmpty ? null : _locateCurrentChapter,
+              liveGlass: false,
+            ),
             GlassTextButton(
               key: const ValueKey('reader-catalogue-order'),
               compact: true,
@@ -185,25 +226,7 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
             ),
           ],
         ),
-        AnimatedSize(
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 180),
-          alignment: Alignment.topCenter,
-          child: _searchOpen
-              ? Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: AppSearchField(
-                    inputKey: const ValueKey('reader-chapter-search'),
-                    controller: _search,
-                    focusNode: _searchFocus,
-                    hint: '搜索章节名或输入章序',
-                    onChanged: _filterChanged,
-                    onSubmitted: (_) => FocusScope.of(context).unfocus(),
-                  ),
-                )
-              : const SizedBox.shrink(),
-        ),
+        _searchBar(context),
         const SizedBox(height: 10),
         Expanded(child: _chapters(context)),
       ],
@@ -270,8 +293,10 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
         : () => _changeRows(() {
             if (!_expanded.add(volume.key)) _expanded.remove(volume.key);
           });
+    final current = chapter == _current;
     return Semantics(
       expanded: expanded,
+      selected: chapter == null ? null : current,
       child: JellyTapSurface(
         key: ValueKey('reader-volume-${volume.key}'),
         onTap: chapter == null ? toggle : () => _selectEntry(context, chapter),
@@ -294,9 +319,17 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
                 ),
               ),
               const SizedBox(width: 8),
-              AppText(
-                '${_layout.chapterCountIn(volume)} 章',
-                style: const TextStyle(fontSize: 11),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (current)
+                    const AppText('正在阅读', style: TextStyle(fontSize: 10)),
+                  AppText(
+                    '${_layout.chapterCountIn(volume)} 章',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ],
               ),
               const SizedBox(width: 10),
               if (chapter != null)
