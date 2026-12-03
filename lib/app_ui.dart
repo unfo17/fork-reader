@@ -1942,6 +1942,7 @@ Future<T?> showJellySheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   bool reduceMotion = false,
+  bool animateEntrance = true,
   bool guardDragDismiss = false,
   bool replaceParentSheet = false,
   ValueListenable<bool>? previewing,
@@ -1955,6 +1956,7 @@ Future<T?> showJellySheet<T>({
   context: context,
   builder: builder,
   reduceMotion: reduceMotion,
+  animateEntrance: animateEntrance,
   kind: GlassOverlayKind.sheet,
   guardDragDismiss: guardDragDismiss,
   replaceParentSheet: replaceParentSheet,
@@ -2102,6 +2104,7 @@ Future<T?> _showGlassOverlay<T>({
   required WidgetBuilder builder,
   required bool reduceMotion,
   required GlassOverlayKind kind,
+  bool animateEntrance = true,
   bool guardDragDismiss = false,
   bool replaceParentSheet = false,
   Rect? anchor,
@@ -2136,6 +2139,7 @@ Future<T?> _showGlassOverlay<T>({
         : null,
     source: source,
     reduceMotion: reduceMotion || MediaQuery.disableAnimationsOf(context),
+    animateEntrance: animateEntrance,
     appearance: GlassAppearance.of(context),
     themes: InheritedTheme.capture(from: context, to: navigator.context),
     previewing: previewing,
@@ -2357,6 +2361,7 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
     this.maxHeight,
     this.surfaceWrapper,
     this.preferBelow = false,
+    this.animateEntrance = true,
     this.guardDragDismiss = false,
     this.replacesParentSheet = false,
     this.sheetPlacementAnchor,
@@ -2375,6 +2380,7 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
   final double? maxHeight;
   final Widget Function(Widget)? surfaceWrapper;
   final bool preferBelow;
+  final bool animateEntrance;
   final bool guardDragDismiss;
   final bool replacesParentSheet;
   final Rect? sheetPlacementAnchor;
@@ -2405,7 +2411,7 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
 
   @override
   Duration get transitionDuration =>
-      reduceMotion ? Duration.zero : NovelMotion.enter;
+      reduceMotion || !animateEntrance ? Duration.zero : NovelMotion.enter;
   @override
   Duration get reverseTransitionDuration =>
       reduceMotion ? Duration.zero : NovelMotion.exit;

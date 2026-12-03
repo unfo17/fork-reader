@@ -10982,6 +10982,7 @@ class _ReaderPageState extends State<ReaderPage>
           sourceContext: isCategory ? menuContext : dock,
           replaceParentSheet: isCategory,
           reduceMotion: widget.state.effectiveReduceMotion,
+          animateEntrance: !isCategory,
           previewing: preview,
           maxWidth: 720,
           maxHeight: maxHeight,
