@@ -4,7 +4,6 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../app_interactions.dart';
-import '../app_predictive_back.dart';
 import '../app_ui.dart';
 import '../archive_progress.dart';
 import 'app_updates.dart';
@@ -268,7 +267,7 @@ class _AppUpdateMonitorState extends State<AppUpdateMonitor>
 }
 
 class _AppUpdatePromptRoute extends PopupRoute<bool>
-    with AppHapticModalBarrier<bool>, AppPredictiveBackRoute<bool> {
+    with AppHapticModalBarrier<bool> {
   _AppUpdatePromptRoute({
     required this.release,
     required this.canDownload,

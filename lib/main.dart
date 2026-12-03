@@ -727,8 +727,9 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
               },
             ),
           ),
-          // Use the same platform transitions for the root and detail pages
-          // so the retained home can be revealed during a back gesture.
+          // Match detail routes from the first page onward. Mixing Material's
+          // root route with Cupertino detail routes inserts/removes a delegated
+          // transition wrapper and reparents the entire retained home subtree.
           // Keep Navigator's default initial-route/deep-link fallback logic.
           onGenerateRoute: (settings) =>
               settings.name == Navigator.defaultRouteName

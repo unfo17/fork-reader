@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 
 import '../app_ui.dart';
 import '../app_interactions.dart';
-import '../app_predictive_back.dart';
 import 'app_updates.dart';
 import 'release_markdown.dart';
 import 'release_notices.dart';
@@ -115,7 +114,7 @@ Future<bool> showInstalledReleaseNotes(
 }
 
 class _ReleaseDetailsRoute extends RawDialogRoute<bool>
-    with AppHapticModalBarrier<bool>, AppPredictiveBackRoute<bool> {
+    with AppHapticModalBarrier<bool> {
   _ReleaseDetailsRoute({
     required super.pageBuilder,
     required super.barrierDismissible,

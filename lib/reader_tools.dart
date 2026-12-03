@@ -6,7 +6,6 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'app_predictive_back.dart';
 import 'app_ui.dart';
 import 'app_interactions.dart';
 import 'catalog.dart';
@@ -923,61 +922,54 @@ class _ReaderToolsState extends State<ReaderTools>
           },
         ),
       );
-      Widget header(
-        String label, {
-        bool insideCategory = false,
-        bool addBookmark = false,
-      }) => Padding(
-        padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
-        child: Row(
-          children: [
-            if (insideCategory)
-              GlassIconButton(
-                key: const ValueKey('reader-settings-back'),
-                icon: CupertinoIcons.chevron_back,
-                label: widget.scope == ReaderToolsScope.appearance
-                    ? '返回外观分类'
-                    : '返回阅读设置分类',
-                onPressed: _returnCategories,
-              )
-            else
-              const SizedBox(width: 10),
-            Expanded(
-              child: AppText(
-                label,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            if (addBookmark)
-              GlassIconButton(
-                key: const ValueKey('reader-add-bookmark'),
-                icon: CupertinoIcons.add,
-                label: _adding ? '正在保存书签' : '添加当前位置书签',
-                liveGlass: false,
-                transparent: true,
-                onPressed: _adding || widget.position == null ? null : _add,
-              ),
-            GlassIconButton(
-              key: const ValueKey('reader-settings-close'),
-              icon: CupertinoIcons.xmark,
-              label: '关闭$label',
-              onPressed: () => Navigator.pop(context),
-            ),
-          ],
-        ),
-      );
       final contents = Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _adjustment(
-            header(
-              title,
-              insideCategory: nested,
-              addBookmark: _category == 'bookmarks',
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+              child: Row(
+                children: [
+                  if (nested)
+                    GlassIconButton(
+                      key: const ValueKey('reader-settings-back'),
+                      icon: CupertinoIcons.chevron_back,
+                      label: widget.scope == ReaderToolsScope.appearance
+                          ? '返回外观分类'
+                          : '返回阅读设置分类',
+                      onPressed: _returnCategories,
+                    )
+                  else
+                    const SizedBox(width: 10),
+                  Expanded(
+                    child: AppText(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (_category == 'bookmarks')
+                    GlassIconButton(
+                      key: const ValueKey('reader-add-bookmark'),
+                      icon: CupertinoIcons.add,
+                      label: _adding ? '正在保存书签' : '添加当前位置书签',
+                      liveGlass: false,
+                      transparent: true,
+                      onPressed: _adding || widget.position == null
+                          ? null
+                          : _add,
+                    ),
+                  GlassIconButton(
+                    key: const ValueKey('reader-settings-close'),
+                    icon: CupertinoIcons.xmark,
+                    label: '关闭$title',
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
             ),
           ),
           if (compact)
@@ -995,76 +987,25 @@ class _ReaderToolsState extends State<ReaderTools>
               child: contents,
             )
           : contents;
-      final reduced =
-          widget.state.reduceMotion || MediaQuery.disableAnimationsOf(context);
       return PopScope<ReaderToolAction>(
         canPop: !nested,
         onPopInvokedWithResult: (didPop, result) {
-          if (!didPop && nested) _returnCategories();
+          if (!didPop && nested) {
+            _returnCategories();
+          }
         },
-        child: AppPredictiveBackPreview(
-          enabled: nested,
-          onCommit: _returnCategories,
-          builder: (context, progress, child) {
-            if (reduced) return child;
-            return AnimatedBuilder(
-              animation: progress,
-              child: child,
-              builder: (context, child) {
-                final fraction = progress.value;
-                return Stack(
-                  children: [
-                    if (fraction > 0)
-                      Positioned.fill(
-                        child: IgnorePointer(
-                          child: ExcludeSemantics(
-                            child: Opacity(
-                              opacity: fraction,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  header(_rootTitle),
-                                  Expanded(
-                                    child: compact
-                                        ? SingleChildScrollView(
-                                            primary: false,
-                                            child: _categoryGrid(
-                                              context,
-                                              compact: true,
-                                            ),
-                                          )
-                                        : _categoryGrid(
-                                            context,
-                                            compact: false,
-                                          ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    Transform.translate(
-                      offset: Offset(32 * fraction, 0),
-                      child: Opacity(opacity: 1 - fraction, child: child),
-                    ),
-                  ],
-                );
-              },
-            );
-          },
-          child: reduced
-              ? panel
-              : AnimatedSize(
-                  duration: const Duration(milliseconds: 320),
-                  // The sheet itself stays bottom-anchored. Keep its header at
-                  // the visible top while the body grows; bottom alignment would
-                  // paint the header above AnimatedSize's clip during expansion.
-                  alignment: Alignment.topCenter,
-                  curve: Curves.easeOutCubic,
-                  child: panel,
-                ),
-        ),
+        child:
+            widget.state.reduceMotion || MediaQuery.disableAnimationsOf(context)
+            ? panel
+            : AnimatedSize(
+                duration: const Duration(milliseconds: 320),
+                // The sheet itself stays bottom-anchored. Keep its header at
+                // the visible top while the body grows; bottom alignment would
+                // paint the header above AnimatedSize's clip during expansion.
+                alignment: Alignment.topCenter,
+                curve: Curves.easeOutCubic,
+                child: panel,
+              ),
       );
     },
   );

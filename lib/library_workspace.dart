@@ -2,7 +2,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import 'app_predictive_back.dart';
 import 'archive_motion.dart';
 import 'library_reflow.dart';
 
@@ -13,11 +12,9 @@ class LibraryWorkspace extends StatefulWidget {
     super.key,
     required this.child,
     this.reduceMotion = false,
-    this.detailBackEnabled = true,
   });
   final Widget child;
   final bool reduceMotion;
-  final bool detailBackEnabled;
 
   static bool open(
     BuildContext context,
@@ -46,7 +43,6 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
   Object? _identity;
   WidgetBuilder? _detail;
   bool _closing = false;
-  bool _previewingBack = false;
   int _transition = 0;
   late final AnimationController _motion;
   late final Animation<double> _detailMotion;
@@ -66,7 +62,6 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
               _detail = null;
               _identity = null;
               _closing = false;
-              _previewingBack = false;
             });
           } else if (status == AnimationStatus.completed &&
               _reflow.active &&
@@ -91,7 +86,6 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
       _identity = identity;
       _detail = builder;
       _closing = false;
-      _previewingBack = false;
     });
     final ticket = ++_transition;
     if (reduced) {
@@ -109,14 +103,10 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
   void close() {
     if (_closing) return;
     _transition++;
-    if (_motion.isDismissed ||
-        widget.reduceMotion ||
-        MediaQuery.disableAnimationsOf(context)) {
+    if (widget.reduceMotion || MediaQuery.disableAnimationsOf(context)) {
       setState(() {
-        _reflow.finish();
         _detail = null;
         _identity = null;
-        _previewingBack = false;
       });
     } else {
       _reflow.begin(ReverseAnimation(_motion));
@@ -155,9 +145,12 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
       return _WorkspaceScope(
         owner: this,
         enabled: wide,
-        child: _detailBack(
-          selected,
-          ColoredBox(
+        child: PopScope<void>(
+          canPop: !selected,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && selected) close();
+          },
+          child: ColoredBox(
             color: Theme.of(context).scaffoldBackgroundColor,
             child: Center(
               child: SizedBox(
@@ -171,7 +164,7 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
                       bottom: 0,
                       width: master,
                       child: Offstage(
-                        offstage: selected && !wide && !_previewingBack,
+                        offstage: selected && !wide,
                         child: TickerMode(
                           enabled: !selected || wide,
                           child: ExcludeFocus(
@@ -212,20 +205,16 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
                           child: IgnorePointer(
                             ignoring: _closing,
                             child: AnimatedBuilder(
-                              animation: Listenable.merge([_reflow, _motion]),
+                              animation: _reflow,
                               builder: (_, child) => FractionalTranslation(
                                 translation: Offset(
-                                  _previewingBack
-                                      ? 1 - _motion.value
-                                      : _closing
-                                      ? _reflow.progress
-                                      : 0,
+                                  _closing ? _reflow.progress : 0,
                                   0,
                                 ),
                                 child: child,
                               ),
                               child: ArchivePlaneTransition(
-                                animation: _closing || _previewingBack
+                                animation: _closing
                                     ? const AlwaysStoppedAnimation(1)
                                     : _detailMotion,
                                 child: RepaintBoundary(
@@ -251,21 +240,6 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
         ),
       );
     },
-  );
-
-  Widget _detailBack(bool selected, Widget child) => PopScope<void>(
-    canPop: !selected,
-    onPopInvokedWithResult: (didPop, _) {
-      if (!didPop && selected && widget.detailBackEnabled) close();
-    },
-    child: AppPredictiveBackPreview(
-      enabled: selected && !_closing && widget.detailBackEnabled,
-      reverseController: _motion,
-      onStart: () => setState(() => _previewingBack = true),
-      onCancel: () => setState(() => _previewingBack = false),
-      onCommit: close,
-      child: child,
-    ),
   );
 }
 

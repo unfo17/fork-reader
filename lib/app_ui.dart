@@ -1,8 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'library_reflow.dart';
-import 'package:flutter/foundation.dart'
-    show ValueListenable, defaultTargetPlatform, kIsWeb;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'dart:ui' show ImageFilter, TileMode;
 
 import 'package:flutter/cupertino.dart';
@@ -13,7 +12,6 @@ import 'package:liquid_glass_easy/liquid_glass_easy.dart' as easy;
 import 'archive_design.dart';
 import 'archive_icons.dart';
 import 'app_haptics.dart';
-import 'app_predictive_back.dart';
 import 'app_window_insets.dart';
 import 'catalog.dart';
 import 'local_book_media.dart';
@@ -1904,16 +1902,7 @@ PageRoute<T> softRoute<T>(
   settings: settings,
 );
 
-/// Provide the result when the system pops a page without an explicit value.
-bool setNovelPageBackResult<T>(BuildContext context, T result) {
-  final route = RouteIdentity.read(context);
-  if (route is! _NovelPageRoute<T>) return false;
-  route._backResult = result;
-  return true;
-}
-
-class _NovelPageRoute<T> extends CupertinoPageRoute<T>
-    with AppPredictiveBackRoute<T> {
+class _NovelPageRoute<T> extends CupertinoPageRoute<T> {
   _NovelPageRoute({
     required Widget page,
     required this.reduceMotion,
@@ -1923,16 +1912,6 @@ class _NovelPageRoute<T> extends CupertinoPageRoute<T>
 
   final bool reduceMotion;
   final bool paperFlight;
-  bool get _androidBack =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-
-  @override
-  DelegatedTransitionBuilder? get delegatedTransition =>
-      _androidBack ? null : super.delegatedTransition;
-  T? _backResult;
-
-  @override
-  T? get currentResult => _backResult;
 
   @override
   Widget buildPage(
@@ -1943,58 +1922,6 @@ class _NovelPageRoute<T> extends CupertinoPageRoute<T>
     route: this,
     child: super.buildPage(context, animation, secondaryAnimation),
   );
-
-  @override
-  Widget buildTransitions(
-    BuildContext context,
-    Animation<double> animation,
-    Animation<double> secondaryAnimation,
-    Widget child,
-  ) {
-    if (!_androidBack) {
-      return super.buildTransitions(
-        context,
-        animation,
-        secondaryAnimation,
-        child,
-      );
-    }
-    final width = MediaQuery.sizeOf(context).width;
-    final forward = Directionality.of(context) == TextDirection.ltr ? 1 : -1;
-    final quiet = reduceMotion || MediaQuery.disableAnimationsOf(context);
-    return AnimatedBuilder(
-      animation: Listenable.merge([
-        animation,
-        navigator?.userGestureInProgressNotifier,
-      ]),
-      child: child,
-      builder: (context, child) {
-        final edge = predictiveBackEdge;
-        final progress = quiet
-            ? 0.0
-            : 1 -
-                  (edge == null
-                      ? Curves.easeOutCubic.transform(animation.value)
-                      : animation.value);
-        final offset = edge == null
-            ? forward * width * progress
-            : (edge == SwipeEdge.left ? 1 : -1) * width * .18 * progress;
-        final rounded = edge != null && progress > 0;
-        // Keep the platform view attached across drag, cancellation and commit.
-        return Transform.translate(
-          offset: Offset(offset, 0),
-          child: Transform.scale(
-            scale: rounded ? 1 - .08 * progress : 1,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(28 * progress),
-              clipBehavior: rounded ? Clip.hardEdge : Clip.none,
-              child: child,
-            ),
-          ),
-        );
-      },
-    );
-  }
 
   @override
   Duration get transitionDuration => reduceMotion
@@ -2400,7 +2327,7 @@ class GlassMenuItem extends StatelessWidget {
 }
 
 class _GlassOverlayRoute<T> extends PopupRoute<T>
-    with AppHapticModalBarrier<T>, AppPredictiveBackRoute<T> {
+    with AppHapticModalBarrier<T> {
   _GlassOverlayRoute({
     required this.builder,
     required this.kind,
@@ -2433,10 +2360,6 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
   final Widget Function(Widget)? surfaceWrapper;
   final bool preferBelow;
   final bool guardDragDismiss;
-
-  @override
-  double predictiveBackProgress(double fraction) =>
-      Curves.easeOut.transform(fraction);
 
   @override
   void install() {

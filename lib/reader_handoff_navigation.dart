@@ -22,15 +22,6 @@ class ReaderHandoffNavigation extends NavigatorObserver with ChangeNotifier {
     return _targets[page]?.bookId;
   }
 
-  PageRoute<dynamic>? pageBelow(Route<dynamic> route) {
-    final index = _routes.indexOf(route);
-    if (index <= 0) return null;
-    final previous = _routes[index - 1];
-    return previous is PageRoute<dynamic> && previous.isActive
-        ? previous
-        : null;
-  }
-
   void _changed() {
     if (_queued || _disposed) return;
     _queued = true;
