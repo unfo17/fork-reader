@@ -4422,6 +4422,17 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                 ],
               ),
             ],
+            const SizedBox(height: 8),
+            GlassTextButton(
+              key: const ValueKey('detail-read-from-start'),
+              compact: true,
+              onPressed: () => _openReader(
+                context,
+                0,
+                target: BookReadingTarget(novel.chapters.first.id),
+              ),
+              child: const AppText('从头阅读'),
+            ),
           ],
         ),
       ),

@@ -279,6 +279,9 @@ class ReadingMomentsStore extends ChangeNotifier {
 
   ReadingMomentsPreferences get preferences => _preferences;
 
+  ReadingCompletionSnapshot? completionFor(int bookId) =>
+      _moments['completion:$bookId']?.completion;
+
   /// Disabling a popup category retires its pending queue, not its history.
   Future<void> setPreferences(ReadingMomentsPreferences value) async {
     final before = _preferences;
