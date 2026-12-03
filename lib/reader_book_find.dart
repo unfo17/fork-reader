@@ -17,7 +17,7 @@ class ReaderFindWholeBook {
 class BookTextMatch {
   const BookTextMatch(this.location, this.preview);
   final ReaderMatch location;
-  final ReaderMatchExcerpt preview;
+  final String preview;
 }
 
 class BookTextSearchResult {
@@ -78,6 +78,8 @@ Stream<BookTextSearchResult> findInBook(
         scanned++;
         for (final match in found.matches) {
           final text = content.paragraphs[match.paragraph];
+          final start = (match.start - 24).clamp(0, text.length);
+          final end = (match.end + 60).clamp(start, text.length);
           matches.add(
             BookTextMatch(
               ReaderMatch(
@@ -86,7 +88,7 @@ Stream<BookTextSearchResult> findInBook(
                 match.end,
                 chapter: index,
               ),
-              ReaderMatchExcerpt(text, match),
+              '${start > 0 ? '…' : ''}${text.substring(start, end)}${end < text.length ? '…' : ''}',
             ),
           );
           if (matches.length >= 500) {
@@ -390,8 +392,8 @@ class _ReaderBookFindPanelState extends State<ReaderBookFindPanel> {
                         ),
                       ),
                       const SizedBox(height: 6),
-                      Text.rich(
-                        match.preview.span,
+                      AppText(
+                        match.preview,
                         maxLines: 4,
                         overflow: TextOverflow.ellipsis,
                       ),

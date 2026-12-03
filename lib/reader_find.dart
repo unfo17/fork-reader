@@ -28,30 +28,6 @@ class ReaderFindResult {
   final bool truncated;
 }
 
-class ReaderMatchExcerpt {
-  ReaderMatchExcerpt(String paragraph, ReaderMatch match)
-    : before = match.start > 24
-          ? '…${paragraph.substring(match.start - 24, match.start)}'
-          : paragraph.substring(0, match.start),
-      matched = paragraph.substring(match.start, match.end),
-      after = paragraph.length > match.end + 56
-          ? '${paragraph.substring(match.end, match.end + 56)}…'
-          : paragraph.substring(match.end);
-
-  final String before, matched, after;
-
-  TextSpan get span => TextSpan(
-    children: [
-      TextSpan(text: before),
-      TextSpan(
-        text: matched,
-        style: const TextStyle(fontWeight: FontWeight.w700),
-      ),
-      TextSpan(text: after),
-    ],
-  );
-}
-
 ReaderFindResult _searchParagraphs(
   ({List<String> paragraphs, String query}) input,
 ) {
@@ -240,7 +216,8 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
               itemBuilder: (context, index) {
                 final match = _result.matches[index];
                 final text = widget.content.paragraphs[match.paragraph];
-                final excerpt = ReaderMatchExcerpt(text, match);
+                final start = math.max(0, match.start - 24);
+                final end = math.min(text.length, match.end + 56);
                 return JellyTapSurface(
                   key: ValueKey('reader-find-result-$index'),
                   onTap: () {
@@ -266,7 +243,24 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
                         ),
                         const SizedBox(height: 5),
                         Text.rich(
-                          excerpt.span,
+                          TextSpan(
+                            children: [
+                              TextSpan(
+                                text:
+                                    '${start > 0 ? '…' : ''}${text.substring(start, match.start)}',
+                              ),
+                              TextSpan(
+                                text: text.substring(match.start, match.end),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              TextSpan(
+                                text:
+                                    '${text.substring(match.end, end)}${end < text.length ? '…' : ''}',
+                              ),
+                            ],
+                          ),
                           maxLines: 4,
                           overflow: TextOverflow.ellipsis,
                         ),

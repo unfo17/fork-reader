@@ -1158,8 +1158,6 @@ class LibraryState extends ChangeNotifier {
   int lastReadAt(int id) => _positions[id]?.updatedAt ?? 0;
 
   bool finishedReading(Novel novel) {
-    // EPUB page-start locators can remain below 100% on the last page.
-    if (readingMoments.completionFor(novel.id)?.finished == true) return true;
     final position = positionFor(novel.id);
     final count = novel.chapters.isEmpty
         ? novel.chapterCount
