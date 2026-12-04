@@ -110,6 +110,9 @@ import 'reader_source_progress.dart';
 import 'reader_preferences.dart';
 import 'reader_text.dart';
 import 'reading_history.dart';
+import 'auto_novel_repository.dart';
+import 'auto_novel_downloads.dart';
+import 'glass_choices.dart';
 import 'recent_searches.dart';
 import 'ui_notifiers.dart';
 import 'route_identity.dart';
@@ -161,8 +164,14 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     widget.repository,
     initialItems: 60,
   );
+  AutoNovelRepository? get _autoNovel => switch (widget.repository) {
+    OfflineNovelRepository(remote: final AutoNovelRepository source) => source,
+    _ => null,
+  };
   late final _searchFeed = NovelFeedController(widget.repository, search: true)
-    ..searchField = BookSearchField.title;
+    ..searchField = _autoNovel == null
+        ? BookSearchField.title
+        : BookSearchField.all;
   LocalBookStore? get _localBooks => widget.repository is OfflineNovelRepository
       ? (widget.repository as OfflineNovelRepository).local
       : null;
@@ -245,6 +254,19 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       unawaited(offline.loadCache().catchError((Object _) {}));
     }
     final repository = widget.repository;
+    final discovery = DiscoverPage(
+      books: const [],
+      state: widget.state,
+      repository: repository,
+      onSearch: _openSearch,
+      showHeader: false,
+      compactMainPageControls: true,
+      feed: _catalog,
+      onSourceChanged: () {
+        _searchStarted = false;
+        unawaited(_searchFeed.reloadSource(load: false));
+      },
+    );
     final settings = MyPage(
       state: widget.state,
       repository: repository,
@@ -299,7 +321,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
             ),
           );
     _headers = [
-      (_) => const SizedBox.shrink(),
+      discovery.buildHeader,
       shelf.buildHeader,
       localPage?.buildHeader ??
           (_) => const ArchiveMasthead(title: '本地', code: '03 / LOCAL ARCHIVE'),
@@ -307,7 +329,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     ];
     _pageWidgets =
         [
-              const SizedBox.shrink(),
+              discovery,
               shelf,
               localPage ?? const Center(child: AppText('当前数据源未启用本地书库')),
               settings,
@@ -334,6 +356,8 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   }
 
   void _blockedTagsChanged() {
+    final source = _autoNovel;
+    if (source != null) source.blockedTags = widget.state.blockedTags;
     _catalog.setBlockedTags(widget.state.blockedTags);
     _searchFeed.setBlockedTags(widget.state.blockedTags);
   }
@@ -850,7 +874,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                     code: switch (_searchScope) {
                       1 => '02 / PERSONAL ARCHIVE',
                       2 => '03 / LOCAL ARCHIVE',
-                      _ => 'WENKU8 / READING ARCHIVE',
+                      _ => _autoNovel == null
+                          ? 'WENKU8 / READING ARCHIVE'
+                          : 'AUTO NOVEL / 机翻机器人',
                     },
                     brand: _searchScope == 0,
                   ),
@@ -911,7 +937,13 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
           inputKey: const ValueKey('expanded-search-input'),
           embedded: true,
           showLeading: false,
-          hint: _activeSearch.searchField.hint,
+          hint: _searchScope == 0 && _autoNovel != null
+              ? switch (_activeSearch.searchField) {
+                  BookSearchField.id => '来源/书号或文库 ID',
+                  BookSearchField.all => '搜索书名、作者或标签',
+                  final field => field.hint,
+                }
+              : _activeSearch.searchField.hint,
           controller: _searchText,
           focusNode: _searchFocus,
           onSubmitted: (query) {
@@ -943,8 +975,12 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       key: const ValueKey('home-search-tabs'),
       groupValue: _activeSearch.searchField,
       children: {
-        BookSearchField.title: Text(appText(context, '书名')),
-        BookSearchField.author: Text(appText(context, '作者')),
+        if (_searchScope == 0 && _autoNovel != null)
+          BookSearchField.all: Text(appText(context, '综合'))
+        else ...{
+          BookSearchField.title: Text(appText(context, '书名')),
+          BookSearchField.author: Text(appText(context, '作者')),
+        },
         BookSearchField.tags: Text(appText(context, '标签')),
         BookSearchField.id: Text(appText(context, 'ID')),
       },
@@ -1001,6 +1037,7 @@ class DiscoverPage extends StatelessWidget {
     this.feed,
     this.categoryTitle,
     this.onChooseCategory,
+    this.onSourceChanged,
   });
   final List<Novel> books;
   final LibraryState state;
@@ -1011,13 +1048,20 @@ class DiscoverPage extends StatelessWidget {
   final NovelFeedController? feed;
   final String? categoryTitle;
   final void Function(BuildContext context)? onChooseCategory;
+  final VoidCallback? onSourceChanged;
+  AutoNovelRepository? get _autoNovel => switch (repository) {
+    OfflineNovelRepository(remote: final AutoNovelRepository source) => source,
+    _ => null,
+  };
 
   Widget buildHeader(BuildContext context) => Row(
     children: [
       Expanded(
-        child: const ArchiveMasthead(
+        child: ArchiveMasthead(
           title: appDisplayName,
-          code: 'WENKU8 / READING ARCHIVE',
+          code: _autoNovel == null
+              ? 'WENKU8 / READING ARCHIVE'
+              : 'AUTO NOVEL / 机翻机器人',
           brand: true,
         ),
       ),
@@ -1334,6 +1378,7 @@ class DiscoverPage extends StatelessWidget {
   }
 
   String get _lowerCategory =>
+      _autoNovel?.catalogue.label ??
       categoryTitle ??
       feed?.publication?.name ??
       (feed?.tags.isNotEmpty == true
@@ -1351,6 +1396,8 @@ class DiscoverPage extends StatelessWidget {
         viewKey: const ValueKey('discover-view'),
         onCategory: onChooseCategory != null
             ? () => onChooseCategory!(context)
+            : _autoNovel != null && feed != null
+            ? () => _chooseSource(context, _autoNovel!)
             : feed == null
             ? null
             : () => _chooseSort(context),
@@ -1363,6 +1410,35 @@ class DiscoverPage extends StatelessWidget {
         loading: feed?.loading == true && feed?.hasLoaded != true,
       );
 
+  Future<void> _chooseSource(
+    BuildContext context,
+    AutoNovelRepository source,
+  ) async {
+    final selected = await showJellySheet<AutoNovelCatalogue>(
+      context: context,
+      reduceMotion: state.reduceMotion,
+      builder: (sheet) => Padding(
+        padding: const EdgeInsets.all(24),
+        child: GlassChoiceGroup<AutoNovelCatalogue>(
+          name: 'auto-novel-catalogue',
+          label: '机翻机器人书目',
+          value: source.catalogue,
+          options: {
+            for (final type in AutoNovelCatalogue.values) type: type.label,
+          },
+          optionName: (type) => type.name,
+          onChanged: (type) => Navigator.pop(sheet, type),
+        ),
+      ),
+    );
+    if (!context.mounted || selected == null || selected == source.catalogue) {
+      return;
+    }
+    source.catalogue = selected;
+    onSourceChanged?.call();
+    await feed!.reloadSource();
+  }
+
   Future<void> _chooseSort(BuildContext context) async {
     final features = WenkuFeaturesScope.maybeOf(context);
     final selected = await showJellySheet<DiscoverySelection>(
@@ -1374,6 +1450,7 @@ class DiscoverPage extends StatelessWidget {
         books: feed!.allItems,
         selectedTags: feed!.tags.toSet(),
         availableTags: feed!.tagSuggestions,
+        sortOptions: _autoNovel?.sorts ?? NovelSort.values,
         publicationCatalog: features?.publications,
         selectedPublication: feed!.publication,
         preparePublications: features?.account.initialize,
@@ -1568,7 +1645,11 @@ void openDetail(
 }) {
   final local = isLocalBook(novel.id);
   final cached = fromCache && !local;
-  if (state.directReadingOn(entry) && !forceDetails) {
+  final remote = repository is OfflineNovelRepository
+      ? repository.remote
+      : null;
+  final volumeOnly = remote is AutoNovelRepository && remote.isWenku(novel.id);
+  if (state.directReadingOn(entry) && !forceDetails && !volumeOnly) {
     unawaited(
       pushNovelPage<void>(
         context,
@@ -3967,6 +4048,32 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                           )
                                         : const SizedBox.shrink(),
                                   ),
+                                  if (repository case OfflineNovelRepository(
+                                    remote: final AutoNovelRepository source,
+                                    local: final local?,
+                                  ) when source.owns(novel.id))
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 24),
+                                      child: AutoNovelDownloads(
+                                        key: ValueKey(novel.id),
+                                        novel: novel,
+                                        source: source,
+                                        books: local,
+                                        reduceMotion: _reduceMotion,
+                                        onRead: (book) => unawaited(
+                                          pushNovelPage<void>(
+                                            context,
+                                            ReaderLoaderPage(
+                                              novel: book,
+                                              state: state,
+                                              repository: repository,
+                                            ),
+                                            reduceMotion: _reduceMotion,
+                                            slot: ('reader-entry', book.id),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                   if (!isLocalBook(novel.id) &&
                                       WenkuFeaturesScope.maybeOf(context) !=
                                           null)

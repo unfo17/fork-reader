@@ -186,11 +186,9 @@ class SettingsPage extends StatelessWidget {
   List<Widget> _usageOptions(BuildContext context) {
     const scopes = {ReadingEntry.shelf, ReadingEntry.local};
     final direct = scopes.any(state.directReadingOn);
-    final startup = state.combinedShelf
-        ? AppStartPage.shelf
-        : state.localReaderMode
-        ? AppStartPage.local
-        : state.startPage == AppStartPage.discovery
+    final startup = state.localReaderMode
+        ? (state.combinedShelf ? AppStartPage.shelf : AppStartPage.local)
+        : state.combinedShelf && state.startPage == AppStartPage.local
         ? AppStartPage.shelf
         : state.startPage;
     return [
@@ -256,6 +254,7 @@ class SettingsPage extends StatelessWidget {
               label: '启动页面',
               value: startup,
               options: {
+                if (!state.localReaderMode) AppStartPage.discovery: '发现',
                 if (!state.localReaderMode || state.combinedShelf)
                   AppStartPage.shelf: '书架',
                 if (!state.combinedShelf) AppStartPage.local: '本地',

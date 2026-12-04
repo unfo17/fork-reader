@@ -198,6 +198,21 @@ class NovelFeedController extends ChangeNotifier {
   }
 
   Future<void> loadInitial() => _load(replace: true);
+
+  Future<void> reloadSource({bool load = true}) async {
+    cancelScheduledSearch();
+    sort = NovelSort.lastUpdate;
+    tags = const [];
+    _publication = null;
+    _publicationCatalog = null;
+    _tagSuggestions.clear();
+    _reset();
+    if (load) {
+      await loadInitial();
+    } else {
+      notifyListeners();
+    }
+  }
   Future<void> loadMore() async {
     if (loading || !hasMore || error != null) return;
     await _load(replace: false);

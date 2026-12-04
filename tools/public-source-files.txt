@@ -397,6 +397,8 @@ lib/archive_shelf_loading.dart
 lib/archive_spine_title.dart
 lib/archive_wave.dart
 lib/author_works_page.dart
+lib/auto_novel_downloads.dart
+lib/auto_novel_repository.dart
 lib/automatic_illustrations.dart
 lib/backup_page.dart
 lib/blocked_tags.dart
