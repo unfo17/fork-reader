@@ -144,7 +144,11 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     _selectTab(_navigation.destination(1));
   }
 
-  late final _navigation = HomeNavigation(widget.state, widget.network);
+  late final _navigation = HomeNavigation(
+    widget.state,
+    widget.network,
+    discoveryAvailable: _autoNovel != null,
+  );
   late List<int> _visibleTabs;
   final _visitedTabs = <int>{};
   bool _catalogStarted = false;
@@ -270,6 +274,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     final settings = MyPage(
       state: widget.state,
       repository: repository,
+      discoveryAvailable: _autoNovel != null,
       onOpenReadingHistory: (context) =>
           openReadingHistory(context, widget.state, repository),
       cachePageBuilder: repository is OfflineNovelRepository

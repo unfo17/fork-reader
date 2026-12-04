@@ -23,12 +23,14 @@ class MyPage extends StatelessWidget {
     this.onOpenReadingHistory,
     this.cachePageBuilder,
     this.showHeader = true,
+    this.discoveryAvailable = false,
   });
   final LibraryState state;
   final NovelRepository repository;
   final void Function(BuildContext)? onOpenReadingHistory;
   final WidgetBuilder? cachePageBuilder;
   final bool showHeader;
+  final bool discoveryAvailable;
 
   Widget buildHeader(BuildContext context) => const Align(
     alignment: Alignment.centerLeft,
@@ -101,6 +103,7 @@ class MyPage extends StatelessWidget {
                       onOpenReadingHistory: onOpenReadingHistory,
                       cachePageBuilder: cachePageBuilder,
                       showHeader: false,
+                      discoveryAvailable: discoveryAvailable,
                     ),
                   ),
                   reduceMotion: state.reduceMotion,

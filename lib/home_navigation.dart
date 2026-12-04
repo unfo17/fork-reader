@@ -6,7 +6,11 @@ import 'network_status.dart';
 /// Stable page identities: changing dock membership never renumbers the pages
 /// or disposes their reading/search/scroll state.
 class HomeNavigation extends ChangeNotifier {
-  HomeNavigation(this.preferences, this.network) {
+  HomeNavigation(
+    this.preferences,
+    this.network, {
+    this.discoveryAvailable = false,
+  }) {
     preferences.navigationChanges.addListener(_changed);
     network?.addListener(_changed);
     _value = _read();
@@ -14,6 +18,7 @@ class HomeNavigation extends ChangeNotifier {
 
   final LibraryState preferences;
   final NetworkStatus? network;
+  final bool discoveryAvailable;
   late ({bool localReader, bool cachedShelf, bool combinedShelf}) _value;
 
   ({bool localReader, bool cachedShelf, bool combinedShelf}) _read() => (
@@ -25,11 +30,11 @@ class HomeNavigation extends ChangeNotifier {
   bool get cachedShelf => _value.cachedShelf;
   bool get localReader => _value.localReader;
   bool get combinedShelf => _value.combinedShelf;
-  bool get readableShelfOnly => cachedShelf || localReader;
+  bool get readableShelfOnly =>
+      !discoveryAvailable || cachedShelf || localReader;
   List<int> get tabs {
     if (localReader) return combinedShelf ? const [1, 3] : const [2, 3];
-    if (combinedShelf) return cachedShelf ? const [1, 3] : const [0, 1, 3];
-    return cachedShelf ? const [1, 2, 3] : const [0, 1, 2, 3];
+    return [if (!readableShelfOnly) 0, 1, if (!combinedShelf) 2, 3];
   }
 
   int destination(int current) => tabs.contains(current)

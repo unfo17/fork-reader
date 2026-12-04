@@ -33,11 +33,13 @@ class SettingsPage extends StatelessWidget {
     this.onOpenReadingHistory,
     this.cachePageBuilder,
     this.showHeader = true,
+    this.discoveryAvailable = false,
   });
   final LibraryState state;
   final void Function(BuildContext)? onOpenReadingHistory;
   final WidgetBuilder? cachePageBuilder;
   final bool showHeader;
+  final bool discoveryAvailable;
 
   Widget buildHeader(BuildContext context) => Align(
     alignment: Alignment.centerLeft,
@@ -184,11 +186,17 @@ class SettingsPage extends StatelessWidget {
   );
 
   List<Widget> _usageOptions(BuildContext context) {
-    const scopes = {ReadingEntry.shelf, ReadingEntry.local};
+    final online = discoveryAvailable && !state.localReaderMode;
+    final scopes = {
+      if (online) ReadingEntry.discovery,
+      ReadingEntry.shelf,
+      ReadingEntry.local,
+    };
     final direct = scopes.any(state.directReadingOn);
     final startup = state.localReaderMode
         ? (state.combinedShelf ? AppStartPage.shelf : AppStartPage.local)
-        : state.combinedShelf && state.startPage == AppStartPage.local
+        : (state.combinedShelf && state.startPage == AppStartPage.local) ||
+              (!online && state.startPage == AppStartPage.discovery)
         ? AppStartPage.shelf
         : state.startPage;
     return [
@@ -254,7 +262,7 @@ class SettingsPage extends StatelessWidget {
               label: '启动页面',
               value: startup,
               options: {
-                if (!state.localReaderMode) AppStartPage.discovery: '发现',
+                if (online) AppStartPage.discovery: '发现',
                 if (!state.localReaderMode || state.combinedShelf)
                   AppStartPage.shelf: '书架',
                 if (!state.combinedShelf) AppStartPage.local: '本地',
