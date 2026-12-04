@@ -148,6 +148,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     widget.state,
     widget.network,
     discoveryAvailable: _autoNovel != null,
+    onlineAccount: _autoNovel?.session.account,
   );
   late List<int> _visibleTabs;
   final _visitedTabs = <int>{};
@@ -250,6 +251,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     _tab = _navigation.destination(widget.state.startPage.index);
     _visitedTabs.add(_tab);
     _navigation.addListener(_navigationChanged);
+    _autoNovel?.session.account.addListener(_onlineAccountChanged);
     _searchText.addListener(_searchEdited);
     _searchFeed.addListener(_searchSucceeded);
     widget.state.blockedTagsChanges.addListener(_blockedTagsChanged);
@@ -274,7 +276,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     final settings = MyPage(
       state: widget.state,
       repository: repository,
-      discoveryAvailable: _autoNovel != null,
+      noveliaSession: _autoNovel?.session,
       onOpenReadingHistory: (context) =>
           openReadingHistory(context, widget.state, repository),
       cachePageBuilder: repository is OfflineNovelRepository
@@ -367,6 +369,17 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     _searchFeed.setBlockedTags(widget.state.blockedTags);
   }
 
+  void _onlineAccountChanged() {
+    final source = _autoNovel;
+    if (source == null || source.session.account.value != null) return;
+    source.catalogue = AutoNovelCatalogue.web;
+    source.favoredFolder = 'all';
+    _catalogStarted = false;
+    _searchStarted = false;
+    unawaited(_catalog.reloadSource(load: false));
+    unawaited(_searchFeed.reloadSource(load: false));
+  }
+
   void _navigationChanged() {
     if (!mounted) return;
     final tabs = _navigation.tabs;
@@ -407,6 +420,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   @override
   void dispose() {
     widget.state.blockedTagsChanges.removeListener(_blockedTagsChanged);
+    _autoNovel?.session.account.removeListener(_onlineAccountChanged);
     _navigation.removeListener(_navigationChanged);
     _navigation.dispose();
     _pageTransition.dispose();
@@ -1299,6 +1313,10 @@ class DiscoverPage extends StatelessWidget {
                                   ? '正在加载发现书目…'
                                   : feed?.error != null
                                   ? feed!.failureMessage
+                                  : _autoNovel?.catalogue.rankProvider != null
+                                  ? '官网暂未返回此榜单的数据，可切换周期重试'
+                                  : _autoNovel?.catalogue.isFavorites == true
+                                  ? '此收藏夹暂无书籍'
                                   : '暂无书籍',
                             ),
                           ),
@@ -1408,6 +1426,8 @@ class DiscoverPage extends StatelessWidget {
             : () => _chooseSort(context),
         onFilter: onChooseCategory != null
             ? () => onChooseCategory!(context)
+            : _autoNovel != null && _autoNovel!.catalogue != AutoNovelCatalogue.web
+            ? () => _chooseCatalogueOptions(context, _autoNovel!, _autoNovel!.catalogue)
             : feed == null
             ? null
             : () => _chooseSort(context),
@@ -1422,7 +1442,8 @@ class DiscoverPage extends StatelessWidget {
     final selected = await showJellySheet<AutoNovelCatalogue>(
       context: context,
       reduceMotion: state.reduceMotion,
-      builder: (sheet) => Padding(
+      maxHeight: MediaQuery.sizeOf(context).height * .7,
+      builder: (sheet) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: GlassChoiceGroup<AutoNovelCatalogue>(
           name: 'auto-novel-catalogue',
@@ -1436,13 +1457,102 @@ class DiscoverPage extends StatelessWidget {
         ),
       ),
     );
-    if (!context.mounted || selected == null || selected == source.catalogue) {
+    if (!context.mounted || selected == null) {
       return;
     }
+    if (selected == source.catalogue) {
+      if (selected != AutoNovelCatalogue.web) {
+        await _chooseCatalogueOptions(context, source, selected);
+      }
+      return;
+    }
+    if (selected.isFavorites || selected.rankProvider != null) {
+      await _chooseCatalogueOptions(context, source, selected);
+    } else {
+      await _setCatalogue(source, selected);
+    }
+  }
+
+  Future<void> _setCatalogue(AutoNovelRepository source, AutoNovelCatalogue selected) async {
     source.catalogue = selected;
     onSourceChanged?.call();
     await feed!.reloadSource();
   }
+
+  Future<void> _chooseCatalogueOptions(
+    BuildContext context,
+    AutoNovelRepository source,
+    AutoNovelCatalogue selected,
+  ) async {
+    if (feed == null) return;
+    if (selected.isFavorites) {
+      try {
+        final folders = await source.favoriteFolders(wenku: !selected.isWeb);
+        if (!context.mounted) return;
+        final folder = await _catalogueChoice<String>(
+          context,
+          title: '机翻机器人收藏夹',
+          value: source.favoredFolder,
+          options: {'all': '全部收藏', for (final folder in folders) folder.id: folder.title},
+        );
+        if (folder == null || !context.mounted) return;
+        source.favoredFolder = folder;
+      } catch (error) {
+        if (context.mounted) {
+          showNovelFeedback(
+            context,
+            error is FormatException
+                ? error.message.toString()
+                : '官网收藏夹加载失败，请重试',
+          );
+        }
+        return;
+      }
+    } else if (selected.rankProvider case final provider?) {
+      final period = await _catalogueChoice<String>(
+        context,
+        title: '榜单周期',
+        value: source.rankPeriod,
+        options: {
+          for (final period in ['总计', '每年', if (provider == 'syosetu') '季度', '每月', '每周', '每日'])
+            period: period,
+        },
+      );
+      if (period == null || !context.mounted) return;
+      source.rankPeriod = period;
+    } else {
+      final level = await _catalogueChoice<int>(
+        context,
+        title: '文库分类',
+        value: source.wenkuLevel,
+        options: const {0: '全部小说', 1: '轻小说', 2: '轻文学', 3: '文学', 4: '非小说'},
+      );
+      if (level == null || !context.mounted) return;
+      source.wenkuLevel = level;
+    }
+    await _setCatalogue(source, selected);
+  }
+
+  Future<T?> _catalogueChoice<T>(
+    BuildContext context, {
+    required String title,
+    required T value,
+    required Map<T, String> options,
+  }) => showJellySheet<T>(
+    context: context,
+    reduceMotion: state.reduceMotion,
+    maxHeight: MediaQuery.sizeOf(context).height * .7,
+    builder: (sheet) => SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: GlassChoiceGroup<T>(
+        name: 'auto-novel-options',
+        label: title,
+        value: value,
+        options: options,
+        onChanged: (value) => Navigator.pop(sheet, value),
+      ),
+    ),
+  );
 
   Future<void> _chooseSort(BuildContext context) async {
     final features = WenkuFeaturesScope.maybeOf(context);

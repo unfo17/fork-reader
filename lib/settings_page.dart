@@ -18,6 +18,8 @@ import 'local_platform.dart';
 import 'lan_reading_page.dart';
 import 'lan_reading_sync.dart';
 import 'low_performance_page.dart';
+import 'novelia_account_page.dart';
+import 'novelia_session.dart';
 import 'palette_settings_page.dart';
 import 'reader_illustrations.dart';
 import 'reading_moments_settings_page.dart';
@@ -33,13 +35,13 @@ class SettingsPage extends StatelessWidget {
     this.onOpenReadingHistory,
     this.cachePageBuilder,
     this.showHeader = true,
-    this.discoveryAvailable = false,
+    this.noveliaSession,
   });
   final LibraryState state;
   final void Function(BuildContext)? onOpenReadingHistory;
   final WidgetBuilder? cachePageBuilder;
   final bool showHeader;
-  final bool discoveryAvailable;
+  final NoveliaSession? noveliaSession;
 
   Widget buildHeader(BuildContext context) => Align(
     alignment: Alignment.centerLeft,
@@ -48,9 +50,30 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ActiveListenableBuilder(
-    listenable: state.settingsChanges,
+    listenable: Listenable.merge([state.settingsChanges, noveliaSession?.account]),
     builder: (context) {
       final entries = <Widget>[
+        if (noveliaSession case final session?)
+          FeatureEntry(
+            key: const ValueKey('settings-novelia-account'),
+            title: '机翻机器人账号',
+            subtitle: session.account.value == null
+                ? '登录后显示「发现」'
+                : state.localReaderMode
+                ? '已登录 · 本地阅读模式中隐藏「发现」'
+                : '已登录 · ${session.account.value}',
+            icon: CupertinoIcons.person_crop_circle,
+            onTap: () => pushNovelPage<void>(
+              context,
+              ArchiveFeaturePage(
+                title: '机翻机器人账号',
+                code: 'NOVELIA / ACCOUNT',
+                child: NoveliaAccountPage(session: session),
+              ),
+              reduceMotion: state.reduceMotion,
+              slot: ('settings', 'novelia-account'),
+            ),
+          ),
         _sectionEntry(
           context,
           id: 'usage',
@@ -186,7 +209,7 @@ class SettingsPage extends StatelessWidget {
   );
 
   List<Widget> _usageOptions(BuildContext context) {
-    final online = discoveryAvailable && !state.localReaderMode;
+    final online = noveliaSession?.account.value != null && !state.localReaderMode;
     final scopes = {
       if (online) ReadingEntry.discovery,
       ReadingEntry.shelf,

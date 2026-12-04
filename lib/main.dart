@@ -78,9 +78,13 @@ Future<void> main() async {
       WidgetsBinding.instance.platformDispatcher.platformBrightness,
   };
   SystemChrome.setSystemUIOverlayStyle(novelSystemUiStyle(brightness));
-  final repository = LocalPlatform.fileActions
+  final online = LocalPlatform.fileActions
+      ? AutoNovelRepository(await SharedPreferences.getInstance())
+      : null;
+  if (online != null) unawaited(online.session.restore());
+  final repository = online != null
       ? await openApplicationLibrary(
-          remote: AutoNovelRepository(await SharedPreferences.getInstance()),
+          remote: online,
           network: network,
         )
       : const DemoNovelRepository();

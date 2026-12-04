@@ -33,6 +33,7 @@ class AutoNovelDownloads extends StatefulWidget {
 
 class _AutoNovelDownloadsState extends State<AutoNovelDownloads> {
   bool _busy = false;
+  bool _updatingFavorite = false;
   String? _failure;
 
   Future<void> _download(
@@ -45,7 +46,7 @@ class _AutoNovelDownloadsState extends State<AutoNovelDownloads> {
       _failure = null;
     });
     try {
-      final file = files.length == 1
+      final selected = files.length == 1
           ? files.single
           : await showJellySheet<AutoNovelDownload>(
               context: context,
@@ -63,6 +64,13 @@ class _AutoNovelDownloadsState extends State<AutoNovelDownloads> {
                 ],
               ),
             );
+      if (!mounted || selected == null) return;
+      final file = await showJellySheet<AutoNovelDownload>(
+        context: context,
+        reduceMotion: widget.reduceMotion,
+        maxHeight: MediaQuery.sizeOf(context).height * .75,
+        builder: (_) => _EpubOptions(source: widget.source, file: selected),
+      );
       if (!mounted || file == null) return;
       final cache = await getTemporaryDirectory();
       final work = await cache.createTemp('auto-novel-');
@@ -92,6 +100,51 @@ class _AutoNovelDownloadsState extends State<AutoNovelDownloads> {
     }
   }
 
+  Future<void> _favorite() async {
+    final source = widget.source;
+    final id = widget.novel.id;
+    if (_updatingFavorite || source.session.account.value == null) return;
+    setState(() => _updatingFavorite = true);
+    try {
+      final folders = await source.favoriteFolders(wenku: source.isWenku(id));
+      if (!mounted) return;
+      final selected = await showJellySheet<String>(
+        context: context,
+        reduceMotion: widget.reduceMotion,
+        maxHeight: MediaQuery.sizeOf(context).height * .68,
+        builder: (sheet) => ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.all(16),
+          children: [
+            const AppText('机翻机器人收藏夹'),
+            for (final folder in folders)
+              ListTile(
+                title: AppText(folder.title),
+                selected: source.favoriteFolder(id) == folder.id,
+                onTap: () => Navigator.pop(sheet, folder.id),
+              ),
+            if (source.favoriteFolder(id) != null)
+              ListTile(
+                title: const AppText('取消官网收藏'),
+                onTap: () => Navigator.pop(sheet, ''),
+              ),
+          ],
+        ),
+      );
+      if (!mounted || selected == null) return;
+      await source.setFavorite(id, selected.isEmpty ? null : selected);
+    } catch (error) {
+      if (mounted) {
+        showNovelFeedback(
+          context,
+          error is FormatException ? error.message.toString() : '官网收藏更新失败，请重试',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _updatingFavorite = false);
+    }
+  }
+
   Future<void> _openWebsite() async {
     try {
       if (await launchUrl(
@@ -117,6 +170,19 @@ class _AutoNovelDownloadsState extends State<AutoNovelDownloads> {
           spacing: 10,
           runSpacing: 8,
           children: [
+            ValueListenableBuilder<String?>(
+              valueListenable: widget.source.session.account,
+              builder: (context, account, _) => account == null
+                  ? const SizedBox.shrink()
+                  : GlassTextButton(
+                      onPressed: _updatingFavorite ? null : _favorite,
+                      child: AppText(
+                        widget.source.favoriteFolder(widget.novel.id) == null
+                            ? '官网收藏'
+                            : '管理官网收藏',
+                      ),
+                    ),
+            ),
             if (files.isNotEmpty)
               GlassTextButton(
                 onPressed: _busy ? null : () => _download(files, read: false),
@@ -141,4 +207,134 @@ class _AutoNovelDownloadsState extends State<AutoNovelDownloads> {
       ],
     );
   }
+}
+
+class _EpubOptions extends StatefulWidget {
+  const _EpubOptions({required this.source, required this.file});
+  final AutoNovelRepository source;
+  final AutoNovelDownload file;
+
+  @override
+  State<_EpubOptions> createState() => _EpubOptionsState();
+}
+
+class _EpubOptionsState extends State<_EpubOptions> {
+  late final _enabled = {...widget.source.downloadPriority};
+  late final _order = {
+    ...widget.source.downloadPriority,
+    ...AutoNovelTranslator.values,
+  }.toList();
+  late final _hasTranslations = widget.file.uri.queryParameters['mode'] != 'jp';
+  late AutoNovelEpubLanguage _language = _hasTranslations
+      ? AutoNovelEpubLanguage.chinese
+      : AutoNovelEpubLanguage.japanese;
+  bool _parallel = false;
+  bool _saving = false;
+
+  void _shift(int from, int to) => setState(() {
+    final translator = _order.removeAt(from);
+    _order.insert(to, translator);
+  });
+
+  Future<void> _confirm() async {
+    final translators = _order.where(_enabled.contains).toList();
+    setState(() => _saving = true);
+    try {
+      if (_language != AutoNovelEpubLanguage.japanese) {
+        await widget.source.saveDownloadPriority(translators);
+      }
+      if (mounted) {
+        Navigator.pop(
+          context,
+          widget.source.configureDownload(
+            widget.file,
+            language: _language,
+            translators: translators,
+            parallel: _parallel,
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _saving = false);
+        showNovelFeedback(context, '下载选项保存失败，请重试');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    shrinkWrap: true,
+    padding: const EdgeInsets.all(20),
+    children: [
+      const AppText('EPUB 下载选项'),
+      const SizedBox(height: 10),
+      DropdownButton<AutoNovelEpubLanguage>(
+        value: _language,
+        isExpanded: true,
+        onChanged: (language) {
+          if (language != null) setState(() => _language = language);
+        },
+        items: [
+          for (final language in AutoNovelEpubLanguage.values)
+            if ((language == AutoNovelEpubLanguage.japanese &&
+                    widget.file.uri.queryParameters.containsKey('type')) ||
+                (language != AutoNovelEpubLanguage.japanese &&
+                    _hasTranslations))
+              DropdownMenuItem(value: language, child: AppText(language.label)),
+        ],
+      ),
+      if (_language != AutoNovelEpubLanguage.japanese) ...[
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const AppText('并列保留译文'),
+          subtitle: const AppText('关闭时按下方优先级选取译文'),
+          value: _parallel,
+          onChanged: (value) => setState(() => _parallel = value),
+        ),
+        for (final (index, translator) in _order.indexed)
+          Row(
+            children: [
+              Expanded(
+                child: CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: AppText(translator.label),
+                  value: _enabled.contains(translator),
+                  onChanged: (value) => setState(() {
+                    if (value == true) {
+                      _enabled.add(translator);
+                    } else {
+                      _enabled.remove(translator);
+                    }
+                  }),
+                ),
+              ),
+              IconButton(
+                tooltip: '上移 ${translator.label}',
+                onPressed: index == 0 ? null : () => _shift(index, index - 1),
+                icon: const Icon(CupertinoIcons.arrow_up),
+              ),
+              IconButton(
+                tooltip: '下移 ${translator.label}',
+                onPressed: index == _order.length - 1
+                    ? null
+                    : () => _shift(index, index + 1),
+                icon: const Icon(CupertinoIcons.arrow_down),
+              ),
+            ],
+          ),
+      ],
+      const SizedBox(height: 12),
+      GlassTextButton(
+        onPressed:
+            _saving ||
+                (_language != AutoNovelEpubLanguage.japanese &&
+                    _enabled.isEmpty)
+            ? null
+            : _confirm,
+        child: const AppText('开始下载'),
+      ),
+    ],
+  );
 }

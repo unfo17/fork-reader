@@ -10,28 +10,39 @@ class HomeNavigation extends ChangeNotifier {
     this.preferences,
     this.network, {
     this.discoveryAvailable = false,
+    this.onlineAccount,
   }) {
     preferences.navigationChanges.addListener(_changed);
     network?.addListener(_changed);
+    onlineAccount?.addListener(_changed);
     _value = _read();
   }
 
   final LibraryState preferences;
   final NetworkStatus? network;
   final bool discoveryAvailable;
-  late ({bool localReader, bool cachedShelf, bool combinedShelf}) _value;
+  final ValueListenable<String?>? onlineAccount;
+  late ({
+    bool localReader,
+    bool cachedShelf,
+    bool combinedShelf,
+    bool accountReady,
+  })
+  _value;
 
-  ({bool localReader, bool cachedShelf, bool combinedShelf}) _read() => (
+  ({bool localReader, bool cachedShelf, bool combinedShelf, bool accountReady})
+  _read() => (
     localReader: preferences.localReaderMode,
     cachedShelf: preferences.adaptWhenOffline && (network?.offline ?? false),
     combinedShelf: preferences.combinedShelf,
+    accountReady: onlineAccount == null || onlineAccount!.value != null,
   );
 
   bool get cachedShelf => _value.cachedShelf;
   bool get localReader => _value.localReader;
   bool get combinedShelf => _value.combinedShelf;
   bool get readableShelfOnly =>
-      !discoveryAvailable || cachedShelf || localReader;
+      !discoveryAvailable || !_value.accountReady || cachedShelf || localReader;
   List<int> get tabs {
     if (localReader) return combinedShelf ? const [1, 3] : const [2, 3];
     return [if (!readableShelfOnly) 0, 1, if (!combinedShelf) 2, 3];
@@ -54,6 +65,7 @@ class HomeNavigation extends ChangeNotifier {
   void dispose() {
     preferences.navigationChanges.removeListener(_changed);
     network?.removeListener(_changed);
+    onlineAccount?.removeListener(_changed);
     super.dispose();
   }
 }

@@ -8,24 +8,60 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'book_search.dart';
 import 'catalog.dart';
 import 'legacy_wenku_repository.dart';
+import 'novelia_session.dart';
 import 'tag_catalogue.dart';
 
 enum AutoNovelCatalogue {
   web('网络小说'),
-  wenku('文库小说');
+  wenku('文库小说'),
+  syosetuRank('成为小说家吧榜单'),
+  kakuyomuRank('Kakuyomu 榜单'),
+  webFavorites('网络小说收藏'),
+  wenkuFavorites('文库小说收藏');
 
   const AutoNovelCatalogue(this.label);
   final String label;
+  bool get isWeb => this != wenku && this != wenkuFavorites;
+  bool get isFavorites => this == webFavorites || this == wenkuFavorites;
+  String? get rankProvider => switch (this) {
+    syosetuRank => 'syosetu',
+    kakuyomuRank => 'kakuyomu',
+    _ => null,
+  };
 }
 
 typedef _BookKey = ({String provider, String id});
 typedef AutoNovelDownload = ({String label, String filename, Uri uri});
+typedef AutoNovelFolder = ({String id, String title});
 
-/// AutoNovel's guest catalogues, chapters and generated files use the same
+enum AutoNovelTranslator {
+  sakura('Sakura'),
+  gpt('GPT'),
+  youdao('有道');
+
+  const AutoNovelTranslator(this.label);
+  final String label;
+}
+
+enum AutoNovelEpubLanguage {
+  chinese('zh', '中文'),
+  chineseJapanese('zh-jp', '中文在前'),
+  japaneseChinese('jp-zh', '日文在前'),
+  japanese('jp', '日文原文');
+
+  const AutoNovelEpubLanguage(this.mode, this.label);
+  final String mode, label;
+}
+
+/// AutoNovel's catalogues, chapters and generated files use the same
 /// endpoints as the official site. Legacy IDs retain their original source.
 class AutoNovelRepository extends NovelRepository {
-  AutoNovelRepository(this._preferences, {Uri? endpoint})
-    : _endpoint = endpoint ?? Uri.https('n.novelia.cc') {
+  AutoNovelRepository(
+    this._preferences, {
+    Uri? endpoint,
+    NoveliaSession? session,
+  }) : session = session ?? NoveliaSession(),
+       _endpoint = endpoint ?? Uri.https('n.novelia.cc') {
     for (final value
         in _preferences.getStringList(_savedBooks) ?? const <String>[]) {
       final parts = value.split(' ');
@@ -47,6 +83,31 @@ class AutoNovelRepository extends NovelRepository {
   static const _translators = ['sakura', 'gpt', 'youdao'];
   final SharedPreferences _preferences;
   final Uri _endpoint;
+  final NoveliaSession session;
+  String rankPeriod = '每周';
+  String favoredFolder = 'all';
+  int wenkuLevel = 0;
+  List<AutoNovelTranslator> get downloadPriority {
+    final saved =
+        _preferences.getStringList('autoNovelEpubPriority') ?? const [];
+    final enabled = {
+      for (final name in saved)
+        ...AutoNovelTranslator.values.where(
+          (translator) => translator.name == name,
+        ),
+    };
+    return enabled.isEmpty ? AutoNovelTranslator.values : enabled.toList();
+  }
+
+  Future<void> saveDownloadPriority(
+    List<AutoNovelTranslator> translators,
+  ) async {
+    await _preferences.setStringList(
+      'autoNovelEpubPriority',
+      translators.map((it) => it.name).toList(),
+    );
+  }
+
   final _keys = <int, _BookKey>{};
   final _ids = <_BookKey, int>{};
   final _pinned = <int>{};
@@ -56,6 +117,41 @@ class AutoNovelRepository extends NovelRepository {
   Set<String> blockedTags = const {};
 
   bool owns(int id) => _keys.containsKey(id);
+  String? favoriteFolder(int id) => _text(_metadata[id]?['favored']).isEmpty
+      ? null
+      : _text(_metadata[id]?['favored']);
+
+  Future<List<AutoNovelFolder>> favoriteFolders({required bool wenku}) async {
+    final data = await _json(['user', 'favored']);
+    return [
+      for (final row in _array(
+        data[wenku ? 'favoredWenku' : 'favoredWeb'],
+      ).whereType<Map>())
+        if (_text(row['id']).isNotEmpty)
+          (id: _text(row['id']), title: _text(row['title'])),
+    ];
+  }
+
+  Future<void> setFavorite(int id, String? folder) async {
+    final key = _keys[id]!;
+    final current = favoriteFolder(id);
+    if (current == folder) return;
+    final wenku = isWenku(id);
+    await _request<void>(
+      _uri([
+        'user',
+        wenku ? 'favored-wenku' : 'favored-web',
+        folder ?? current!,
+        if (!wenku) key.provider,
+        key.id,
+      ]),
+      (response) => response.drain<void>().timeout(const Duration(seconds: 15)),
+      method: folder == null ? 'DELETE' : 'PUT',
+      authenticated: true,
+    );
+    _metadata[id]?['favored'] = folder;
+  }
+
   bool isWenku(int id) => _keys[id]?.provider == 'wenku';
   List<NovelSort> get sorts => [
     NovelSort.lastUpdate,
@@ -107,19 +203,32 @@ class AutoNovelRepository extends NovelRepository {
 
   Future<T> _request<T>(
     Uri uri,
-    Future<T> Function(HttpClientResponse response) read,
-  ) async {
+    Future<T> Function(HttpClientResponse response) read, {
+    String method = 'GET',
+    bool authenticated = false,
+  }) async {
+    if (uri.origin != _endpoint.origin || uri.userInfo.isNotEmpty) {
+      throw const FormatException('机翻机器人请求地址无效');
+    }
+    var token = await session.tokenForRequest();
+    if (authenticated && token == null) {
+      throw const FormatException('请先登录机翻机器人');
+    }
+    var didRefresh = false;
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15);
     try {
       for (var i = 0; i < 4; i++) {
-        final request = await client.getUrl(uri);
+        final request = await client.openUrl(method, uri);
         request.followRedirects = false;
+        if (token != null && uri.path.startsWith('/api/')) {
+          request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+        }
         final response = await request.close().timeout(
           const Duration(seconds: 60),
         );
         final location = response.headers.value(HttpHeaders.locationHeader);
-        if (response.isRedirect && location != null) {
+        if (method == 'GET' && response.isRedirect && location != null) {
           final target = uri.resolve(location);
           if (target.origin != _endpoint.origin || target.userInfo.isNotEmpty) {
             throw const FormatException('下载地址已变更，请到官网查看');
@@ -128,8 +237,21 @@ class AutoNovelRepository extends NovelRepository {
           uri = target;
           continue;
         }
+        if (response.statusCode == HttpStatus.unauthorized &&
+            token != null &&
+            !didRefresh &&
+            (response.headers
+                    .value(HttpHeaders.wwwAuthenticateHeader)
+                    ?.contains('invalid_token') ??
+                false)) {
+          await response.drain<void>().timeout(const Duration(seconds: 15));
+          didRefresh = true;
+          token = await session.tokenForRequest(force: true);
+          if (token == null) throw const FormatException('登录已失效，请重新登录');
+          continue;
+        }
         switch (response.statusCode) {
-          case HttpStatus.ok:
+          case HttpStatus.ok || HttpStatus.noContent || HttpStatus.created:
             return await read(response);
           case HttpStatus.unauthorized || HttpStatus.forbidden:
             throw const FormatException('机翻机器人限制访问，请到官网查看');
@@ -171,7 +293,10 @@ class AutoNovelRepository extends NovelRepository {
     final authors = _array(data['authors'])
         .map((author) => _text(author is Map ? author['name'] : author))
         .where((name) => name.isNotEmpty);
-    final cover = Uri.tryParse(_text(data['cover']));
+    final coverReference = _text(data['cover']);
+    final cover = coverReference.isEmpty
+        ? null
+        : _endpoint.resolveUri(Uri.tryParse(coverReference) ?? Uri());
     final timestamp = data['updateAt'];
     final chapters = <NovelChapter>[];
     if (full && !wenku) {
@@ -217,7 +342,11 @@ class AutoNovelRepository extends NovelRepository {
           ? _text(data['introduction'])
           : _prefer(data['introductionZh'], data['introductionJp']),
       colors: const [],
-      coverUrl: cover?.scheme == 'https' && cover!.host.isNotEmpty
+      coverUrl:
+          cover?.scheme == 'https' &&
+              cover!.host.isNotEmpty &&
+              cover.userInfo.isEmpty &&
+              cover.path.isNotEmpty
           ? cover.toString()
           : null,
       isComplete: ['已完结', '短篇'].contains(data['type']),
@@ -233,30 +362,54 @@ class AutoNovelRepository extends NovelRepository {
     );
   }
 
-  Future<NovelPage> _browse(int page, String query, NovelSort sort) async {
+  Future<NovelPage> _browse(
+    int page,
+    String query,
+    NovelSort sort, {
+    bool collection = false,
+  }) async {
     const pageSize = 20;
-    final web = catalogue == AutoNovelCatalogue.web;
+    final web = catalogue.isWeb;
+    final provider = collection ? catalogue.rankProvider : null;
+    final favorites = collection && catalogue.isFavorites;
+    if (provider == 'kakuyomu' && page > 1) {
+      return NovelPage(items: const [], page: page, totalPages: 1);
+    }
     final result = await _json(
-      [web ? 'novel' : 'wenku'],
-      {
-        'page': '${page - 1}',
-        'pageSize': '$pageSize',
-        'query': [
-          query,
-          for (final tag in blockedTags)
-            if (tag.isNotEmpty && !tag.contains(RegExp(r'[\s$]'))) '-$tag\$',
-        ].where((value) => value.isNotEmpty).join(' '),
-        'level': web ? '1' : '0',
-        if (web) ...{
-          'provider': _providers,
-          'type': sort == NovelSort.fullFlag ? '2' : '0',
-          'sort': sort == NovelSort.allVisit
-              ? '1'
-              : query.isEmpty
-              ? '0'
-              : '2',
-        },
-      },
+      provider != null
+          ? ['novel', 'rank', provider]
+          : favorites
+          ? ['user', web ? 'favored-web' : 'favored-wenku', favoredFolder]
+          : [web ? 'novel' : 'wenku'],
+      provider != null
+          ? {
+              if (provider == 'syosetu') ...{'type': '综合', 'page': '$page'},
+              if (provider == 'kakuyomu') 'genre': '综合',
+              'range': rankPeriod,
+              'status': '全部',
+            }
+          : {
+              'page': '${page - 1}',
+              'pageSize': '$pageSize',
+              'query': [
+                query,
+                for (final tag in blockedTags)
+                  if (tag.isNotEmpty && !tag.contains(RegExp(r'[\s$]')))
+                    '-$tag\$',
+              ].where((value) => value.isNotEmpty).join(' '),
+              'level': web ? '1' : '$wenkuLevel',
+              if (favorites) 'sort': 'create',
+              if (web) ...{
+                'provider': _providers,
+                'type': sort == NovelSort.fullFlag ? '2' : '0',
+                if (!favorites)
+                  'sort': sort == NovelSort.allVisit
+                      ? '1'
+                      : query.isEmpty
+                      ? '0'
+                      : '2',
+              },
+            },
     );
     final books = <Novel>[];
     for (final row in _array(
@@ -272,7 +425,7 @@ class AutoNovelRepository extends NovelRepository {
     return NovelPage(
       items: books,
       page: page,
-      totalPages: result['pageNumber'] as int?,
+      totalPages: provider == 'kakuyomu' ? 1 : result['pageNumber'] as int?,
     );
   }
 
@@ -281,7 +434,7 @@ class AutoNovelRepository extends NovelRepository {
     NovelSort sort = NovelSort.lastUpdate,
     int page = 1,
     bool refresh = false,
-  }) => _browse(page, '', sort);
+  }) => _browse(page, '', sort, collection: true);
 
   @override
   Future<NovelPage> searchPage(
@@ -312,7 +465,7 @@ class AutoNovelRepository extends NovelRepository {
   }
 
   Future<NovelPage> _searchId(String value, int page) async {
-    final web = catalogue == AutoNovelCatalogue.web;
+    final web = catalogue.isWeb;
     final numeric = int.tryParse(value);
     final known = _keys[numeric];
     final match =
@@ -457,6 +610,26 @@ class AutoNovelRepository extends NovelRepository {
       ),
     );
   }
+
+  AutoNovelDownload configureDownload(
+    AutoNovelDownload file, {
+    required AutoNovelEpubLanguage language,
+    required List<AutoNovelTranslator> translators,
+    required bool parallel,
+  }) => (
+    label: file.label,
+    filename: file.filename,
+    uri: file.uri.replace(
+      queryParameters: {
+        ...file.uri.queryParameters,
+        'mode': language.mode,
+        'translationsMode': parallel ? 'parallel' : 'priority',
+        'translations': language == AutoNovelEpubLanguage.japanese
+            ? <String>[]
+            : translators.map((it) => it.name).toList(),
+      },
+    ),
+  );
 
   Future<void> download(AutoNovelDownload download, File destination) =>
       _request(download.uri, (response) async {
