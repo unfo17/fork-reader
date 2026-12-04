@@ -17,6 +17,7 @@ class AutoNovelDownloads extends StatefulWidget {
     required this.novel,
     required this.source,
     required this.books,
+    required this.downloadInHeader,
     required this.reduceMotion,
     required this.onRead,
   });
@@ -24,23 +25,24 @@ class AutoNovelDownloads extends StatefulWidget {
   final Novel novel;
   final AutoNovelRepository source;
   final LocalBookStore books;
+  final bool downloadInHeader;
   final bool reduceMotion;
   final ValueChanged<Novel> onRead;
 
   @override
-  State<AutoNovelDownloads> createState() => _AutoNovelDownloadsState();
+  AutoNovelDownloadsState createState() => AutoNovelDownloadsState();
 }
 
-class _AutoNovelDownloadsState extends State<AutoNovelDownloads> {
+typedef _EpubSelection = ({AutoNovelDownload file, bool read});
+
+class AutoNovelDownloadsState extends State<AutoNovelDownloads> {
   bool _busy = false;
   bool _updatingFavorite = false;
   String? _failure;
 
-  Future<void> _download(
-    List<AutoNovelDownload> files, {
-    required bool read,
-  }) async {
-    if (_busy) return;
+  Future<void> openDownloads() async {
+    final files = widget.source.downloads(widget.novel);
+    if (_busy || files.isEmpty) return;
     setState(() {
       _busy = true;
       _failure = null;
@@ -65,13 +67,18 @@ class _AutoNovelDownloadsState extends State<AutoNovelDownloads> {
               ),
             );
       if (!mounted || selected == null) return;
-      final file = await showJellySheet<AutoNovelDownload>(
+      final selection = await showJellySheet<_EpubSelection>(
         context: context,
         reduceMotion: widget.reduceMotion,
         maxHeight: MediaQuery.sizeOf(context).height * .75,
-        builder: (_) => _EpubOptions(source: widget.source, file: selected),
+        builder: (_) => _EpubOptions(
+          source: widget.source,
+          file: selected,
+          allowRead: widget.source.isWenku(widget.novel.id),
+        ),
       );
-      if (!mounted || file == null) return;
+      if (!mounted || selection == null) return;
+      final file = selection.file;
       final cache = await getTemporaryDirectory();
       final work = await cache.createTemp('auto-novel-');
       try {
@@ -79,7 +86,7 @@ class _AutoNovelDownloadsState extends State<AutoNovelDownloads> {
         await widget.source.download(file, path);
         final book = await widget.books.importFile(file.filename, path.path);
         if (!mounted) return;
-        if (read) {
+        if (selection.read) {
           widget.onRead(book);
         } else {
           showNovelFeedback(context, 'EPUB 已保存到本地书库');
@@ -162,43 +169,40 @@ class _AutoNovelDownloadsState extends State<AutoNovelDownloads> {
   @override
   Widget build(BuildContext context) {
     final files = widget.source.downloads(widget.novel);
-    final byVolume = widget.source.isWenku(widget.novel.id);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Wrap(
-          spacing: 10,
-          runSpacing: 8,
-          children: [
-            ValueListenableBuilder<String?>(
-              valueListenable: widget.source.session.account,
-              builder: (context, account, _) => account == null
-                  ? const SizedBox.shrink()
-                  : GlassTextButton(
-                      onPressed: _updatingFavorite ? null : _favorite,
-                      child: AppText(
-                        widget.source.favoriteFolder(widget.novel.id) == null
-                            ? '官网收藏'
-                            : '管理官网收藏',
-                      ),
-                    ),
-            ),
-            if (files.isNotEmpty)
-              GlassTextButton(
-                onPressed: _busy ? null : () => _download(files, read: false),
-                child: AppText(_busy ? '正在下载并导入…' : '下载 EPUB'),
-              ),
-            if (byVolume && files.isNotEmpty)
-              GlassTextButton(
-                onPressed: _busy ? null : () => _download(files, read: true),
-                child: const AppText('下载并阅读'),
-              ),
-            GlassIconButton(
-              icon: CupertinoIcons.arrow_up_right,
-              label: '在机翻机器人官网查看',
-              onPressed: _openWebsite,
-            ),
-          ],
+        ValueListenableBuilder<String?>(
+          valueListenable: widget.source.session.account,
+          builder: (context, account, _) {
+            final saved = widget.source.favoriteFolder(widget.novel.id) != null;
+            return Wrap(
+              spacing: 10,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (account != null)
+                  _SourceAction(
+                    icon: saved
+                        ? CupertinoIcons.bookmark_fill
+                        : CupertinoIcons.bookmark,
+                    label: saved ? '管理官网收藏' : '官网收藏',
+                    onPressed: _updatingFavorite ? null : _favorite,
+                  ),
+                if (!widget.downloadInHeader && files.isNotEmpty)
+                  _SourceAction(
+                    icon: CupertinoIcons.arrow_down_to_line,
+                    label: _busy ? '正在下载…' : '下载 EPUB',
+                    onPressed: _busy ? null : openDownloads,
+                  ),
+                _SourceAction(
+                  icon: CupertinoIcons.globe,
+                  label: '查看官网',
+                  onPressed: _openWebsite,
+                ),
+              ],
+            );
+          },
         ),
         if (_failure != null || files.isEmpty) ...[
           const SizedBox(height: 8),
@@ -209,10 +213,47 @@ class _AutoNovelDownloadsState extends State<AutoNovelDownloads> {
   }
 }
 
+class _SourceAction extends StatelessWidget {
+  const _SourceAction({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => GlassTextButton(
+    compact: true,
+    onPressed: onPressed,
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Builder(
+          builder: (context) => ArchiveIcon(
+            icon,
+            size: 16,
+            color: DefaultTextStyle.of(context).style.color,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Flexible(child: AppText(label)),
+      ],
+    ),
+  );
+}
+
 class _EpubOptions extends StatefulWidget {
-  const _EpubOptions({required this.source, required this.file});
+  const _EpubOptions({
+    required this.source,
+    required this.file,
+    required this.allowRead,
+  });
   final AutoNovelRepository source;
   final AutoNovelDownload file;
+  final bool allowRead;
 
   @override
   State<_EpubOptions> createState() => _EpubOptionsState();
@@ -236,7 +277,7 @@ class _EpubOptionsState extends State<_EpubOptions> {
     _order.insert(to, translator);
   });
 
-  Future<void> _confirm() async {
+  Future<void> _confirm({required bool read}) async {
     final translators = _order.where(_enabled.contains).toList();
     setState(() => _saving = true);
     try {
@@ -244,15 +285,15 @@ class _EpubOptionsState extends State<_EpubOptions> {
         await widget.source.saveDownloadPriority(translators);
       }
       if (mounted) {
-        Navigator.pop(
-          context,
-          widget.source.configureDownload(
+        Navigator.pop(context, (
+          file: widget.source.configureDownload(
             widget.file,
             language: _language,
             translators: translators,
             parallel: _parallel,
           ),
-        );
+          read: read,
+        ));
       }
     } catch (_) {
       if (mounted) {
@@ -326,15 +367,27 @@ class _EpubOptionsState extends State<_EpubOptions> {
           ),
       ],
       const SizedBox(height: 12),
-      GlassTextButton(
-        onPressed:
-            _saving ||
-                (_language != AutoNovelEpubLanguage.japanese &&
-                    _enabled.isEmpty)
-            ? null
-            : _confirm,
-        child: const AppText('开始下载'),
+      Wrap(
+        spacing: 10,
+        runSpacing: 4,
+        children: [
+          _SourceAction(
+            icon: CupertinoIcons.arrow_down_to_line,
+            label: '开始下载',
+            onPressed: _canConfirm ? () => _confirm(read: false) : null,
+          ),
+          if (widget.allowRead)
+            _SourceAction(
+              icon: CupertinoIcons.play_fill,
+              label: '下载并阅读',
+              onPressed: _canConfirm ? () => _confirm(read: true) : null,
+            ),
+        ],
       ),
     ],
   );
+
+  bool get _canConfirm =>
+      !_saving &&
+      (_language == AutoNovelEpubLanguage.japanese || _enabled.isNotEmpty);
 }

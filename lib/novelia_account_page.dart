@@ -3,6 +3,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'app_interactions.dart';
 import 'app_ui.dart';
+import 'archive_feature_ui.dart';
 import 'novelia_session.dart';
 
 class NoveliaAccountPage extends StatefulWidget {
@@ -77,7 +78,7 @@ class _NoveliaAccountPageState extends State<NoveliaAccountPage> {
     builder: (context, _) {
       final username = widget.session.account.value;
       return ListView(
-        padding: const EdgeInsets.fromLTRB(24, 22, 24, 36),
+        padding: featurePadding(context),
         children: [
           ContentPanel(
             child: Column(

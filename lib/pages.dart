@@ -3842,6 +3842,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   bool _readerOpening = false;
   bool _shelfChanging = false;
   bool _cacheOpen = false;
+  final _autoNovelActionsKey = GlobalKey<AutoNovelDownloadsState>();
   bool _catalogueOrderSaving = false;
   bool _summaryExpanded = false;
   late bool _catalogueReversed = state
@@ -3903,6 +3904,16 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   VoidCallback? get onRetry => widget.onRetry;
   bool get _reduceMotion =>
       state.reduceMotion || MediaQuery.disableAnimationsOf(context);
+  bool get _canCacheChapters =>
+      repository is OfflineNovelRepository && novel.chapters.isNotEmpty;
+  ({AutoNovelRepository source, LocalBookStore books})? get _autoNovelBook =>
+      switch (repository) {
+        OfflineNovelRepository(
+          remote: final AutoNovelRepository source,
+          local: final local?,
+        ) when source.owns(novel.id) => (source: source, books: local),
+        _ => null,
+      };
 
   @override
   void initState() {
@@ -4163,17 +4174,15 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                           )
                                         : const SizedBox.shrink(),
                                   ),
-                                  if (repository case OfflineNovelRepository(
-                                    remote: final AutoNovelRepository source,
-                                    local: final local?,
-                                  ) when source.owns(novel.id))
+                                  if (_autoNovelBook case final online?)
                                     Padding(
                                       padding: const EdgeInsets.only(top: 24),
                                       child: AutoNovelDownloads(
-                                        key: ValueKey(novel.id),
+                                        key: _autoNovelActionsKey,
                                         novel: novel,
-                                        source: source,
-                                        books: local,
+                                        source: online.source,
+                                        books: online.books,
+                                        downloadInHeader: !_canCacheChapters,
                                         reduceMotion: _reduceMotion,
                                         onRead: (book) => unawaited(
                                           pushNovelPage<void>(
@@ -5143,34 +5152,41 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     );
   }
 
-  Widget _header(BuildContext context) => ArchiveHeaderBar(
-    leading: GlassIconButton(
-      icon: CupertinoIcons.back,
-      label: '返回',
-      onPressed: () {
-        if (!LibraryWorkspace.close(context)) Navigator.pop(context);
-      },
-    ),
-    title: const AppText(
-      '图书详情',
-      style: TextStyle(fontSize: 18, height: 1.2, fontWeight: FontWeight.w700),
-    ),
-    actions: [
-      if (!isLocalBook(novel.id))
-        GlassIconButton(
-          key: const ValueKey('detail-cache'),
-          icon: CupertinoIcons.cloud_download,
-          label: '缓存图书',
-          onPressed:
-              repository is OfflineNovelRepository &&
-                  !isLoading &&
-                  loadError == null &&
-                  novel.chapters.isNotEmpty
-              ? _openCache
-              : null,
-        ),
-    ],
-  );
+  Widget _header(BuildContext context) {
+    final online = _autoNovelBook;
+    final epubInHeader = online != null && !_canCacheChapters;
+    final canOpen = !isLoading && loadError == null;
+    final onDownload =
+        epubInHeader && canOpen && online.source.downloads(novel).isNotEmpty
+        ? () => _autoNovelActionsKey.currentState?.openDownloads()
+        : null;
+    return ArchiveHeaderBar(
+      leading: GlassIconButton(
+        icon: CupertinoIcons.back,
+        label: '返回',
+        onPressed: () {
+          if (!LibraryWorkspace.close(context)) Navigator.pop(context);
+        },
+      ),
+      title: const AppText(
+        '图书详情',
+        style: TextStyle(fontSize: 18, height: 1.2, fontWeight: FontWeight.w700),
+      ),
+      actions: [
+        if (!isLocalBook(novel.id))
+          GlassIconButton(
+            key: const ValueKey('detail-cache'),
+            icon: CupertinoIcons.cloud_download,
+            label: epubInHeader ? '下载 EPUB' : '缓存图书',
+            onPressed: epubInHeader
+                ? onDownload
+                : canOpen && _canCacheChapters
+                ? _openCache
+                : null,
+          ),
+      ],
+    );
+  }
 
   Future<void> _openCache() async {
     if (_cacheOpen || repository is! OfflineNovelRepository) return;
