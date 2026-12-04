@@ -16,6 +16,10 @@ const publicReleaseNotes =
 - $_discovery
 
 $_androidInstall
+
+### 免责声明
+
+$autoNovelDisclaimer
 ''';
 const currentReleaseNotes = publicReleaseNotes;
 const currentReleaseSummary = [
@@ -29,5 +33,9 @@ const currentReleaseSections = [
     projectRightsNotice,
     projectDataNotice,
   ]),
-  ReleaseSection('本次更新', [_discovery, _androidInstall]),
+  ReleaseSection('本次更新', [
+    _discovery,
+    _androidInstall,
+    '**免责声明**  $autoNovelDisclaimer',
+  ]),
 ];
