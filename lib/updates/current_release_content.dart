@@ -6,7 +6,7 @@ class ReleaseSection {
   final List<String> items;
 }
 
-const _appearance = '「外观」四个子窗口与「操作」共用从阅读底栏打开和退出的动画，标题和选项也使用同样的文字显现效果。';
+const _appearance = '「外观」的字体、段落、屏幕和主题子窗口在原弹窗上方展开和收回，修复切换时原弹窗闪动的问题。';
 const _androidInstall = '已安装本仓库固定签名版的 Android 用户可以直接覆盖更新，书籍和阅读记录会保留。';
 
 const publicReleaseNotes =

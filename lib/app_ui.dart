@@ -1943,7 +1943,7 @@ Future<T?> showJellySheet<T>({
   required WidgetBuilder builder,
   bool reduceMotion = false,
   bool guardDragDismiss = false,
-  bool replaceParentSheet = false,
+  bool stackOnParentSheet = false,
   ValueListenable<bool>? previewing,
   double? heightFactor,
   double maxWidth = 440,
@@ -1957,7 +1957,7 @@ Future<T?> showJellySheet<T>({
   reduceMotion: reduceMotion,
   kind: GlassOverlayKind.sheet,
   guardDragDismiss: guardDragDismiss,
-  replaceParentSheet: replaceParentSheet,
+  stackOnParentSheet: stackOnParentSheet,
   previewing: previewing,
   heightFactor: heightFactor,
   maxWidth: maxWidth,
@@ -2103,7 +2103,7 @@ Future<T?> _showGlassOverlay<T>({
   required bool reduceMotion,
   required GlassOverlayKind kind,
   bool guardDragDismiss = false,
-  bool replaceParentSheet = false,
+  bool stackOnParentSheet = false,
   Rect? anchor,
   BuildContext? sourceContext,
   ValueListenable<bool>? previewing,
@@ -2120,13 +2120,13 @@ Future<T?> _showGlassOverlay<T>({
       ? null
       : _captureGlassSource(sourceContext, navigator);
   final owner = sourceContext?.findAncestorStateOfType<_GlassMenuAnchorState>();
-  final parent = replaceParentSheet ? ModalRoute.of(context) : null;
-  final covered =
+  final parent = stackOnParentSheet ? ModalRoute.of(context) : null;
+  final parentSheet =
       parent is _GlassOverlayRoute<Object?> &&
           parent.kind == GlassOverlayKind.sheet
       ? parent
       : null;
-  if (covered != null && !covered.isCurrent) return null;
+  if (parentSheet != null && !parentSheet.isCurrent) return null;
   final route = _GlassOverlayRoute<T>(
     builder: builder,
     kind: kind,
@@ -2144,11 +2144,11 @@ Future<T?> _showGlassOverlay<T>({
     maxHeight: maxHeight,
     surfaceWrapper: surfaceWrapper,
     guardDragDismiss: guardDragDismiss,
-    replacesParentSheet: covered != null,
+    stackedOnParentSheet: parentSheet != null,
   );
   _activeGlassOverlays[context] = true;
   owner?.setOpen(true);
-  covered?.setCovered(true, previewing: previewing);
+  parentSheet?.setChildPreview(previewing);
   try {
     FocusManager.instance.primaryFocus?.unfocus();
     final result = await navigator.push<T>(route);
@@ -2158,7 +2158,7 @@ Future<T?> _showGlassOverlay<T>({
   } finally {
     _activeGlassOverlays[context] = false;
     owner?.setOpen(false);
-    if (covered?.isActive == true) covered!.setCovered(false);
+    if (parentSheet?.isActive == true) parentSheet!.setChildPreview(null);
   }
 }
 
@@ -2357,7 +2357,7 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
     this.surfaceWrapper,
     this.preferBelow = false,
     this.guardDragDismiss = false,
-    this.replacesParentSheet = false,
+    this.stackedOnParentSheet = false,
   });
   final WidgetBuilder builder;
   final GlassOverlayKind kind;
@@ -2374,16 +2374,23 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
   final Widget Function(Widget)? surfaceWrapper;
   final bool preferBelow;
   final bool guardDragDismiss;
-  final bool replacesParentSheet;
-  final _covered = ValueNotifier(false);
-  ValueListenable<bool>? _coverPreview;
+  final bool stackedOnParentSheet;
+  final _childPreviewActive = ValueNotifier(false);
+  ValueListenable<bool>? _childPreview;
 
-  void setCovered(bool value, {ValueListenable<bool>? previewing}) {
-    _coverPreview?.removeListener(changedInternalState);
-    _coverPreview = previewing;
-    _coverPreview?.addListener(changedInternalState);
-    _covered.value = value;
-    changedInternalState();
+  void setChildPreview(ValueListenable<bool>? previewing) {
+    _childPreview?.removeListener(_updateChildPreview);
+    _childPreview = previewing;
+    _childPreview?.addListener(_updateChildPreview);
+    _updateChildPreview();
+  }
+
+  void _updateChildPreview() {
+    final active = _childPreview?.value ?? false;
+    if (_childPreviewActive.value != active) {
+      _childPreviewActive.value = active;
+      changedInternalState();
+    }
   }
 
   @override
@@ -2395,8 +2402,8 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
   @override
   void dispose() {
     previewing?.removeListener(changedInternalState);
-    _coverPreview?.removeListener(changedInternalState);
-    _covered.dispose();
+    _childPreview?.removeListener(_updateChildPreview);
+    _childPreviewActive.dispose();
     super.dispose();
   }
 
@@ -2411,8 +2418,8 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
   @override
   Color get barrierColor =>
       kind == GlassOverlayKind.menu ||
-          replacesParentSheet ||
-          (_coverPreview?.value ?? false) ||
+          stackedOnParentSheet ||
+          _childPreviewActive.value ||
           (previewing?.value ?? false)
       ? Colors.transparent
       : Colors.black.withValues(alpha: .16);
@@ -2475,10 +2482,13 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
     final wrappedSurface = surfaceWrapper?.call(material) ?? material;
     final surface = kind == GlassOverlayKind.sheet
         ? ValueListenableBuilder<bool>(
-            valueListenable: _covered,
+            // Reveal the book only during a live adjustment in the child.
+            // Otherwise the upper route's barrier handles input while this
+            // sheet keeps painting throughout both transitions.
+            valueListenable: _childPreviewActive,
             child: wrappedSurface,
-            builder: (context, covered, child) => Visibility(
-              visible: !covered,
+            builder: (context, previewing, child) => Visibility(
+              visible: !previewing,
               maintainState: true,
               maintainAnimation: true,
               maintainSize: true,
