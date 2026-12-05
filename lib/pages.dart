@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'app_ui.dart';
 import 'user_fonts.dart' show bookOriginalFont;
@@ -5546,6 +5547,10 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   void _nativeAction(String action, String text) {
+    if (action == 'externalLink') {
+      unawaited(_openEpubWebsite(text));
+      return;
+    }
     if (action == 'boundary') {
       AppHaptics.play(context, HapticCue.boundary);
       if (text == '已到书籍末页') unawaited(_completeReadingAtEnd(present: false));
@@ -5581,6 +5586,24 @@ class _ReaderPageState extends State<ReaderPage>
     }
     if (action == 'bookmark') unawaited(_saveQuote(quote));
     if (action == 'dictionary') unawaited(_lookupQuote(quote));
+  }
+
+  Future<void> _openEpubWebsite(String href) async {
+    final uri = Uri.tryParse(href);
+    if (uri == null ||
+        !const {'http', 'https'}.contains(uri.scheme) ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        const {'readium_package', 'readium_assets'}.contains(uri.host)) {
+      return;
+    }
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // A browser may be unavailable or unable to handle the address.
+    }
+    if (mounted) showNovelFeedback(context, '无法打开书中的网页链接');
   }
 
   String? _nativeMarksKey;

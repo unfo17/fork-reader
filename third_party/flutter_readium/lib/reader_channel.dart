@@ -32,6 +32,7 @@ class ReadiumReaderChannel extends MethodChannel {
     this.onReaderTap,
     this.onReaderDrag,
     this.onFootnote,
+    this.onBookLinkActivated,
   }) {
     setMethodCallHandler(onMethodCall);
   }
@@ -58,6 +59,7 @@ class ReadiumReaderChannel extends MethodChannel {
   void Function(Map<String, dynamic>)? onReaderTap;
   void Function(Map<String, dynamic>)? onReaderDrag;
   void Function(String)? onFootnote;
+  void Function(String)? onBookLinkActivated;
 
   /// Go e.g. navigate to a specific locator in the publication.
   Future<void> go(
@@ -146,6 +148,9 @@ class ReadiumReaderChannel extends MethodChannel {
           return null;
         case 'onReaderDrag':
           onReaderDrag?.call(Map<String, dynamic>.from(call.arguments as Map));
+          return null;
+        case 'onBookLinkActivated':
+          onBookLinkActivated?.call(call.arguments as String);
           return null;
         case 'onFootnote':
           onFootnote?.call(call.arguments as String);

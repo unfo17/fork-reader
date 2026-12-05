@@ -7,6 +7,7 @@ import android.view.MenuItem
 import android.view.View
 import androidx.fragment.app.commitNow
 import androidx.lifecycle.lifecycleScope
+import dk.nota.flutterreadium.EPUB_BOOK_INTERACTIONS
 import dk.nota.flutterreadium.EpubImageTapBridge
 import dk.nota.flutterreadium.FlutterEpubPreferences
 import dk.nota.flutterreadium.NarrationSyncInterface
@@ -133,15 +134,18 @@ class EpubReaderFragment :
 
     override fun onPageLoaded() {
         PluginLog.d(TAG, "::onPageLoaded")
+        injectContentInteractions()
         lifecycleScope.launch {
             applyCustomCssVariables()
             ReadiumReader.appReapplyStyle()
-            injectImageTapListeners()
         }
         listener?.onPageLoaded()
     }
 
-    private suspend fun injectImageTapListeners() {
+    private fun injectContentInteractions() {
+        if (ReadiumReader.appSelectionToolbar) {
+            ReadiumReader.appEvaluateAllWebViews(EPUB_BOOK_INTERACTIONS)
+        }
         ReadiumReader.appEvaluateAllWebViews(
             """
             (function() {
@@ -153,7 +157,7 @@ class EpubReaderFragment :
                     if (img && img.tagName && img.tagName.toLowerCase()==='svg') img=img.querySelector('image');
                     if (!img) return;
                     var anchor=img.closest ? img.closest('a') : null;
-                    if(anchor && ((anchor.getAttribute('epub:type')||'').indexOf('noteref')>=0 || anchor.getAttribute('role')==='doc-noteref'))return;
+                    if (anchor && (anchor.getAttribute('href') || '').trim().replace(/^#$/, '')) return;
                     // Viewing an illustration is a handled content interaction.
                     e.preventDefault();e.stopPropagation();
                     var figure = img.closest ? img.closest('figure') : null;

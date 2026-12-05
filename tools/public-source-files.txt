@@ -803,6 +803,7 @@ third_party/flutter_readium/android/src/main/AndroidManifest.xml
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/ControlPanelInfoType.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/ControlPanelTimebase.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/CoroutineHelpers.kt
+third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/EpubBookInteractions.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/EpubImageTapBridge.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/FlutterAudioPreferences.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/FlutterDecorationPreferences.kt

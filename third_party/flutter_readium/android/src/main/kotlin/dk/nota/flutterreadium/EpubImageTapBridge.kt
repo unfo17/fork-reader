@@ -2,6 +2,7 @@ package dk.nota.flutterreadium
 
 import android.webkit.JavascriptInterface
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.readium.r2.shared.publication.Publication
 import java.net.URI
@@ -12,14 +13,31 @@ private const val TAG = "EpubImageTapBridge"
  * JavaScript interface injected into each EPUB resource WebView via
  * [org.readium.r2.navigator.epub.EpubNavigatorFragment.Configuration.registerJavascriptInterface].
  *
- * Exposes a single entry point callable from content JS:
- * `FlutterImageBridge.onImageTapped(JSON.stringify(payload))`
- *
- * The bridge resolves the publication-relative href from the absolute `img.src`
- * URL by suffix-matching the path component against all known publication links.
+ * Provides image previews, package navigation and note text for the current EPUB.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class EpubImageTapBridge {
+    @JavascriptInterface
+    fun onBookLink(href: String, source: String) {
+        if (href.length > 8192) return
+        val reader = ReadiumReader.currentReaderWidget ?: return
+        ReadiumReader.launch {
+            if (reader !== ReadiumReader.currentReaderWidget ||
+                !ReadiumReader.appIsBookLinkSource(source)) return@launch
+            reader.channel.onBookLinkActivated(href)
+        }
+    }
+
+    @JavascriptInterface
+    fun onBookNote(html: String, source: String) {
+        if (html.length > 96_000) return
+        val reader = ReadiumReader.currentReaderWidget ?: return
+        ReadiumReader.launch {
+            if (reader === ReadiumReader.currentReaderWidget &&
+                ReadiumReader.appIsBookLinkSource(source)) reader.channel.onFootnote(html)
+        }
+    }
+
     @JavascriptInterface
     fun onImageTapped(json: String) {
         val publication =
