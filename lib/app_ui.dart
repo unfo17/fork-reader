@@ -880,13 +880,14 @@ class GlassIconButton extends StatelessWidget {
     final compact = compactMainPage || CompactMainPageControls.of(context);
     final geometry = _compactControlGeometry(context);
     final size = compact ? Size(48, geometry.hit) : const Size.square(46);
+    final faceScaleY = compact ? 40 / size.height : 1.0;
     final content = SizedBox(
       width: size.width,
       height: size.height,
       child: _unscaleCompactContent(
         compact: compact,
         scaleX: 40 / 48,
-        scaleY: geometry.scale,
+        scaleY: faceScaleY,
         child:
             child ??
             ArchiveIcon(
@@ -909,7 +910,7 @@ class GlassIconButton extends StatelessWidget {
         child: _scaleCompactFace(
           compact: compact,
           scaleX: 40 / 48,
-          scaleY: geometry.scale,
+          scaleY: faceScaleY,
           child: liveGlass
               ? LiquidGlass(
                   radius: 24,
@@ -1284,7 +1285,7 @@ class GlassTextButton extends StatelessWidget {
           compact: smallFace,
           scaleY: geometry.scale,
           child: LiquidGlass(
-            radius: 22,
+            radius: compact || smallFace ? 14 : 18,
             elevated: false,
             tintColor: selected == true
                 ? Color.lerp(
@@ -1318,6 +1319,8 @@ class GlassTextButton extends StatelessWidget {
                     compact: smallFace,
                     scaleY: geometry.scale,
                     child: DefaultTextStyle.merge(
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 14,
                         height: 1.4,
