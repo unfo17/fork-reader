@@ -1,4 +1,4 @@
-> **页间阅读 / Android preview** · [Current Readium fork guide](README_READIUM.md)
+> **Reading / Android preview** · [Current Readium fork guide](README_READIUM.md)
 >
 > The documentation below describes the upstream Wenku8 Flutter project.
 

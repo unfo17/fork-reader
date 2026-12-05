@@ -7,7 +7,7 @@ void registerAppLicenses() {
   _registered = true;
   LicenseRegistry.addLicense(() async* {
     yield LicenseEntryWithLineBreaks(const [
-      '页间阅读 / Wenku8 Flutter · 仓库 LICENSE（GPL v2 原文）',
+      'Reading / Wenku8 Flutter · 仓库 LICENSE（GPL v2 原文）',
     ], await rootBundle.loadString('LICENSE'));
     yield LicenseEntryWithLineBreaks(const [
       'GNU GPL v3 原文 · 上游声明及 LGPL v3 引用',

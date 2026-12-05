@@ -2,7 +2,7 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "页间阅读"
+      "value": "Reading"
     },
     {
       "name": "EntryAbility_desc",
@@ -10,7 +10,7 @@
     },
     {
       "name": "EntryAbility_label",
-      "value": "页间阅读"
+      "value": "Reading"
     }
   ]
 }

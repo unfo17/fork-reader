@@ -1,4 +1,4 @@
-# 页间阅读
+# Reading
 
 基于 `mikufoxxx/Wenku8_Flutter` 的 `master`，基线提交为
 `ebcd7f1891b54a92fc045c372974d70ec829f10a`（0.5.6+2277）。
@@ -74,4 +74,4 @@ Android 点击与分页拖动通过 Readium `InputListener` 接入原控件，�
 
 ## 开源许可
 
-应用内「我的 → 关于页间阅读 → 开源许可与字体授权」提供 Readium、字体和其他组件的许可。项目的上游许可差异及组件来源见 [第三方许可](docs/THIRD_PARTY.md)。
+应用内「我的 → 关于Reading → 开源许可与字体授权」提供 Readium、字体和其他组件的许可。项目的上游许可差异及组件来源见 [第三方许可](docs/THIRD_PARTY.md)。
