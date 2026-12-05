@@ -749,6 +749,31 @@ class ReadiumReaderBridge extends ChangeNotifier {
     if (visible != null) await _publishVisibleLocator(visible);
   }
 
+  Future<void> _followBookLink(String href) async {
+    if (_disposed || _owner != this || _navigating) return;
+    onUserNavigation();
+    _layoutAnchor = null;
+    _seekTicket++;
+    _navigating = true;
+    _nativeEventTicket++;
+    try {
+      await turns.navigate(() async {
+        if (_disposed || _owner != this) return;
+        final moved = await native.invokeMethod<bool>('bookLink', {'href': href});
+        final visible = await _visibleLocator();
+        if (visible != null) await _publishVisibleLocator(visible);
+        if (moved != true && !_disposed) {
+          onAction('boundary', '原书链接的目标暂时无法定位');
+        }
+      }, capture: () => _capturePage(allowNavigating: true));
+    } on PlatformException {
+      if (!_disposed) onAction('boundary', '原书链接的目标暂时无法定位');
+    } finally {
+      _navigating = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
   Future<rd.Locator?> _visibleLocator() async {
     final raw = await native.invokeMethod<String>('locator');
     return raw == null ? null :
@@ -1792,6 +1817,8 @@ class ReadiumReaderBridge extends ChangeNotifier {
                 // Links, footnotes, annotations and selection handles retain their taps.
                 onReaderTap: onTap,
                 onReaderDrag: _pageDrag,
+                onExternalLinkActivated: (href) => onAction('externalLink', href),
+                onBookLinkActivated: (href) => unawaited(_followBookLink(href)),
                 onFootnote: (markup) {
                   final note = html.parseFragment(markup).text;
                   if (note != null && note.trim().isNotEmpty)

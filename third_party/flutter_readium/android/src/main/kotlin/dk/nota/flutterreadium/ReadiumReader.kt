@@ -198,6 +198,63 @@ object ReadiumReader :
         return json.toString()
     }
 
+    fun appIsBookLinkSource(source: String): Boolean =
+        appMatchesResource(appVisibleWebView(), android.net.Uri.parse(source).encodedPath.orEmpty())
+
+    private var appBookLinkVersion = 0
+
+    suspend fun appFollowBookLink(raw: String): Boolean {
+        val url = AbsoluteUrl.invoke(raw) ?: return false
+        if (android.net.Uri.parse(raw).scheme != "https" || url.host != "readium_package") return false
+        val base = AbsoluteUrl.invoke("https://readium_package/") ?: return false
+        val publication = currentPublication ?: return false
+        val link = publication.linkWithHref(base.relativize(url)) ?: return false
+        val at = publication.locatorFromLink(link) ?: return false
+        val navigator = epubNavigator ?: return false
+        if (publication.readingOrder.none { it.href.resolve().isEquivalent(at.href) }) return false
+        val version = ++appBookLinkVersion
+        val fragment = url.fragment ?: return navigator.go(at, false)
+        val target = at.copy(locations = at.locations.copy(fragments = listOf(fragment), progression = null))
+        if (!navigator.go(target, false)) return false
+
+        // A newly visible resource can still be applying its reader stylesheet.
+        // Resolve the authored anchor against the completed layout.
+        val id = JSONObject.quote(fragment)
+        return kotlinx.coroutines.withTimeoutOrNull(3000L) {
+            var previousLayout: String? = null
+            while (currentPublication === publication && appBookLinkVersion == version) {
+                if (appMatchesResource(appVisibleWebView(), target.href.toString())) {
+                    val layout = appEvaluateVisible("""
+                        (function(){
+                            $appGeometryScript
+                            if(document.readyState==='loading'||(document.fonts&&document.fonts.status!=='loaded')||
+                                (window.__wenkuPageReady&&!window.__wenkuPageReady()))return null;
+                            return JSON.stringify(geometry());
+                        })();
+                    """.trimIndent())
+                    if (layout != null && layout != "null" && layout == previousLayout) {
+                        val positioned = appEvaluateVisible("""
+                            (function(){
+                                var id=$id, node=document.getElementById(id)||
+                                    Array.from(document.getElementsByName(id)).find(function(item){return item.localName==='a';});
+                                if(!node)return false;
+                                if(typeof readium!=='undefined'&&readium.scrollToId&&readium.scrollToId(id))return true;
+                                node.scrollIntoView({behavior:'instant',block:'start',inline:'start'});
+                                return true;
+                            })();
+                        """.trimIndent())
+                        return@withTimeoutOrNull positioned == "true"
+                    }
+                    previousLayout = layout
+                } else {
+                    previousLayout = null
+                }
+                kotlinx.coroutines.delay(32)
+            }
+            true
+        } == true
+    }
+
     suspend fun appJumpToPage(raw: String, seek: Boolean): Boolean {
         val locator = Locator.fromJSON(JSONObject(raw)) ?: return false
         if (seek && !appIsFixedLayout() && appMatchesResource(appVisibleWebView(), locator.href.toString())) {

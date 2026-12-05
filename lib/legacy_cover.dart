@@ -1,13 +1,58 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'dart:typed_data';
 import 'online_component.dart';
 
-/// Bounded cover cache. Source previews use local seeds only.
+/// Bounded cover cache shared by the shelf, details and widget snapshots.
 abstract final class LegacyCover {
   static final _cache = LegacyCoverCache(request: (_) => unavailableOnline());
   static Uint8List? peek(int aid, {String? url}) => _cache.peek(aid);
-  static Future<Uint8List> bytes(int aid, {String? url}) => _cache.load(aid);
+  static Future<Uint8List> bytes(int aid, {String? url}) {
+    final uri = aid >= 0x40000000 && aid < 0x60000000 && url != null
+        ? Uri.tryParse(url)
+        : null;
+    return _cache.load(aid, requestOverride: uri == null ? null : () => _publicImage(uri));
+  }
+
+  static bool _validImageUrl(Uri uri) =>
+      uri.scheme == 'https' && uri.userInfo.isEmpty &&
+      uri.host.isNotEmpty && !uri.host.endsWith('.local') &&
+      uri.host.contains('.') && (!uri.hasPort || uri.port == 443) &&
+      InternetAddress.tryParse(uri.host) == null;
+
+  static Future<Uint8List> _publicImage(Uri uri) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    try {
+      for (var attempt = 0; attempt < 4; attempt++) {
+        if (!_validImageUrl(uri)) break;
+        final request = await client.getUrl(uri);
+        request.followRedirects = false;
+        final response = await request.close().timeout(const Duration(seconds: 12));
+        final location = response.headers.value(HttpHeaders.locationHeader);
+        if (response.isRedirect && location != null) {
+          uri = uri.resolve(location);
+          await response.drain<void>().timeout(const Duration(seconds: 8));
+          continue;
+        }
+        if (response.statusCode != HttpStatus.ok ||
+            response.headers.contentType?.primaryType != 'image') {
+          break;
+        }
+        final image = BytesBuilder(copy: false);
+        await for (final bytes in response.timeout(const Duration(seconds: 10))) {
+          image.add(bytes);
+          if (image.length > 6 * 1024 * 1024) {
+            throw const FormatException('封面文件过大');
+          }
+        }
+        return image.takeBytes();
+      }
+      throw const FormatException('封面暂时无法加载');
+    } finally {
+      client.close(force: true);
+    }
+  }
 
   /// Explicit local fixtures never query a remote cover endpoint.
   static void seedLocalBytes(int aid, Uint8List bytes) =>
@@ -65,7 +110,7 @@ class LegacyCoverCache {
     }
   }
 
-  Future<Uint8List> load(int aid) {
+  Future<Uint8List> load(int aid, {Future<Uint8List?> Function()? requestOverride}) {
     if (aid <= 0) return Future.error(ArgumentError('Invalid cover ID'));
     final entry = _touch(aid);
     if (entry != null) return entry.future;
@@ -79,7 +124,7 @@ class LegacyCoverCache {
     _pending[aid] = future;
     unawaited(() async {
       try {
-        final image = await request(aid);
+        final image = await (requestOverride?.call() ?? request(aid));
         if (image == null || image.isEmpty) throw const FormatException('封面为空');
         final bytes = image.asUnmodifiableView();
         if (identical(_pending[aid], future)) {

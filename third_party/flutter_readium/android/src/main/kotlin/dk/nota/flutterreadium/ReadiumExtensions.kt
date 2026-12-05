@@ -184,6 +184,7 @@ fun Resource.injectScriptsAndStyles(
 
         val injectLines =
             listOf(
+                if (ReadiumReader.appSelectionToolbar) "<style type=\"text/css\">$EPUB_BOOK_NOTE_CSS</style>" else "",
                 """<script type="text/javascript" src="$READIUM_FLUTTER_PATH_PREFIX/assets/helpers/flutterReadiumTools.js"></script>""",
                 """<link rel="stylesheet" type="text/css" href="$READIUM_FLUTTER_PATH_PREFIX/assets/helpers/flutterReadiumTools.css"></link>""",
                 """<script type="text/javascript">

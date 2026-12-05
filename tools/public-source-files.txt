@@ -397,6 +397,8 @@ lib/archive_shelf_loading.dart
 lib/archive_spine_title.dart
 lib/archive_wave.dart
 lib/author_works_page.dart
+lib/auto_novel_downloads.dart
+lib/auto_novel_repository.dart
 lib/automatic_illustrations.dart
 lib/backup_page.dart
 lib/blocked_tags.dart
@@ -553,6 +555,8 @@ lib/my_page.dart
 lib/native_effects.dart
 lib/network_status.dart
 lib/novel_feed_controller.dart
+lib/novelia_account_page.dart
+lib/novelia_session.dart
 lib/offline_cache.dart
 lib/offline_repository.dart
 lib/offline_widgets.dart
@@ -799,6 +803,7 @@ third_party/flutter_readium/android/src/main/AndroidManifest.xml
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/ControlPanelInfoType.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/ControlPanelTimebase.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/CoroutineHelpers.kt
+third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/EpubBookInteractions.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/EpubImageTapBridge.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/FlutterAudioPreferences.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/FlutterDecorationPreferences.kt

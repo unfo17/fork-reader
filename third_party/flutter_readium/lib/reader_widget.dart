@@ -23,6 +23,7 @@ class ReadiumReaderWidget extends StatefulWidget {
     this.onReaderTap,
     this.onReaderDrag,
     this.onFootnote,
+    this.onBookLinkActivated,
     this.onUserNavigation,
     this.onExternalLinkActivated,
     this.onTextSelected,
@@ -61,6 +62,7 @@ class ReadiumReaderWidget extends StatefulWidget {
   final ValueChanged<Offset>? onReaderTap;
   final ValueChanged<Map<String, dynamic>>? onReaderDrag;
   final ValueChanged<String>? onFootnote;
+  final ValueChanged<String>? onBookLinkActivated;
   final VoidCallback? onUserNavigation;
 
   /// Callback invoked when the reader activates an external (non-publication) link.
@@ -459,6 +461,8 @@ class _ReadiumReaderWidgetState extends State<ReadiumReaderWidget>
       },
       onReaderDrag: widget.onReaderDrag,
       onFootnote: widget.onFootnote,
+      onBookLinkActivated: widget.onBookLinkActivated,
+      onExternalLinkActivated: widget.onExternalLinkActivated,
     );
 
     if (widget.selectionActions.isNotEmpty) {

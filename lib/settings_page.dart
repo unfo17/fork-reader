@@ -18,6 +18,8 @@ import 'local_platform.dart';
 import 'lan_reading_page.dart';
 import 'lan_reading_sync.dart';
 import 'low_performance_page.dart';
+import 'novelia_account_page.dart';
+import 'novelia_session.dart';
 import 'palette_settings_page.dart';
 import 'reader_illustrations.dart';
 import 'reading_moments_settings_page.dart';
@@ -33,11 +35,13 @@ class SettingsPage extends StatelessWidget {
     this.onOpenReadingHistory,
     this.cachePageBuilder,
     this.showHeader = true,
+    this.noveliaSession,
   });
   final LibraryState state;
   final void Function(BuildContext)? onOpenReadingHistory;
   final WidgetBuilder? cachePageBuilder;
   final bool showHeader;
+  final NoveliaSession? noveliaSession;
 
   Widget buildHeader(BuildContext context) => Align(
     alignment: Alignment.centerLeft,
@@ -46,9 +50,30 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ActiveListenableBuilder(
-    listenable: state.settingsChanges,
+    listenable: Listenable.merge([state.settingsChanges, noveliaSession?.account]),
     builder: (context) {
       final entries = <Widget>[
+        if (noveliaSession case final session?)
+          FeatureEntry(
+            key: const ValueKey('settings-novelia-account'),
+            title: '机翻机器人账号',
+            subtitle: session.account.value == null
+                ? '登录后显示「发现」'
+                : state.localReaderMode
+                ? '已登录 · 本地阅读模式中隐藏「发现」'
+                : '已登录 · ${session.account.value}',
+            icon: CupertinoIcons.person_crop_circle,
+            onTap: () => pushNovelPage<void>(
+              context,
+              ArchiveFeaturePage(
+                title: '机翻机器人账号',
+                code: 'NOVELIA / ACCOUNT',
+                child: NoveliaAccountPage(session: session),
+              ),
+              reduceMotion: state.reduceMotion,
+              slot: ('settings', 'novelia-account'),
+            ),
+          ),
         _sectionEntry(
           context,
           id: 'usage',
@@ -184,13 +209,17 @@ class SettingsPage extends StatelessWidget {
   );
 
   List<Widget> _usageOptions(BuildContext context) {
-    const scopes = {ReadingEntry.shelf, ReadingEntry.local};
+    final online = noveliaSession?.account.value != null && !state.localReaderMode;
+    final scopes = {
+      if (online) ReadingEntry.discovery,
+      ReadingEntry.shelf,
+      ReadingEntry.local,
+    };
     final direct = scopes.any(state.directReadingOn);
-    final startup = state.combinedShelf
-        ? AppStartPage.shelf
-        : state.localReaderMode
-        ? AppStartPage.local
-        : state.startPage == AppStartPage.discovery
+    final startup = state.localReaderMode
+        ? (state.combinedShelf ? AppStartPage.shelf : AppStartPage.local)
+        : (state.combinedShelf && state.startPage == AppStartPage.local) ||
+              (!online && state.startPage == AppStartPage.discovery)
         ? AppStartPage.shelf
         : state.startPage;
     return [
@@ -256,6 +285,7 @@ class SettingsPage extends StatelessWidget {
               label: '启动页面',
               value: startup,
               options: {
+                if (online) AppStartPage.discovery: '发现',
                 if (!state.localReaderMode || state.combinedShelf)
                   AppStartPage.shelf: '书架',
                 if (!state.combinedShelf) AppStartPage.local: '本地',

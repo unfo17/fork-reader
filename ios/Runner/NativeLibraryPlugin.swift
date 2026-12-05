@@ -59,7 +59,7 @@ final class NativeLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelega
 
   static func register(with registrar: FlutterPluginRegistrar) {
     let plugin = NativeLibraryPlugin(registrar: registrar)
-    for name in ["book_documents", "reader_controls", "cloud_sources", "custom_speech", "lan_reading_config"] {
+    for name in ["book_documents", "reader_controls", "cloud_sources", "custom_speech", "lan_reading_config", "novelia_session"] {
       let channel = FlutterMethodChannel(name: "org.mewx.wenku8/\(name)", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { call, result in plugin.handle(name, call, result) }
       if name == "book_documents" {
@@ -114,12 +114,13 @@ final class NativeLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelega
         result(nil)
       default: result(FlutterMethodNotImplemented)
       }
-    case "cloud_sources", "custom_speech", "lan_reading_config":
+    case "cloud_sources", "custom_speech", "lan_reading_config", "novelia_session":
       io.async {
         do {
           let storage: NativeSecureRecord
           switch channel {
           case "cloud_sources": storage = .cloudSources
+          case "novelia_session": storage = .noveliaSession
           case "lan_reading_config": storage = .lanReading
           default: storage = .customSpeech
           }

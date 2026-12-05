@@ -60,6 +60,7 @@ class ReadiumControlsPlugin : FlutterPlugin {
                         when (call.method) {
                             "visualPage" -> result.success(ReadiumReader.appVisualPageState())
                             "jump" -> result.success(ReadiumReader.appJumpToPage(call.argument<String>("locator") ?: "{}", call.argument<Boolean>("seek") == true))
+                            "bookLink" -> result.success(ReadiumReader.appFollowBookLink(call.argument<String>("href").orEmpty()))
                             "locator" -> result.success(ReadiumReader.appCurrentLocatorJson())
                             "pageKey" -> result.success(ReadiumReader.appPageKeyJson())
                             "parkPublication" -> {

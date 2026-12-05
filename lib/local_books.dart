@@ -768,7 +768,7 @@ ImportedBook _epub(
     final formats = <int, ReaderRichParagraph>{};
     final notes = <String, String>{}, noteLinks = <html.Element, String>{};
     final noteTargets = <html.Element>{};
-    final noteDocuments = <String, html.Document>{file.path: document};
+    final noteElements = <String, Map<String, html.Element>>{};
     for (final a
         in preserveRichText
             ? document.querySelectorAll('a[href]')
@@ -777,15 +777,24 @@ ImportedBook _epub(
         final href = a.attributes['href']!;
         final to = target(file.path, href);
         if (to.fragment.isEmpty || !files.containsKey(to.path)) continue;
-        if (!noteDocuments.containsKey(to.path)) {
-          if (noteDocuments.length >= 3) {
-            noteDocuments.remove(
-              noteDocuments.keys.where((k) => k != file.path).first,
+        if (!noteElements.containsKey(to.path)) {
+          if (noteElements.length >= 3) {
+            noteElements.remove(
+              noteElements.keys.where((k) => k != file.path).first,
             );
           }
-          noteDocuments[to.path] = parseDocument(to.path);
+          final noteDocument = to.path == file.path
+              ? document
+              : parseDocument(to.path);
+          final byId = <String, html.Element>{};
+          // The HTML library's getElementById treats the ID as a CSS selector.
+          // Publication fragments are literal IDs and can contain punctuation.
+          for (final element in noteDocument.querySelectorAll('[id]')) {
+            byId.putIfAbsent(element.id, () => element);
+          }
+          noteElements[to.path] = byId;
         }
-        final note = noteDocuments[to.path]!.getElementById(to.fragment);
+        final note = noteElements[to.path]![to.fragment];
         if (note == null) continue;
         final explicit =
             epubSemantic(a).contains('noteref') ||

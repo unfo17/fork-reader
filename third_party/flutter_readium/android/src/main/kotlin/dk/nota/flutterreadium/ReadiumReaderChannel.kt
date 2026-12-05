@@ -31,6 +31,7 @@ internal class ReadiumReaderChannel(
             "startX" to startX, "velocityX" to velocityX, "durationMillis" to durationMillis,
         ))
     }
+    fun onBookLinkActivated(href: String) = launch { invokeMethod("onBookLinkActivated", href) }
     fun onFootnote(html: String) = launch { invokeMethod("onFootnote", html) }
 
     fun onTextSelected(

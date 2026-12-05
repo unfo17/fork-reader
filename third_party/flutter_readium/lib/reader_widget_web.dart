@@ -15,6 +15,7 @@ class ReadiumReaderWidget extends StatefulWidget {
     this.onReaderTap,
     this.onReaderDrag,
     this.onFootnote,
+    this.onBookLinkActivated,
     this.onUserNavigation,
     this.onExternalLinkActivated,
     this.goBackwardSemanticLabel = 'Go Backward',
@@ -37,6 +38,7 @@ class ReadiumReaderWidget extends StatefulWidget {
   final ValueChanged<Offset>? onReaderTap;
   final ValueChanged<Map<String, dynamic>>? onReaderDrag;
   final ValueChanged<String>? onFootnote;
+  final ValueChanged<String>? onBookLinkActivated;
   final VoidCallback? onUserNavigation;
   final Function(String)? onExternalLinkActivated;
   final String goBackwardSemanticLabel;

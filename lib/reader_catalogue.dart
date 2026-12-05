@@ -10,6 +10,8 @@ import 'offline_cache.dart';
 import 'library_state.dart' show ReadingPosition;
 import 'library_reflow.dart';
 
+double directoryTitleIndent(int depth) => depth.clamp(0, 4) * 12.0;
+
 /// A bounded, lazy chapter picker using the existing glass drawer. The current
 /// chapter is the scroll origin, so locating it never lays out earlier rows.
 class ReaderCatalogue extends StatefulWidget {
@@ -64,10 +66,11 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
     paragraph: widget.position?.paragraphIndex ?? 0,
     offset: widget.position?.textOffset ?? 0,
   );
-  late final Set<String> _expanded = {
+  late final Set<String> _currentGroups = {
     for (final volume in _layout.volumes)
-      if (_current >= volume.start && _current < volume.end) volume.key,
+      if (volume.contains(_current)) volume.key,
   };
+  late final Set<String> _expanded = {..._currentGroups};
 
   @override
   void initState() {
@@ -98,6 +101,17 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
     _resetScrollAfterFrame();
   }
 
+  void _locateCurrentChapter() {
+    _searchFocus.unfocus();
+    _search.clear();
+    setState(() {
+      _searchOpen = false;
+      _matches = null;
+      _expanded.addAll(_currentGroups);
+    });
+    _resetScrollAfterFrame();
+  }
+
   void _resetScrollAfterFrame() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
@@ -125,16 +139,14 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
     return SizedBox(
       height: height,
       child: LayoutBuilder(
-        builder: (context, constraints) {
-          // Small landscape/keyboard viewports can scroll the header as well;
-          // the chapter list still has its own finite lazy viewport.
-          if (constraints.maxHeight < 210) {
-            return SingleChildScrollView(
-              child: SizedBox(height: 300, child: _contents(context)),
-            );
-          }
-          return _contents(context);
-        },
+        // Keep the input mounted when the keyboard makes the drawer shorter.
+        builder: (context, constraints) => SingleChildScrollView(
+          primary: false,
+          child: SizedBox(
+            height: constraints.maxHeight < 210 ? 300 : constraints.maxHeight,
+            child: _contents(context),
+          ),
+        ),
       ),
     );
   }
@@ -150,6 +162,30 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
       _search.clear();
       _filterChanged('');
     }
+  }
+
+  Widget _searchBar(BuildContext context) {
+    final child = _searchOpen
+        ? Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: AppSearchField(
+              inputKey: const ValueKey('reader-chapter-search'),
+              controller: _search,
+              focusNode: _searchFocus,
+              hint: '搜索章节名或输入章序',
+              onChanged: _filterChanged,
+              onSubmitted: (_) => FocusScope.of(context).unfocus(),
+            ),
+          )
+        : const SizedBox.shrink();
+    if (widget.reduceMotion || MediaQuery.disableAnimationsOf(context)) {
+      return child;
+    }
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 180),
+      alignment: Alignment.topCenter,
+      child: child,
+    );
   }
 
   Widget _contents(BuildContext context) => Padding(
@@ -171,6 +207,12 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
               label: _searchOpen ? '收起搜索' : '搜索目录',
               onPressed: _toggleSearch,
             ),
+            GlassIconButton(
+              key: const ValueKey('reader-catalogue-locate-current'),
+              icon: CupertinoIcons.location,
+              label: '定位当前章节',
+              onPressed: _entries.isEmpty ? null : _locateCurrentChapter,
+            ),
             GlassTextButton(
               key: const ValueKey('reader-catalogue-order'),
               compact: true,
@@ -185,25 +227,7 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
             ),
           ],
         ),
-        AnimatedSize(
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 180),
-          alignment: Alignment.topCenter,
-          child: _searchOpen
-              ? Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: AppSearchField(
-                    inputKey: const ValueKey('reader-chapter-search'),
-                    controller: _search,
-                    focusNode: _searchFocus,
-                    hint: '搜索章节名或输入章序',
-                    onChanged: _filterChanged,
-                    onSubmitted: (_) => FocusScope.of(context).unfocus(),
-                  ),
-                )
-              : const SizedBox.shrink(),
-        ),
+        _searchBar(context),
         const SizedBox(height: 10),
         Expanded(child: _chapters(context)),
       ],
@@ -217,6 +241,12 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
     final rows = _layout
         .rows(expanded: _expanded, reversed: _reversed, matches: _matches)
         .toList();
+    var current = rows.indexWhere((row) => row.chapter == _current);
+    if (current < 0 && _matches == null) {
+      current = rows.lastIndexWhere(
+        (row) => row.volume?.contains(_current) == true,
+      );
+    }
     Widget row(int index) => LibraryReflowPart(
       id: rows[index].volume != null
           ? ('volume', rows[index].volume!.key)
@@ -226,11 +256,11 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
               context,
               rows[index].volume!,
               chapter: rows[index].chapter,
+              current: index == current,
             )
           : _row(context, rows[index].chapter!),
     );
-    final current = rows.indexWhere((row) => row.chapter == _current);
-    final origin = current < 0 ? 0 : current;
+    final origin = current < 0 || _matches != null ? 0 : current;
     return LibraryReflowScope(
       controller: _rowReflow,
       enabled: !widget.reduceMotion && !MediaQuery.disableAnimationsOf(context),
@@ -244,7 +274,7 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
           controller: _scroll,
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           center: _center,
-          anchor: current > 0 ? .22 : 0,
+          anchor: origin > 0 ? .22 : 0,
           slivers: [
             SliverList.builder(
               itemCount: origin,
@@ -261,7 +291,12 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
     );
   }
 
-  Widget _volumeRow(BuildContext context, NovelVolume volume, {int? chapter}) {
+  Widget _volumeRow(
+    BuildContext context,
+    NovelVolume volume, {
+    int? chapter,
+    required bool current,
+  }) {
     final expanded =
         _expanded.contains(volume.key) || _search.text.trim().isNotEmpty;
     final searching = _matches != null;
@@ -270,17 +305,27 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
         : () => _changeRows(() {
             if (!_expanded.add(volume.key)) _expanded.remove(volume.key);
           });
+    final unit = widget.novel.navigation?.entries.isNotEmpty == true
+        ? '项'
+        : '章';
     return Semantics(
       expanded: expanded,
+      selected: current,
       child: JellyTapSurface(
         key: ValueKey('reader-volume-${volume.key}'),
         onTap: chapter == null ? toggle : () => _selectEntry(context, chapter),
-        child: Padding(
+        child: Container(
+          decoration: BoxDecoration(
+            color: current
+                ? Theme.of(context).colorScheme.onSurface.withValues(alpha: .06)
+                : null,
+            borderRadius: BorderRadius.circular(ArchiveDesign.panelRadius),
+          ),
           padding: EdgeInsets.fromLTRB(
-            10 + volume.depth.clamp(0, 6) * 12.0,
-            chapter == null ? 18 : 4,
+            volume.depth == 0 ? 10 : 55 + directoryTitleIndent(volume.depth),
+            4,
             10,
-            chapter == null ? 18 : 4,
+            4,
           ),
           child: Row(
             children: [
@@ -294,33 +339,26 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
                 ),
               ),
               const SizedBox(width: 8),
-              AppText(
-                '${_layout.chapterCountIn(volume)} 章',
-                style: const TextStyle(fontSize: 11),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (current)
+                    const AppText('正在阅读', style: TextStyle(fontSize: 10)),
+                  AppText(
+                    '${_layout.chapterCountIn(volume)} $unit',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ],
               ),
               const SizedBox(width: 10),
-              if (chapter != null)
-                DirectoryGroupChevron(
-                  title: volume.title,
-                  expanded: expanded,
-                  reduceMotion: widget.reduceMotion,
-                  onTap: toggle,
-                  iconSize: 12,
-                )
-              else
-                AnimatedRotation(
-                  turns: expanded ? .25 : 0,
-                  duration:
-                      widget.reduceMotion ||
-                          MediaQuery.disableAnimationsOf(context)
-                      ? Duration.zero
-                      : NovelMotion.enter,
-                  curve: NovelMotion.ease,
-                  child: const ArchiveIcon(
-                    CupertinoIcons.chevron_right,
-                    size: 12,
-                  ),
-                ),
+              DirectoryGroupChevron(
+                title: volume.title,
+                expanded: expanded,
+                reduceMotion: widget.reduceMotion,
+                onTap: toggle,
+                iconSize: 12,
+              ),
             ],
           ),
         ),
@@ -377,7 +415,7 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
               Expanded(
                 child: Padding(
                   padding: EdgeInsets.only(
-                    left: _layout.depthOf(index).clamp(0, 6) * 12.0,
+                    left: directoryTitleIndent(_layout.depthOf(index)),
                   ),
                   child: AppText(
                     entry.title,
