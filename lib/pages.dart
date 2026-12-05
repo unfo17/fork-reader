@@ -3976,10 +3976,13 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
           subtitle: _directoryCountLabel,
         ),
       ),
-      GlassTextButton(
+      GlassIconButton(
         key: const ValueKey('detail-catalogue-order'),
-        compact: true,
-        selected: _catalogueReversed,
+        icon: _catalogueReversed
+            ? CupertinoIcons.sort_up
+            : CupertinoIcons.sort_down,
+        label: _catalogueReversed ? '目录倒序，切换为正序' : '目录正序，切换为倒序',
+        haptic: HapticCue.selection,
         onPressed:
             isLoading ||
                 loadError != null ||
@@ -3987,7 +3990,6 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                 _catalogueOrderSaving
             ? null
             : _toggleCatalogueOrder,
-        child: AppText(_catalogueReversed ? '倒序' : '正序'),
       ),
     ],
   );
