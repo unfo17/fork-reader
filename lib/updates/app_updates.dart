@@ -19,8 +19,8 @@ const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
   defaultValue: readiumUpdateRepository,
 );
-const currentAppVersion = '0.5.6-readium-preview.69';
-const currentAppBuild = 2377;
+const currentAppVersion = '0.5.6-readium-preview.70';
+const currentAppBuild = 2378;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(
@@ -116,7 +116,11 @@ class AppRelease {
   final ReleaseVersion version;
   final Uri page;
   final List<UpdateAsset> assets;
-  static AppRelease? fromGithub(Map<String, dynamic> json, String repository) {
+  static AppRelease? fromGithub(
+    Map<String, dynamic> json,
+    String repository, {
+    bool requireDigest = false,
+  }) {
     if (!RegExp(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$').hasMatch(repository)) {
       throw const FormatException('更新仓库格式错误');
     }
@@ -156,19 +160,15 @@ class AppRelease {
           size > 300 * 1024 * 1024) {
         continue;
       }
+      final id = raw['id'] is int ? raw['id'] as int : null;
       final digest = raw['digest']?.toString();
+      final sha256 =
+          digest != null && RegExp(r'^sha256:[a-fA-F0-9]{64}$').hasMatch(digest)
+          ? digest.substring(7).toLowerCase()
+          : null;
+      if (requireDigest && (id == null || sha256 == null)) continue;
       assets.add(
-        UpdateAsset(
-          name: name,
-          url: url,
-          size: size,
-          id: raw['id'] is int ? raw['id'] as int : null,
-          digest:
-              digest != null &&
-                  RegExp(r'^sha256:[a-fA-F0-9]{64}$').hasMatch(digest)
-              ? digest.substring(7).toLowerCase()
-              : null,
-        ),
+        UpdateAsset(name: name, url: url, size: size, id: id, digest: sha256),
       );
     }
     return AppRelease(
@@ -222,6 +222,9 @@ abstract interface class UpdatePlatform {
 
 class AndroidUpdatePlatform implements UpdatePlatform {
   static const channel = MethodChannel('org.mewx.wenku8/app_updates');
+  static Future<String?> httpProxy(Uri url) =>
+      channel.invokeMethod<String>('httpProxy', url.toString());
+
   @override
   Future<InstalledApp> installedApp() async {
     final info = await channel.invokeMapMethod<String, dynamic>('info');
@@ -270,7 +273,8 @@ class UpdateCancelled implements Exception {}
 
 /// Transport failures may use the original host. Identity/integrity failures may not.
 class UpdateServiceUnavailable extends HttpException {
-  const UpdateServiceUnavailable(super.message);
+  const UpdateServiceUnavailable(super.message, {this.statusCode});
+  final int? statusCode;
 }
 
 class _DigestSink implements Sink<Digest> {
@@ -310,13 +314,34 @@ class GithubUpdateSource implements UpdateSource {
     this.gateway,
     this.assetExtension,
     HttpClient Function()? clientFactory,
-  }) : _clientFactory = clientFactory ?? HttpClient.new;
+    Future<String?> Function(Uri)? proxyFor,
+  }) : _clientFactory = clientFactory ?? HttpClient.new,
+       _proxyFor =
+           proxyFor ??
+           (Platform.isAndroid ? AndroidUpdatePlatform.httpProxy : null);
   final String repository;
   final String? assetExtension;
 
   /// Canonical release identity stays on GitHub; only transport is mirrored.
   final Uri? gateway;
   final HttpClient Function() _clientFactory;
+  final Future<String?> Function(Uri)? _proxyFor;
+
+  Future<HttpClientRequest> _get(
+    HttpClient client,
+    Uri url,
+    Duration timeout,
+  ) async {
+    final resolve = _proxyFor;
+    if (resolve != null) {
+      final route = await resolve(url).timeout(const Duration(seconds: 5));
+      if (route != null) client.findProxy = (_) => route;
+    }
+    // Redirects are handled by the download loop, which resolves the proxy
+    // again for each destination and checks its host before connecting.
+    return (await client.getUrl(url).timeout(timeout))..followRedirects = false;
+  }
+
   Uri _gateway() {
     final uri = gateway!;
     if (uri.scheme != 'https' ||
@@ -333,6 +358,9 @@ class GithubUpdateSource implements UpdateSource {
 
   Uri _assetTransport(UpdateAsset asset) {
     if (gateway == null) {
+      // The preview's release URL stays usable even when the API rate limits.
+      // The metadata, digest and signing checks still apply to the package.
+      if (repository == readiumUpdateRepository) return asset.url;
       // The API binds the download to the revalidated immutable asset ID and
       // avoids the GitHub HTML endpoint used by browser_download_url.
       return asset.id == null
@@ -370,6 +398,40 @@ class GithubUpdateSource implements UpdateSource {
   Future<AppRelease?> latest() => _release('latest');
 
   Future<AppRelease?> _release(String suffix, {UpdateDownload? task}) async {
+    try {
+      return await _readRelease(suffix, task: task);
+    } catch (failure) {
+      task?.check();
+      final status = failure is UpdateServiceUnavailable
+          ? failure.statusCode
+          : null;
+      final canUseIndex =
+          status == 403 ||
+          status == 404 ||
+          status == 429 ||
+          (status != null && status >= 500) ||
+          failure is TimeoutException ||
+          failure is SocketException;
+      if (gateway != null ||
+          repository != readiumUpdateRepository ||
+          assetExtension != null ||
+          !canUseIndex) {
+        rethrow;
+      }
+      try {
+        return await _readRelease(suffix, task: task, fromIndex: true);
+      } catch (_) {
+        task?.check();
+      }
+      rethrow;
+    }
+  }
+
+  Future<AppRelease?> _readRelease(
+    String suffix, {
+    UpdateDownload? task,
+    bool fromIndex = false,
+  }) async {
     if (!RegExp(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$').hasMatch(repository)) {
       throw const FormatException('更新仓库格式错误');
     }
@@ -380,26 +442,30 @@ class GithubUpdateSource implements UpdateSource {
       task._client = client;
     }
     try {
-      final request = await client
-          .getUrl(
-            gateway == null
-                ? Uri.https(
-                    'api.github.com',
-                    _listsReleases && suffix == 'latest'
-                        ? '/repos/$repository/releases'
-                        : '/repos/$repository/releases/$suffix',
-                    _listsReleases && suffix == 'latest'
-                        ? {'per_page': '100'}
-                        : null,
-                  )
-                : _gateway().resolve(
-                    assetExtension == null
-                        ? '/api/releases/latest'
-                        : '/api/releases/${assetExtension == '.ipa' ? 'ios' : 'harmony'}',
-                  ),
-          )
-          .timeout(Duration(seconds: gateway == null ? 12 : 4));
-      if (gateway != null) request.followRedirects = false;
+      final listRequest = _listsReleases && suffix == 'latest';
+      final url = fromIndex
+          ? Uri.https(
+              'raw.githubusercontent.com',
+              '/$repository/reading-update-index/releases.json',
+            )
+          : gateway == null
+          ? Uri.https(
+              'api.github.com',
+              listRequest
+                  ? '/repos/$repository/releases'
+                  : '/repos/$repository/releases/$suffix',
+              listRequest ? {'per_page': '100'} : null,
+            )
+          : _gateway().resolve(
+              assetExtension == null
+                  ? '/api/releases/latest'
+                  : '/api/releases/${assetExtension == '.ipa' ? 'ios' : 'harmony'}',
+            );
+      final request = await _get(
+        client,
+        url,
+        Duration(seconds: gateway == null ? 12 : 4),
+      );
       request.headers.set(
         HttpHeaders.acceptHeader,
         'application/vnd.github+json',
@@ -410,9 +476,16 @@ class GithubUpdateSource implements UpdateSource {
       final response = await request.close().timeout(
         Duration(seconds: gateway == null ? 20 : 8),
       );
-      if (response.statusCode == 404) return null;
+      if (response.statusCode == 404 &&
+          !fromIndex &&
+          !(gateway == null && listRequest)) {
+        return null;
+      }
       if (response.statusCode != 200) {
-        throw UpdateServiceUnavailable('更新服务 ${response.statusCode}');
+        throw UpdateServiceUnavailable(
+          '更新服务 ${response.statusCode}',
+          statusCode: response.statusCode,
+        );
       }
       final data = <int>[];
       await for (final chunk in response.timeout(
@@ -426,17 +499,29 @@ class GithubUpdateSource implements UpdateSource {
       Map<String, dynamic> metadata;
       try {
         final value = jsonDecode(utf8.decode(data));
-        if (_listsReleases && gateway == null && suffix == 'latest') {
+        if (fromIndex || (listRequest && gateway == null)) {
           if (value is! List) throw const FormatException('版本列表格式错误');
+          final tag = suffix == 'latest'
+              ? null
+              : suffix.substring('tags/'.length);
           final candidates =
               value
                   .whereType<Map<String, dynamic>>()
-                  .map((item) => AppRelease.fromGithub(item, repository))
+                  .map(
+                    (item) => AppRelease.fromGithub(
+                      item,
+                      repository,
+                      requireDigest: fromIndex,
+                    ),
+                  )
                   .whereType<AppRelease>()
                   .where(
-                    (item) => item.assets.any(
-                      (asset) => asset.name.endsWith(assetExtension ?? '.apk'),
-                    ),
+                    (item) =>
+                        (tag == null || item.tag == tag) &&
+                        item.assets.any(
+                          (asset) =>
+                              asset.name.endsWith(assetExtension ?? '.apk'),
+                        ),
                   )
                   .toList()
                 ..sort((a, b) => b.version.compareTo(a.version));
@@ -505,10 +590,12 @@ class GithubUpdateSource implements UpdateSource {
                 .contains(url.host)) {
           throw const FormatException('安装包下载地址无效');
         }
-        final request = await client
-            .getUrl(url)
-            .timeout(Duration(seconds: gateway == null ? 15 : 4));
-        request.followRedirects = false;
+        final request = await _get(
+          client,
+          url,
+          Duration(seconds: gateway == null ? 15 : 4),
+        );
+        task.check();
         request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
         request.headers.set(
           HttpHeaders.acceptHeader,
@@ -838,7 +925,22 @@ class AppUpdates extends ChangeNotifier {
       );
     } catch (failure) {
       if (!_disposed) {
-        error = '无法检查更新，请检查网络后重试';
+        error = switch (failure) {
+          UpdateServiceUnavailable(statusCode: 403 || 429) =>
+            'GitHub 拒绝了更新请求或限制了访问频率，请稍后重试或在浏览器查看版本',
+          UpdateServiceUnavailable(:final statusCode) when statusCode != null =>
+            '更新服务器返回 HTTP $statusCode，请稍后重试',
+          TimeoutException() => '连接更新服务器超时，请检查代理或网络后重试',
+          TlsException() => '无法验证更新服务器的 HTTPS 连接，请检查代理的证书设置',
+          PlatformException(code: 'UPDATE_PROXY') =>
+            failure.message ?? '无法读取系统 HTTP 代理',
+          HttpException(:final message)
+              when message.startsWith(
+                'Proxy failed to establish tunnel (407',
+              ) =>
+            '代理需要身份验证，请在代理中完成登录后重试',
+          _ => '无法连接更新服务器，请检查代理是否允许 Reading 访问 GitHub',
+        };
       }
     } finally {
       await _networkPriority(false);

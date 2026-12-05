@@ -1186,6 +1186,7 @@ tools/create_readium_style_fixture.py
 tools/export_public_source.py
 tools/fetch_activity_snapshot.py
 tools/prepare_release.py
+tools/publish_update_index.py
 tools/public-source-files.txt
 tools/sign_distribution.py
 tools/update-mirror/README.md

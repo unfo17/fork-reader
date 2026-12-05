@@ -531,13 +531,17 @@ class AppUpdatePage extends StatelessWidget {
                           height: 16,
                           child: RefreshProgress(label: '正在检查版本'),
                         ),
-                      ] else if (service.checked && !available) ...[
+                      ] else if (service.checked &&
+                          !available &&
+                          service.error == null) ...[
                         const SizedBox(height: 12),
                         AppText(
                           service.release == null ? '暂未发布适用于本设备的版本' : '已是最新版本',
                         ),
                       ],
-                      if (service.checked && service.release != null) ...[
+                      if (service.checked &&
+                          service.release != null &&
+                          service.error == null) ...[
                         const SizedBox(height: 8),
                         AppText(
                           '最新版本 ${service.release!.version.name}',
@@ -559,6 +563,14 @@ class AppUpdatePage extends StatelessWidget {
                             color: Theme.of(context).colorScheme.error,
                           ),
                         ),
+                        if (!available)
+                          GlassTextButton(
+                            onPressed: () => _open(
+                              context,
+                              () => service.openProjectPage(showRelease: true),
+                            ),
+                            child: const AppText('在浏览器查看版本'),
+                          ),
                       ],
                     ],
                   ),
