@@ -585,7 +585,7 @@ class _ReaderTextRangePickerState extends State<ReaderTextRangePicker> {
             color: selected
                 ? scheme.onSurface.withValues(alpha: .12)
                 : scheme.onSurface.withValues(alpha: .035),
-            borderRadius: BorderRadius.circular(actionButtonRadius),
+            borderRadius: BorderRadius.circular(8),
             border: Border.all(
               color: selected
                   ? scheme.onSurface.withValues(alpha: .5)

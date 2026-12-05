@@ -99,7 +99,7 @@ class RecentSearches extends StatelessWidget {
                         color: Theme.of(
                           context,
                         ).colorScheme.onSurface.withValues(alpha: .055),
-                        borderRadius: BorderRadius.circular(actionButtonRadius),
+                        borderRadius: BorderRadius.circular(18),
                       ),
                       child: AppText(
                         query,

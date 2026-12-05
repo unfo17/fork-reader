@@ -153,18 +153,6 @@ ThemeData novelTheme(
       scaffoldBackgroundColor: scheme.surface,
     ),
     splashFactory: InkRipple.splashFactory,
-    textButtonTheme: const TextButtonThemeData(style: _capsuleButtonStyle),
-    filledButtonTheme: const FilledButtonThemeData(style: _capsuleButtonStyle),
-    outlinedButtonTheme: const OutlinedButtonThemeData(
-      style: _capsuleButtonStyle,
-    ),
-    elevatedButtonTheme: const ElevatedButtonThemeData(
-      style: _capsuleButtonStyle,
-    ),
-    iconButtonTheme: const IconButtonThemeData(
-      style: ButtonStyle(shape: WidgetStatePropertyAll(CircleBorder())),
-    ),
-    chipTheme: const ChipThemeData(shape: StadiumBorder()),
     textTheme: ThemeData(brightness: brightness).textTheme.apply(
       fontFamily: fontFamily,
       bodyColor: scheme.onSurface,
@@ -197,10 +185,6 @@ ThemeData novelTheme(
     ),
   );
 }
-
-const _capsuleButtonStyle = ButtonStyle(
-  shape: WidgetStatePropertyAll(StadiumBorder()),
-);
 
 /// The package's controls share the app's milk/stone palette and optics.
 abstract final class AppControls {
@@ -676,10 +660,6 @@ class GlassText extends StatelessWidget {
   );
 }
 
-/// The glass renderers clamp this radius to half the shorter side, so actions
-/// match the detail dock's capsule at their actual size.
-const actionButtonRadius = 1000.0;
-
 class LiquidGlass extends StatefulWidget {
   const LiquidGlass({
     super.key,
@@ -898,14 +878,15 @@ class GlassIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final compact = compactMainPage || CompactMainPageControls.of(context);
-    final size = Size.square(compact ? 48 : 46);
+    final geometry = _compactControlGeometry(context);
+    final size = compact ? Size(48, geometry.hit) : const Size.square(46);
     final content = SizedBox(
       width: size.width,
       height: size.height,
       child: _unscaleCompactContent(
         compact: compact,
         scaleX: 40 / 48,
-        scaleY: 40 / 48,
+        scaleY: geometry.scale,
         child:
             child ??
             ArchiveIcon(
@@ -928,10 +909,10 @@ class GlassIconButton extends StatelessWidget {
         child: _scaleCompactFace(
           compact: compact,
           scaleX: 40 / 48,
-          scaleY: 40 / 48,
+          scaleY: geometry.scale,
           child: liveGlass
               ? LiquidGlass(
-                  radius: actionButtonRadius,
+                  radius: 24,
                   elevated: false,
                   semanticLabel: semanticLabel,
                   onTap: onPressed,
@@ -1199,7 +1180,7 @@ class GlassPillButton extends StatelessWidget {
         compact: compact,
         scaleY: geometry.scale,
         child: LiquidGlass(
-          radius: actionButtonRadius,
+          radius: height / 2,
           thickness: 16,
           elevated: false,
           onTap: action,
@@ -1274,7 +1255,6 @@ class GlassTextButton extends StatelessWidget {
     required this.child,
     required this.onPressed,
     this.compact = false,
-    this.circular = false,
     this.selected,
     this.haptic = HapticCue.action,
     this.pageHeight,
@@ -1283,7 +1263,6 @@ class GlassTextButton extends StatelessWidget {
   final Widget child;
   final VoidCallback? onPressed;
   final bool compact;
-  final bool circular;
   final bool? selected;
   final HapticCue? haptic;
   final double? pageHeight;
@@ -1293,8 +1272,6 @@ class GlassTextButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final smallFace = compactMainPage || CompactMainPageControls.of(context);
     final geometry = _compactControlGeometry(context);
-    final scaleX = circular ? 40 / 48 : 1.0;
-    final scaleY = circular ? scaleX : geometry.scale;
     return Padding(
       // A shared vertical gutter also separates wrapped rows and consecutive
       // actions on secondary settings pages. The optical plates never touch.
@@ -1305,10 +1282,9 @@ class GlassTextButton extends StatelessWidget {
         selected: selected,
         child: _scaleCompactFace(
           compact: smallFace,
-          scaleX: scaleX,
-          scaleY: scaleY,
+          scaleY: geometry.scale,
           child: LiquidGlass(
-            radius: actionButtonRadius,
+            radius: 22,
             elevated: false,
             tintColor: selected == true
                 ? Color.lerp(
@@ -1326,26 +1302,21 @@ class GlassTextButton extends StatelessWidget {
                 ? HapticCue.selection
                 : haptic,
             child: ConstrainedBox(
-              constraints: circular
-                  ? const BoxConstraints.tightFor(width: 48, height: 48)
-                  : BoxConstraints(
-                      minWidth: compact ? 48 : 64,
-                      minHeight: smallFace ? geometry.hit : 48,
-                    ),
+              constraints: BoxConstraints(
+                minWidth: compact ? 48 : 64,
+                minHeight: smallFace ? geometry.hit : 48,
+              ),
               child: Padding(
-                padding: circular
-                    ? const EdgeInsets.all(8)
-                    : EdgeInsets.symmetric(
-                        horizontal: compact ? 8 : 14,
-                        vertical: 10,
-                      ),
+                padding: EdgeInsets.symmetric(
+                  horizontal: compact ? 8 : 14,
+                  vertical: 10,
+                ),
                 child: Align(
                   widthFactor: 1,
                   heightFactor: 1,
                   child: _unscaleCompactContent(
                     compact: smallFace,
-                    scaleX: scaleX,
-                    scaleY: scaleY,
+                    scaleY: geometry.scale,
                     child: DefaultTextStyle.merge(
                       style: TextStyle(
                         fontSize: 14,
@@ -1364,9 +1335,7 @@ class GlassTextButton extends StatelessWidget {
                         start: .24,
                         end: .88,
                         travel: const Offset(0, 6),
-                        child: circular
-                            ? FittedBox(fit: BoxFit.scaleDown, child: child)
-                            : child,
+                        child: child,
                       ),
                     ),
                   ),
@@ -2052,19 +2021,9 @@ GlassMenuSource? _captureGlassSource(
       final compactFace = element
           .findAncestorWidgetOfExactType<_CompactControlFace>();
       final foreground = Padding(padding: widget.padding, child: widget.child);
-      var radius = widget.radius;
-      final overlay = navigator.overlay?.context.findRenderObject();
-      final box = sourceBox;
-      if (box != null && overlay is RenderBox) {
-        final bounds = MatrixUtils.transformRect(
-          box.getTransformTo(overlay),
-          Offset.zero & box.size,
-        );
-        radius = math.min(radius, bounds.shortestSide / 2);
-      }
       source = GlassMenuSource(
         box: sourceBox,
-        radius: radius,
+        radius: widget.radius,
         thickness: widget.thickness,
         blur: widget.blur ?? 0,
         foreground: InheritedTheme.capture(from: element, to: navigator.context)
@@ -2334,7 +2293,7 @@ class GlassMenuItem extends StatelessWidget {
                       context,
                     ).colorScheme.onSurface.withValues(alpha: .9)
                   : Colors.transparent,
-              borderRadius: BorderRadius.circular(actionButtonRadius),
+              borderRadius: BorderRadius.circular(ArchiveDesign.panelRadius),
             ),
             child: Row(
               children: [

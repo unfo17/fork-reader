@@ -215,10 +215,10 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
             ),
             GlassTextButton(
               key: const ValueKey('reader-catalogue-order'),
-              circular: true,
+              compact: true,
               selected: _reversed,
               onPressed: _toggleOrder,
-              child: AppText(_reversed ? '倒序' : '正序', maxLines: 1),
+              child: AppText(_reversed ? '倒序' : '正序'),
             ),
             GlassIconButton(
               icon: CupertinoIcons.xmark,
