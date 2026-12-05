@@ -3978,7 +3978,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       ),
       GlassTextButton(
         key: const ValueKey('detail-catalogue-order'),
-        compact: true,
+        circular: true,
         selected: _catalogueReversed,
         onPressed:
             isLoading ||
@@ -3987,7 +3987,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                 _catalogueOrderSaving
             ? null
             : _toggleCatalogueOrder,
-        child: AppText(_catalogueReversed ? '倒序' : '正序'),
+        child: AppText(_catalogueReversed ? '倒序' : '正序', maxLines: 1),
       ),
     ],
   );
@@ -4576,7 +4576,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                   ).colorScheme.outlineVariant.withValues(alpha: .7),
                   width: .7,
                 ),
-                borderRadius: BorderRadius.circular(3),
+                borderRadius: BorderRadius.circular(actionButtonRadius),
               ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
