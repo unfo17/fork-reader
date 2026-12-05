@@ -7,14 +7,14 @@ class ReleaseSection {
 }
 
 const _discovery = '从「我的 → 设置 → 机翻机器人账号」登录后，底栏显示「发现」。可浏览官网收藏、成为小说家吧和 Kakuyomu 榜单。';
-const _buttonCorners = '按钮圆角恢复到预览版 68 的样式。';
+const _rename = '应用显示名称已更新为 $appDisplayName。';
 const _androidInstall = '已安装本仓库固定签名版的 Android 用户可以直接覆盖更新，书籍和阅读记录会保留。';
 
 const publicReleaseNotes =
     '''
 ### $appDisplayName · Android 预览
 
-- $_buttonCorners
+- $_rename
 
 $_androidInstall
 
@@ -35,7 +35,7 @@ const currentReleaseSections = [
     projectDataNotice,
   ]),
   ReleaseSection('本次更新', [
-    _buttonCorners,
+    _rename,
     _androidInstall,
     '**免责声明**  $autoNovelDisclaimer',
   ]),

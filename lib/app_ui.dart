@@ -1318,8 +1318,6 @@ class GlassTextButton extends StatelessWidget {
                     compact: smallFace,
                     scaleY: geometry.scale,
                     child: DefaultTextStyle.merge(
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 14,
                         height: 1.4,
