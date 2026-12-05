@@ -130,4 +130,3 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "v${{ steps.version.outputs.version }}+${{ steps.version.outputs.build }}" release/* --target "$GITHUB_SHA" --prerelease --title "Readium ${{ steps.version.outputs.version }}" --notes-file "$RUNNER_TEMP/readium-notes.md"
-          python3 tools/publish_update_index.py --repo "$GITHUB_REPOSITORY" --tag "v${{ steps.version.outputs.version }}+${{ steps.version.outputs.build }}"

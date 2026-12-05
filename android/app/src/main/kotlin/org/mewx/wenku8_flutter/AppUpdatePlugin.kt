@@ -13,10 +13,6 @@ import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import java.net.InetSocketAddress
-import java.net.Proxy
-import java.net.ProxySelector
-import java.net.URI
 import java.util.concurrent.Executors
 
 /** Installs only newer, same-package APKs signed by the app's signing lineage. */
@@ -42,17 +38,6 @@ class AppUpdatePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
                 val current = packages.installed()
                 result.success(mapOf("package" to context.packageName, "version" to current.versionName, "build" to packages.code(current), "abis" to Build.SUPPORTED_ABIS.toList()))
             } catch (_: Exception) { result.error("VERSION", "无法读取当前应用版本", null) }
-            "httpProxy" -> {
-                val url = call.arguments as? String
-                io.execute {
-                    try {
-                        val route = updateProxy(url)
-                        main.post { if (attached) result.success(route) }
-                    } catch (_: Exception) {
-                        main.post { if (attached) result.error("UPDATE_PROXY", "无法读取系统 HTTP 代理，请检查代理设置后重试", null) }
-                    }
-                }
-            }
             "allowInstalls" -> withActivity(result) { page ->
                 if (Build.VERSION.SDK_INT >= 26) page.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:${context.packageName}")))
@@ -96,26 +81,6 @@ class AppUpdatePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
             }
             else -> result.notImplemented()
         }
-    }
-
-    private fun updateProxy(url: String?): String {
-        val uri = URI(requireNotNull(url))
-        require(uri.scheme == "https" && uri.host != null && uri.userInfo == null)
-        val selector = ProxySelector.getDefault() ?: return "DIRECT"
-        val routes = selector.select(uri).mapNotNull { proxy ->
-            when (proxy.type()) {
-                Proxy.Type.DIRECT -> "DIRECT"
-                Proxy.Type.HTTP -> {
-                    val address = proxy.address() as InetSocketAddress
-                    val host = address.hostString
-                    require(host.matches(Regex("[a-zA-Z0-9_.:%\\[\\]-]+")) && address.port in 1..65535)
-                    "PROXY $host:${address.port}"
-                }
-                Proxy.Type.SOCKS -> null
-            }
-        }
-        require(routes.isNotEmpty())
-        return routes.distinct().joinToString("; ")
     }
 
     private fun withActivity(result: MethodChannel.Result, action: (Activity) -> Unit) {
