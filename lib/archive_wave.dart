@@ -966,15 +966,23 @@ class _LazyArchiveCover extends StatefulWidget {
 }
 
 class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
-  bool get _near => widget.pose.coverInWindow(widget.index, extraLanes: 1);
-  bool get _warm => widget.pose.coverInWindow(widget.index, extraLanes: 2);
+  bool get _shouldShowCover {
+    final focus = widget.pose.focus;
+    // Enter at the existing detent. Once shown, keep the same image for
+    // another half detent so small reversals don't tear it down and reload it.
+    return (focus.round() - widget.index).abs() <= 1 ||
+        (_coverVisible && (focus - widget.index).abs() <= 2);
+  }
+
+  bool get _warm => (widget.pose.focus.round() - widget.index).abs() <= 2;
   bool get _focused => widget.pose.focus.round() == widget.index;
-  late bool _lastNear, _lastFocused, _lastWarm;
+  bool _coverVisible = false;
+  late bool _lastFocused, _lastWarm;
   Object? _warming;
   @override
   void initState() {
     super.initState();
-    _lastNear = _near;
+    _coverVisible = _shouldShowCover;
     _lastFocused = _focused;
     _lastWarm = _warm;
     widget.pose.addListener(_changed);
@@ -1006,7 +1014,7 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
             ? await LocalBookMedia.loadCover(book.coverUrl!)
             : await LegacyCover.bytes(book.id, url: book.coverUrl);
         if (!mounted || !_warm || _warming != key) return;
-        // Decode before the face enters the mounted window, at the same
+        // Decode one detent before the face is mounted, at exactly the same
         // resolution/key as NovelCover. No extra image widgets or tickers.
         await precacheImage(
           ResizeImage.resizeIfNeeded(width, null, MemoryImage(bytes)),
@@ -1026,7 +1034,11 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
       oldWidget.pose.removeListener(_changed);
       widget.pose.addListener(_changed);
     }
-    _lastNear = _near;
+    if (oldWidget.book.id != widget.book.id ||
+        oldWidget.book.coverUrl != widget.book.coverUrl) {
+      _coverVisible = false;
+    }
+    _coverVisible = _shouldShowCover;
     _lastFocused = _focused;
     _lastWarm = _warm;
     _prewarm();
@@ -1041,10 +1053,12 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
         _warming = null;
       }
     }
-    if (_near == _lastNear && _focused == _lastFocused) return;
+    final visible = _shouldShowCover;
+    final focused = _focused;
+    if (visible == _coverVisible && focused == _lastFocused) return;
     setState(() {
-      _lastNear = _near;
-      _lastFocused = _focused;
+      _coverVisible = visible;
+      _lastFocused = focused;
     });
   }
 
@@ -1055,7 +1069,7 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
   }
 
   @override
-  Widget build(BuildContext context) => !_near
+  Widget build(BuildContext context) => !_coverVisible
       ? const SizedBox.expand()
       : Align(
           alignment: Alignment.topCenter,
@@ -1067,16 +1081,19 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
                 disableAnimations:
                     widget.reduced || MediaQuery.disableAnimationsOf(context),
               ),
-              // Keep the image mounted while selection transfers to the next
-              // book. Only the focused copy can start a detail transition.
-              child: HeroMode(
-                enabled: _focused,
-                child: NovelCover(
-                  widget.book,
-                  width: widget.width,
-                  height: widget.height,
-                  heroTag: widget.heroTag,
-                  fadeIn: true,
+              child: TickerMode(
+                enabled: _coverVisible,
+                // Keep the face mounted as focus crosses a detent. Swapping
+                // Hero for a plain cover would restart a partly loaded fade.
+                child: HeroMode(
+                  enabled: _focused,
+                  child: NovelCover(
+                    widget.book,
+                    width: widget.width,
+                    height: widget.height,
+                    heroTag: widget.heroTag,
+                    fadeIn: true,
+                  ),
                 ),
               ),
             ),
@@ -1177,9 +1194,6 @@ class _WavePose extends ChangeNotifier {
 
   double logicalFocus;
   double viewport = 340, pitch = pitchFor(340);
-  double _restingLeft = _rowStart(340);
-  double _projectedWidth = footprint(spineFor(340), coverFor(340));
-  double _projectedPull = pullDistance(coverFor(340)) * depthX;
   bool _configured = false;
   int edgeSlots = 15;
   bool holdLayoutFocus = false;
@@ -1229,42 +1243,18 @@ class _WavePose extends ChangeNotifier {
       ArchiveShelfGeometry.pullDistance(cover);
   static double baseY(double cover, double height) =>
       ArchiveShelfGeometry.baseY(cover, height);
-
-  static double _rowStart(double width) =>
-      width / 2 -
-      footprint(spineFor(width), coverFor(width)) / 2 +
-      pullDistance(coverFor(width)) * depthX;
-
-  double get rowStart => _restingLeft;
-
-  bool coverInWindow(int slot, {required int extraLanes}) {
-    final centre = focus;
-    final margin = extraLanes * pitch;
-    bool overlaps(double at) {
-      final left = _restingLeft + (slot - at) * pitch;
-      return left - _projectedPull < viewport + margin &&
-          left + _projectedWidth > -margin;
-    }
-
-    if (overlaps(centre)) return true;
-    if (!repeatFill || count < 2) return false;
-    // The repeated pool changes copies at the loop boundary. Prepare the
-    // equivalent viewport on the other end before that boundary is crossed.
-    return (centre < edgeSlots + extraLanes && overlaps(centre + count)) ||
-        (centre > edgeSlots + count - extraLanes && overlaps(centre - count));
-  }
-
   void configure(double width, double nextPitch) {
     if (_configured && viewport == width && pitch == nextPitch) return;
     _configured = true;
     viewport = width;
     pitch = nextPitch;
     final cover = coverFor(width);
-    _projectedWidth = footprint(spineFor(width), cover);
-    _projectedPull = pullDistance(cover) * depthX;
-    _restingLeft = _rowStart(width);
     edgeSlots =
-        ((width / 2 + _projectedWidth + _projectedPull) / pitch).ceil() +
+        ((width / 2 +
+                    footprint(spineFor(width), cover) +
+                    pullDistance(cover) * depthX) /
+                pitch)
+            .ceil() +
         2;
     revision++;
   }
@@ -1480,7 +1470,10 @@ class ArchiveShelfSceneRender extends RenderBox
     _pose.move(_scrollOffset.pixels / _pose.pitch, notify: false);
     _boxes.clear();
     _x.clear();
-    final start = _pose.rowStart;
+    final start =
+        _pose.viewport / 2 -
+        _WavePose.footprint(_spine, _cover) / 2 +
+        _WavePose.pullDistance(_cover) * _WavePose.depthX;
     var child = firstChild;
     while (child != null) {
       child.layout(BoxConstraints.tight(Size(_spine + _cover, size.height)));

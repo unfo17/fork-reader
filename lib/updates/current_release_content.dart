@@ -7,7 +7,7 @@ class ReleaseSection {
 }
 
 const _discovery = '从「我的 → 设置 → 机翻机器人账号」登录后，底栏显示「发现」。可浏览官网收藏、成为小说家吧和 Kakuyomu 榜单。';
-const _shelfCover = '修复立体书架滑动时封面提前消失，循环切换前会准备下一组可见封面。';
+const _shelfCover = '调整立体书架的封面卸载时机，已显示的封面会多保留一小段滑动距离，减少来回拖动时的闪烁。';
 const _androidInstall = '已安装本仓库固定签名版的 Android 用户可以直接覆盖更新，书籍和阅读记录会保留。';
 
 const publicReleaseNotes =
