@@ -642,6 +642,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         if (!didPop && _searchMounted) _closeSearch();
       },
       child: Scaffold(
+        // Search keeps its scroll viewport while the IME moves. The results
+        // supply their own bottom clearance instead of rebuilding their rows.
+        resizeToAvoidBottomInset: !_searchMounted,
         body: Atmosphere(
           // Each tab/search paints its own archive diagram; the shell only
           // supplies the fallback canvas during a transition.
@@ -829,10 +832,10 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                   alignment: Alignment.bottomCenter,
                   child: Padding(
                     padding: EdgeInsets.fromLTRB(
-                      22 + MediaQuery.paddingOf(context).left,
+                      22 + MediaQuery.viewPaddingOf(context).left,
                       0,
-                      22 + MediaQuery.paddingOf(context).right,
-                      DockLayout.bottomPaddingOf(context),
+                      22 + MediaQuery.viewPaddingOf(context).right,
+                      DockLayout.bottomPaddingOf(context, viewPadding: true),
                     ),
                     child: LibraryReflowPart(
                       child: GlassDock(
@@ -3247,7 +3250,7 @@ class InlineSearchResults extends StatelessWidget {
                 FrostedHeader.toolbarHeight +
                 20,
             24,
-            MediaQuery.paddingOf(context).bottom + 24,
+            MediaQuery.viewPaddingOf(context).bottom + 24,
           ),
           sliver: SliverMainAxisGroup(
             slivers: [
@@ -3386,14 +3389,13 @@ class InlineSearchResults extends StatelessWidget {
             ],
           ),
         ),
+        const SliverToBoxAdapter(child: _SearchKeyboardClearance()),
       ],
     ),
   );
 
-  Widget _buildResults(BuildContext context) {
-    final books = feed.items;
-    if (books.isEmpty &&
-        feed.query.isEmpty &&
+  Widget _buildEmptyResults(BuildContext context) {
+    if (feed.query.isEmpty &&
         onRecall != null &&
         state.recentSearches.isNotEmpty) {
       return ListView(
@@ -3425,10 +3427,10 @@ class InlineSearchResults extends StatelessWidget {
         ],
       );
     }
-    if (books.isEmpty && feed.loading && !feed.hasLoaded) {
+    if (feed.loading && !feed.hasLoaded) {
       return SearchSkeleton(status: feed.tagProgressLabel);
     }
-    if (books.isEmpty && feed.error != null) {
+    if (feed.error != null) {
       return ContentNotice(
         icon: CupertinoIcons.wifi_exclamationmark,
         title: '搜索失败，请稍后重试',
@@ -3436,40 +3438,45 @@ class InlineSearchResults extends StatelessWidget {
         onRetry: feed.retry,
       );
     }
-    if (books.isEmpty) {
-      if (feed.blockedItemCount > 0) {
-        return ContentNotice(
-          icon: CupertinoIcons.eye_slash,
-          title: '当前结果已被标签屏蔽',
-          message: '可管理屏蔽标签，或继续加载后续结果。',
-          secondaryAction: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (allowBlockedTags)
-                BlockedTagsButton(
-                  key: const ValueKey('search-blocked-tags-manage'),
-                  state: state,
-                  feed: feed,
-                  label: '管理屏蔽标签',
-                ),
-              if (feed.loading)
-                const AppText('正在加载…')
-              else if (feed.hasMore)
-                GlassTextButton(
-                  key: const ValueKey('search-blocked-tags-more'),
-                  onPressed: feed.loadMore,
-                  child: const AppText('继续加载'),
-                ),
-            ],
-          ),
-        );
-      }
+    if (feed.blockedItemCount > 0) {
       return ContentNotice(
-        icon: CupertinoIcons.search,
-        title: feed.searchNotice == null ? '没有找到相关故事' : '部分搜索暂未完成',
-        message: feed.searchNotice ?? '试试更短的书名或作者名',
-        onRetry: feed.searchNotice == null ? null : feed.refresh,
+        icon: CupertinoIcons.eye_slash,
+        title: '当前结果已被标签屏蔽',
+        message: '可管理屏蔽标签，或继续加载后续结果。',
+        secondaryAction: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (allowBlockedTags)
+              BlockedTagsButton(
+                key: const ValueKey('search-blocked-tags-manage'),
+                state: state,
+                feed: feed,
+                label: '管理屏蔽标签',
+              ),
+            if (feed.loading)
+              const AppText('正在加载…')
+            else if (feed.hasMore)
+              GlassTextButton(
+                key: const ValueKey('search-blocked-tags-more'),
+                onPressed: feed.loadMore,
+                child: const AppText('继续加载'),
+              ),
+          ],
+        ),
       );
+    }
+    return ContentNotice(
+      icon: CupertinoIcons.search,
+      title: feed.searchNotice == null ? '没有找到相关故事' : '部分搜索暂未完成',
+      message: feed.searchNotice ?? '试试更短的书名或作者名',
+      onRetry: feed.searchNotice == null ? null : feed.refresh,
+    );
+  }
+
+  Widget _buildResults(BuildContext context) {
+    final books = feed.items;
+    if (books.isEmpty) {
+      return _SearchKeyboardClearance(child: _buildEmptyResults(context));
     }
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
@@ -3477,7 +3484,11 @@ class InlineSearchResults extends StatelessWidget {
             !feed.loading &&
             feed.hasMore &&
             feed.error == null &&
-            notification.metrics.extentAfter < 400) {
+            notification.metrics.extentAfter <
+                400 +
+                    _SearchKeyboardClearance.heightOf(
+                      notification.context ?? context,
+                    )) {
           WidgetsBinding.instance.addPostFrameCallback((_) => feed.loadMore());
         }
         return false;
@@ -3489,7 +3500,7 @@ class InlineSearchResults extends StatelessWidget {
             'inline-search-results-${feed.searchField.name}-${feed.query}',
           ),
           leadingCount: 1,
-          trailingCount: 1,
+          trailingCount: 2,
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(
             22,
@@ -3497,9 +3508,9 @@ class InlineSearchResults extends StatelessWidget {
                 FrostedHeader.toolbarHeight +
                 20,
             22,
-            MediaQuery.paddingOf(context).bottom + 24,
+            MediaQuery.viewPaddingOf(context).bottom + 24,
           ),
-          itemCount: books.length + 2,
+          itemCount: books.length + 3,
           itemBuilder: (context, index) {
             if (index == 0) {
               return LoadedContentItem(
@@ -3567,6 +3578,9 @@ class InlineSearchResults extends StatelessWidget {
             if (index == books.length + 1) {
               return FeedFooter(feed: feed, horizontalPadding: 0);
             }
+            if (index == books.length + 2) {
+              return const _SearchKeyboardClearance();
+            }
             final book = books[index - 1];
             return LoadedContentItem(
               key: ValueKey(book.id),
@@ -3601,6 +3615,28 @@ class InlineSearchResults extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _SearchKeyboardClearance extends StatelessWidget {
+  const _SearchKeyboardClearance({this.child});
+  final Widget? child;
+
+  static double heightOf(BuildContext context) => math.max(
+    0,
+    MediaQuery.viewInsetsOf(context).bottom -
+        MediaQuery.viewPaddingOf(context).bottom,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final height = heightOf(context);
+    return child == null
+        ? SizedBox(height: height)
+        : Padding(
+            padding: EdgeInsets.only(bottom: height),
+            child: child,
+          );
   }
 }
 
