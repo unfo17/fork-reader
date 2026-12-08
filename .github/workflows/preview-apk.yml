@@ -1,9 +1,9 @@
-name: Build Readium preview APK
+name: Build Reading Android APK
 on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish the verified APK as a prerelease
+        description: Publish the verified APK to GitHub Releases
         type: boolean
         default: false
       build_update_bootstrap:
@@ -32,7 +32,7 @@ jobs:
       - name: Prepare matching release metadata
         id: version
         run: |
-          python3 tools/prepare_release.py --notes "$RUNNER_TEMP/readium-notes.md" --github-output "$GITHUB_OUTPUT"
+          python3 tools/prepare_release.py --notes "$RUNNER_TEMP/reading-notes.md" --github-output "$GITHUB_OUTPUT"
       - name: Resolve dependencies and verify parser
         run: |
           flutter pub get
@@ -81,6 +81,7 @@ jobs:
         run: flutter build apk --release --target-platform android-arm64 --build-name="${{ steps.version.outputs.version }}" --build-number="${{ steps.version.outputs.build }}"
       - name: Verify and package APK
         env:
+          APK_NAME: reading-${{ steps.version.outputs.version }}-arm64-v8a.apk
           EXPECTED_CERT: ${{ vars.READIUM_SIGNING_SHA256 }}
           STORE_PASSWORD: ${{ secrets.READIUM_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.READIUM_KEY_PASSWORD }}
@@ -92,7 +93,7 @@ jobs:
             --ks "$RUNNER_TEMP/readium-release.jks" --ks-key-alias "$KEY_ALIAS" \
             --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
             --v2-signing-enabled true --v3-signing-enabled true \
-            --out release/wenku8-readium-preview-arm64-v8a.apk \
+            --out "release/$APK_NAME" \
             build/app/outputs/flutter-apk/app-release.apk
           "$BUILD_TOOLS/apksigner" verify --verbose release/*.apk
           export APKSIGNER="$BUILD_TOOLS/apksigner"
@@ -100,7 +101,7 @@ jobs:
           import os, subprocess
           expected=os.environ['EXPECTED_CERT'].lower().replace(':','')
           if len(expected)!=64: raise SystemExit('Pinned signing certificate is missing')
-          out=subprocess.check_output([os.environ['APKSIGNER'],'verify','--print-certs','release/wenku8-readium-preview-arm64-v8a.apk'],text=True)
+          out=subprocess.check_output([os.environ['APKSIGNER'],'verify','--print-certs','release/'+os.environ['APK_NAME']],text=True)
           actual=next(line.rsplit(':',1)[1].strip().lower() for line in out.splitlines() if 'certificate SHA-256 digest:' in line)
           print('APK certificate SHA-256:',actual)
           if actual!=expected: raise SystemExit('Signing certificate differs from the pinned update certificate')
@@ -122,11 +123,18 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: readium-preview-apk
+          name: reading-android-apk
           path: release/*
-      - name: Publish preview release
+      - name: Publish Reading release
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD: ${{ steps.version.outputs.build }}
         run: |
-          gh release create "v${{ steps.version.outputs.version }}+${{ steps.version.outputs.build }}" release/* --target "$GITHUB_SHA" --prerelease --title "Readium ${{ steps.version.outputs.version }}" --notes-file "$RUNNER_TEMP/readium-notes.md"
+          if [[ "$VERSION" == *-readium-preview.* ]]; then
+            release_type=(--prerelease)
+          else
+            release_type=(--latest)
+          fi
+          gh release create "v$VERSION+$BUILD" release/* --target "$GITHUB_SHA" "${release_type[@]}" --title "Reading $VERSION" --notes-file "$RUNNER_TEMP/reading-notes.md"

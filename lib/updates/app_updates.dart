@@ -19,8 +19,8 @@ const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
   defaultValue: readiumUpdateRepository,
 );
-const currentAppVersion = '0.5.6-readium-preview.76';
-const currentAppBuild = 2384;
+const currentAppVersion = '0.5.7';
+const currentAppBuild = 2385;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(
@@ -135,7 +135,9 @@ class AppRelease {
       final size = raw['size'];
       if (name is! String ||
           !(name.startsWith('wenku8-${version.name}-') ||
-              (readium && name.startsWith('wenku8-readium-preview-'))) ||
+              (readium &&
+                  (name.startsWith('reading-${version.name}-') ||
+                      name.startsWith('wenku8-readium-preview-')))) ||
           !const ['.apk', '.ipa', '.hap'].any(name.endsWith) ||
           url == null ||
           url.scheme != 'https' ||
