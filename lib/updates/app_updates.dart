@@ -19,8 +19,8 @@ const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
   defaultValue: readiumUpdateRepository,
 );
-const currentAppVersion = '0.5.7';
-const currentAppBuild = 2385;
+const currentAppVersion = '1.0.0';
+const currentAppBuild = 2396;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(
@@ -111,11 +111,13 @@ class AppRelease {
     required this.notes,
     required this.page,
     required this.assets,
-  });
+    bool orderByBuild = false,
+  }) : _orderByBuild = orderByBuild;
   final String tag, notes;
   final ReleaseVersion version;
   final Uri page;
   final List<UpdateAsset> assets;
+  final bool _orderByBuild;
   static AppRelease? fromGithub(Map<String, dynamic> json, String repository) {
     if (!RegExp(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$').hasMatch(repository)) {
       throw const FormatException('更新仓库格式错误');
@@ -179,10 +181,12 @@ class AppRelease {
       notes: json['body'] is String ? json['body'] as String : '',
       page: Uri.https('github.com', '/$repository/releases/tag/$tag'),
       assets: assets,
+      orderByBuild: readium,
     );
   }
 
   bool isNewerThan(InstalledApp app) {
+    if (_orderByBuild) return version.build > app.build;
     final installed = app.releaseVersion;
     if (installed == null ||
         (version.build > 0 && version.build <= app.build)) {
@@ -193,6 +197,14 @@ class AppRelease {
           ReleaseVersion(installed.major, installed.minor, installed.patch),
         );
     return semantic > 0 || (semantic == 0 && version.build > installed.build);
+  }
+
+  int compareForUpdate(AppRelease other) {
+    if (_orderByBuild && other._orderByBuild) {
+      final byBuild = version.build.compareTo(other.version.build);
+      if (byBuild != 0) return byBuild;
+    }
+    return version.compareTo(other.version);
   }
 
   UpdateAsset? assetFor(List<String> abis) {
@@ -441,7 +453,7 @@ class GithubUpdateSource implements UpdateSource {
                     ),
                   )
                   .toList()
-                ..sort((a, b) => b.version.compareTo(a.version));
+                ..sort((a, b) => b.compareForUpdate(a));
           return candidates.isEmpty ? null : candidates.first;
         }
         if (value is! Map<String, dynamic>) {
