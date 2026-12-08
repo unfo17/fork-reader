@@ -15,7 +15,7 @@ const publicReleaseNotes =
     '''
 ### $appDisplayName · Android 正式版
 
-- $currentReleaseSourcePolicy
+- EPUB 由 Readium 解析和渲染。
 - $_searchKeyboard
 - $_shelfCovers
 
@@ -38,7 +38,7 @@ const currentReleaseSections = [
     projectDataNotice,
   ]),
   ReleaseSection('本次更新', [
-    '发布 Reading 首个 Android 正式版。',
+    'Reading 1.0.0 正式发布。',
     _searchKeyboard,
     _shelfCovers,
     _androidInstall,
