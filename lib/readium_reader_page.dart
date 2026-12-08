@@ -1597,9 +1597,14 @@ class ReadiumReaderBridge extends ChangeNotifier {
           'padding:0 ${prefs.rightMargin}px 0 ${prefs.leftMargin}px !important;'
           '-webkit-box-decoration-break:clone;box-decoration-break:clone;line-height:$lineHeight !important;}',
         );
-        // This title-page pattern uses fixed em spacers above the title and
-        // below the credits. On short viewports those alone can split the credits.
+        // Keep the publisher's centered title and credits outside prose
+        // alignment overrides. Indenting a full-width image overflows its column.
         css.write('''
+body > .center:has(+ .textbox > .p-author):has(+ .textbox > .p-illust) > .tilh:has(> img),
+body > .center:has(> .tilh > img) + .textbox:has(> .p-author):has(> .p-illust) > p{
+  text-indent:0 !important;
+  text-align:center !important;
+}
 @media (max-height:550px){
   body > .center:has(> .tilh > img):has(+ .textbox > .p-author):has(+ .textbox > .p-illust){
     margin-top:min(3em,9vh)!important;
