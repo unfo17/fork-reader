@@ -1662,6 +1662,22 @@ class ReadiumReaderBridge extends ChangeNotifier {
           'padding:0 ${prefs.rightMargin}px 0 ${prefs.leftMargin}px !important;'
           '-webkit-box-decoration-break:clone;box-decoration-break:clone;line-height:$lineHeight !important;}',
         );
+        // These single-image leaves can rotate landscape art after it loads.
+        // Fit the rotated bounds and keep its pre-transform box out of pagination.
+        css.write('''
+body > .kuchie.duokan-image-single:has(> img:only-child){
+  container-type:size;
+  width:100%;height:90vh;min-width:0;
+  overflow:clip;
+}
+body > .kuchie.duokan-image-single > img:only-child{
+  display:block;flex:none;
+  width:auto;height:auto;
+  max-width:100cqw !important;max-height:100cqh !important;
+}
+body > .kuchie.duokan-image-single > img.change:only-child{
+  max-width:100cqh !important;max-height:100cqw !important;
+}''');
         // Keep the publisher's centered title and credits outside prose
         // alignment overrides. Indenting a full-width image overflows its column.
         css.write('''
