@@ -8,6 +8,7 @@ class ReleaseSection {
 const publicReleaseNotes = '''
 ### 首发更新
 
+- 支持已安装 Reading 1.0.0 或 1.0.1 的用户覆盖升级。
 - EPUB 改用 Readium 解析和渲染，默认使用书籍自带的排版和字体设置。
 - 新增 ZIP 批量导入，支持将 Kindle、PDF、FB2、Word、RTF、HTML 和 Markdown 转为 EPUB。
 - 合并书架与本地书籍入口，保留立体书架、列表和宫格视图。
