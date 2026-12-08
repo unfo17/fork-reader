@@ -297,13 +297,14 @@ class ReadiumPageTurnController {
   Future<void> navigate(
     Future<void> Function() action, {
     Future<ReadiumPageFrame?> Function()? capture,
+    Future<void> Function()? present,
     int? transitionDirection,
     int? Function()? landedDirection,
     bool chapterEntrance = false,
   }) async {
     final owner = _owner;
     if (owner == null) return action();
-    await owner._navigate(action, capture: capture, transitionDirection: transitionDirection,
+    await owner._navigate(action, capture: capture, present: present, transitionDirection: transitionDirection,
       landedDirection: landedDirection,
       chapterEntrance: chapterEntrance);
   }
@@ -424,6 +425,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
   bool get _inputActive => _selectionActive || _nativeContact || _retainedContact;
   ReadiumPageFrame? _routeCover;
   ReadiumPageFrame? _presented;
+  bool _jumpCoverActive = false;
   int? _scrubCallback;
   Duration? _nextDragTick;
   bool _shapeChanged = false;
@@ -1614,6 +1616,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
   Future<void> _navigate(
     Future<void> Function() action, {
     Future<ReadiumPageFrame?> Function()? capture,
+    Future<void> Function()? present,
     int? transitionDirection,
     int? Function()? landedDirection,
     bool chapterEntrance = false,
@@ -1638,6 +1641,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
         setState(() {
           _releasePresentedPage();
           _from = from;
+          _jumpCoverActive = true;
           _effect = ReaderPageEffect.none;
           _liveDestination = false;
           _clock.value = 0;
@@ -1665,7 +1669,6 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
           _entryFromBottom = true;
         });
         await _returnClock.forward(from: 0).orCancel;
-        _stopReturnAnimation();
         return;
       }
       if (from == null || requestedDirection == null) return;
@@ -1686,7 +1689,22 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
       // Reader closed during the transition.
     } finally {
       if (mounted) {
-        setState(() { _from = null; _to = null; _liveDestination = false; });
+        if (_jumpCoverActive && present != null) {
+          try {
+            await present();
+          } catch (_) {
+            // The native surface can be released while the reader is closing.
+          }
+        }
+        if (mounted && chapterEntrance) _stopReturnAnimation();
+      }
+      if (mounted) {
+        setState(() {
+          _from = null;
+          _to = null;
+          _liveDestination = false;
+          _jumpCoverActive = false;
+        });
         await WidgetsBinding.instance.endOfFrame;
       }
       from?.dispose();
@@ -1946,8 +1964,9 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     children: [
       Opacity(
         opacity: _routeCover != null ||
-                (_returnFrame != null && _entryFromBottom) ||
-                (_sceneCoversPage && widget.preview != null && _previewCover == null)
+                (!_jumpCoverActive &&
+                    ((_returnFrame != null && _entryFromBottom) ||
+                        (_sceneCoversPage && widget.preview != null && _previewCover == null)))
             ? 0 : 1,
         child: IgnorePointer(ignoring: _coverInitialEntry, child: widget.child),
       ),

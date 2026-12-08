@@ -555,6 +555,21 @@ _Art _foldDrawing(
         a.path((s) => s.m(x + 2.5, y).l(20.5, y), width: .82);
         a.rect(x - 1.3, y - 2, 2.6, 4, fill: true);
       }
+    case ArchiveSymbol.sort:
+      final strokes = [p, q, r];
+      for (var i = 0; i < 3; i++) {
+        final y = 6.5 + i * 5.5;
+        final length = 10 - 3.5 * i + (7 * i - 7) * active;
+        a.line(10, y, 10 + length + strokes[i], y);
+      }
+      a.transform(
+        angle: -math.pi * active + .13 * p,
+        pivot: const Offset(5.5, 12),
+        draw: () {
+          a.poly([2.7, 14, 5.5, 17, 8.3, 14]);
+          a.line(5.5, 7, 5.5, 17);
+        },
+      );
     case ArchiveSymbol.layout:
       // The same three units reflow from a sidebar into a header + two cells.
       // No global spin/scale: this action demonstrates what its view changes.

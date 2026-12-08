@@ -243,19 +243,26 @@ object ReadiumReader :
             currentPublication === publication && appBookLinkVersion == version
     }
 
-    suspend fun appJumpToPage(raw: String, seek: Boolean): Boolean {
+    suspend fun appJumpToPage(raw: String, seek: Boolean, style: String?): Boolean {
         val locator = Locator.fromJSON(JSONObject(raw)) ?: return false
-        if (seek && !appIsFixedLayout() && appMatchesResource(appVisibleWebView(), locator.href.toString())) {
+        val navigator = epubNavigator ?: return false
+        val publication = currentPublication ?: return false
+        val target = publication.normalizeLocator(locator)
+        val href = target.href.toString()
+        if (seek && !appIsFixedLayout()) {
+            if (!appMatchesResource(appVisibleWebView(), href)) {
+                val resourceStart = target.copy(locations = Locator.Locations(progression = 0.0))
+                if (!navigator.go(resourceStart, false)) return false
+                if (!appWaitForPageReady(style, null, stable = true, waitForPaint = false, expectedHref = href)) return false
+            }
+            if (currentPublication !== publication) return false
             val value = locator.locations.progression?.coerceIn(0.0, 1.0) ?: 0.0
             val applied = appEvaluateVisible("(function(){ if(typeof readium==='undefined'||!readium.scrollToPosition)return false; readium.scrollToPosition($value); return true; })();")
             if (applied == "true") return true
         }
-        val navigator = epubNavigator ?: return false
-        val publication = currentPublication ?: return false
-        val target = publication.normalizeLocator(locator)
         if (!navigator.go(target, false)) return false
         return kotlinx.coroutines.withTimeoutOrNull(5000L) {
-            while (!appMatchesResource(appVisibleWebView(), target.href.toString())) kotlinx.coroutines.delay(16)
+            while (!appMatchesResource(appVisibleWebView(), href)) kotlinx.coroutines.delay(16)
             true
         } == true
     }

@@ -115,6 +115,15 @@ internal val EPUB_BOOK_INTERACTIONS = """
             FlutterImageBridge.onBookNote(safe.outerHTML, source);
             return true;
         }
+        function scriptedNote(anchor) {
+            var group = anchor && anchor.closest('note');
+            if (!group || !noteReference(anchor) || !anchor.id.startsWith('note_ref')) return null;
+            // The publisher removes both hrefs but leaves the paired IDs.
+            var id = 'note' + anchor.id.slice('note_ref'.length);
+            return Array.from(group.querySelectorAll('aside[id]')).find(function (note) {
+                return note.id === id && noteElement(note);
+            }) || null;
+        }
         function handleClick(event) {
             event.preventDefault();
             event.stopImmediatePropagation();
@@ -144,7 +153,8 @@ internal val EPUB_BOOK_INTERACTIONS = """
                 (anchor && anchor.querySelector('img[zy-footnote]'));
             var fallback = marker && marker.getAttribute('zy-footnote');
             if (!url) {
-                if (showNoteText(fallback)) {
+                var original = scriptedNote(anchor);
+                if ((original && showNote(original, document.baseURI)) || showNoteText(fallback)) {
                     ++latestLink;
                     handleClick(event);
                 }

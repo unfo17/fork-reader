@@ -60,6 +60,7 @@ enum ArchiveSymbol {
   timer('历史与定时', '听书'),
   search('搜索', '操作'),
   filter('筛选排序', '操作'),
+  sort('顺序', '操作'),
   layout('视图布局', '操作'),
   grid('网格视图', '操作'),
   dotsGrid('布局', '操作'),
@@ -158,6 +159,8 @@ abstract final class ArchiveIconSymbols {
     CupertinoIcons.clock: ArchiveSymbol.timer,
     CupertinoIcons.search: ArchiveSymbol.search,
     CupertinoIcons.line_horizontal_3_decrease: ArchiveSymbol.filter,
+    CupertinoIcons.sort_up: ArchiveSymbol.sort,
+    CupertinoIcons.sort_down: ArchiveSymbol.sort,
     CupertinoIcons.rectangle_grid_1x2: ArchiveSymbol.layout,
     CupertinoIcons.rectangle_grid_2x2: ArchiveSymbol.grid,
     CupertinoIcons.square_grid_2x2: ArchiveSymbol.grid,
@@ -410,7 +413,8 @@ class ArchiveIcon extends Icon {
             child: _ArchiveGlyph(
               symbol: glyph,
               color: tint.withValues(alpha: tint.a * opacity),
-              active: active || icon == CupertinoIcons.book_fill,
+              active: active || icon == CupertinoIcons.book_fill ||
+                  icon == CupertinoIcons.sort_up,
               pressed: ArchiveIconContact.of(context),
               ambient: ambient,
               trigger: (trigger, ArchiveIconContact.activationOf(context)),

@@ -9,9 +9,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../legacy_transport.dart';
 
-export 'current_release_content.dart'
-    show currentReleaseNotes, publicReleaseNotes;
-
 const officialUpdateRepository = 'mikufoxxx/Wenku8_Flutter';
 const readiumUpdateRepository = 'unfo17/fork-reader';
 const updateMirrorOrigin = 'https://git.3952039.xyz';
@@ -19,8 +16,8 @@ const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
   defaultValue: readiumUpdateRepository,
 );
-const currentAppVersion = '1.0.1-readium-preview.7';
-const currentAppBuild = 2403;
+const currentAppVersion = '1.0.1-readium-preview.8';
+const currentAppBuild = 2404;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(

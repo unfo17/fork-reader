@@ -762,6 +762,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     try {
       await turns.navigate(() => _jumpToLocator(at, seek: seek),
         capture: () => _capturePage(allowNavigating: true),
+        present: Platform.isAndroid ? () => native.invokeMethod<void>('present') : null,
         transitionDirection: transitionDirection, chapterEntrance: chapterEntrance);
     } finally {
       _navigating = false;
@@ -777,9 +778,10 @@ class ReadiumReaderBridge extends ChangeNotifier {
     final moved = await native.invokeMethod<bool>('jump', {
       'locator': jsonEncode(at.toJson()),
       'seek': seek,
+      'style': _fixedLayout == true ? null : _appliedStyleSignature,
     });
     if (moved != true) throw StateError('原书位置未能打开');
-    await _waitForPageReady(stable: true);
+    await _waitForPageReady(stable: true, expectedHref: at.href);
     final visible = await _visibleLocator();
     if (visible != null) await _publishVisibleLocator(visible);
   }
@@ -812,6 +814,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
           if (moved == true) direction = _bookLinkDirection(origin, visible);
           await _publishVisibleLocator(visible);
         }, capture: () => _capturePage(allowNavigating: true),
+          present: () => native.invokeMethod<void>('present'),
           landedDirection: () => direction);
       } on PlatformException {
         if (!_disposed) onAction('boundary', '原书链接的目标暂时无法定位');
@@ -1086,6 +1089,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
 
   Future<void> _waitForPageReady({
     String? anchor, int? previewVersion, bool stable = false, bool waitForPaint = true,
+    String? expectedHref,
   }) async {
     final ready = await native.invokeMethod<bool>('ready', {
       'style': _fixedLayout == true ? null : _appliedStyleSignature,
@@ -1093,6 +1097,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
       'waitForPaint': waitForPaint,
       if (anchor != null) 'anchor': anchor,
       if (previewVersion != null) 'previewVersion': previewVersion,
+      if (expectedHref != null) 'expectedHref': expectedHref,
     });
     if (ready != true) throw StateError('页面尚未就绪');
   }
@@ -1258,6 +1263,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     final ticket = ++_seekTicket;
     _layoutAnchor = null;
     onUserNavigation();
+    _interruptPreview();
     var applied = false;
     await command(() async {
       if (ticket != _seekTicket) return;
