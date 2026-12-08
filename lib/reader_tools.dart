@@ -83,6 +83,8 @@ class ReaderChapterProgress extends StatefulWidget {
     this.chapterLabel,
     this.onPrevious,
     this.onNext,
+    this.onBookStart,
+    this.onBookEnd,
     this.progressFraction,
   });
   final ReadingPosition? position;
@@ -93,6 +95,7 @@ class ReaderChapterProgress extends StatefulWidget {
   final bool compact;
   final String? chapterLabel;
   final VoidCallback? onPrevious, onNext;
+  final VoidCallback? onBookStart, onBookEnd;
 
   /// New compact usage may adapt source coordinates; the legacy drawer keeps
   /// its saved pixel fraction and does not require a source anchor.
@@ -187,11 +190,12 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
                     GlassIconButton(
                       key: const ValueKey('reader-previous-chapter'),
                       icon: CupertinoIcons.backward_end,
-                      label: '上一章',
+                      label: widget.onBookStart == null ? '上一章' : '上一章，长按跳到书首',
                       liveGlass: false,
                       transparent: true,
                       haptic: HapticCue.pageTurn,
                       onPressed: widget.onPrevious,
+                      onLongPress: widget.onBookStart,
                     ),
                     const SizedBox(width: 4),
                     Expanded(
@@ -239,11 +243,12 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
                     GlassIconButton(
                       key: const ValueKey('reader-next-chapter'),
                       icon: CupertinoIcons.forward_end,
-                      label: '下一章',
+                      label: widget.onBookEnd == null ? '下一章' : '下一章，长按跳到书尾',
                       liveGlass: false,
                       transparent: true,
                       haptic: HapticCue.pageTurn,
                       onPressed: widget.onNext,
+                      onLongPress: widget.onBookEnd,
                     ),
                   ],
                 ),

@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_readium/flutter_readium.dart' as rd;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:html/parser.dart' as html;
 import 'catalog.dart';
 import 'frame_rate_settings.dart';
 import 'local_books.dart';
@@ -39,6 +38,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     required this.books,
     required this.initialChapter,
     this.restoreLocator = true,
+    this.fromBeginning = false,
     this.coverInitialEntry = false,
     required this.onLocation,
     required this.onPage,
@@ -88,6 +88,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
   final LocalBookStore books;
   final int initialChapter;
   final bool restoreLocator;
+  final bool fromBeginning;
   final bool coverInitialEntry;
   bool get hasSavedLocator => _hasSavedLocator;
   bool _hasSavedLocator = false;
@@ -440,6 +441,37 @@ class ReadiumReaderBridge extends ChangeNotifier {
     return File.fromUri(url).readAsBytes();
   }
 
+  String? noteImageHref(String source) {
+    final value = Uri.tryParse(source);
+    if (value == null || source.isEmpty) return null;
+    if (value.scheme == 'data') {
+      return source.length <= 24000 && value.data?.isBase64 == true &&
+          const {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
+              .contains(value.data?.mimeType)
+          ? source
+          : null;
+    }
+    if (value.hasAuthority || value.hasScheme) {
+      if (value.scheme != 'https' || value.host != 'readium_package' ||
+          value.userInfo.isNotEmpty || value.hasPort) return null;
+    }
+    final path = value.hasScheme
+        ? value.pathSegments.join('/')
+        : (Uri.tryParse(locator?.href ?? '') ?? Uri()).resolveUri(value).pathSegments.join('/');
+    String? match;
+    var length = 0;
+    for (final link in [...?publication?.resources, ...?publication?.readingOrder]) {
+      if (link.type?.startsWith('image/') != true) continue;
+      final resource = Uri.tryParse(link.href)?.pathSegments.join('/');
+      if (resource == null || resource.length <= length) continue;
+      if (path == resource || (value.hasScheme && path.endsWith('/$resource'))) {
+        match = link.href;
+        length = resource.length;
+      }
+    }
+    return match;
+  }
+
   int chapterFor(rd.Locator at) {
     final pub = publication;
     if (pub == null) return chapter;
@@ -634,7 +666,9 @@ class ReadiumReaderBridge extends ChangeNotifier {
           }
         } catch (_) {}
       }
-      final first = linkForChapter(chapter);
+      final first = fromBeginning && !_openedOnce
+          ? publication?.readingOrder.firstOrNull
+          : linkForChapter(chapter);
       _openedOnce = true;
       if (initialLocator == null && first != null)
         initialLocator = publication!.locatorFromLink(first);
@@ -853,6 +887,31 @@ class ReadiumReaderBridge extends ChangeNotifier {
         ..['locations'] = {'progression': fraction.clamp(0.0, 1.0)};
       final requested = rd.Locator.fromJson(json);
       if (requested != null) await _navigate(requested, seek: true);
+    }, waitForPreparation: false);
+  }
+
+  Future<void> goBookEdge({required bool end, required bool animated}) {
+    final ticket = ++_seekTicket;
+    _layoutAnchor = null;
+    _interruptPreview();
+    onUserNavigation();
+    return command(() async {
+      if (ticket != _seekTicket) return;
+      final publication = this.publication;
+      final order = publication?.readingOrder;
+      final link = end ? order?.lastOrNull : order?.firstOrNull;
+      if (link == null) return;
+      final position = publication?.locatorFromLink(link);
+      if (position == null) return;
+      final at = rd.Locator.fromJson(
+        position.toJson()..['locations'] = {'progression': end ? 1.0 : 0.0},
+      );
+      if (at == null) return;
+      await _navigate(
+        at,
+        seek: true,
+        transitionDirection: animated ? (end ? 1 : -1) : null,
+      );
     }, waitForPreparation: false);
   }
 
@@ -1869,11 +1928,7 @@ body > .center:has(> .tilh > img) + .textbox:has(> .p-author):has(> .p-illust) >
                 onReaderDrag: _pageDrag,
                 onExternalLinkActivated: (href) => onAction('externalLink', href),
                 onBookLinkActivated: (href) => unawaited(_followBookLink(href)),
-                onFootnote: (markup) {
-                  final note = html.parseFragment(markup).text;
-                  if (note != null && note.trim().isNotEmpty)
-                    onAction('note', note.trim());
-                },
+                onFootnote: (markup) => onAction('note', markup),
                 onUserNavigation: () {
                   _layoutAnchor = null;
                   _seekTicket++;

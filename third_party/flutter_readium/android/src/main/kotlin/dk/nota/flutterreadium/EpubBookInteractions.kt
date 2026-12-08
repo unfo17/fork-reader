@@ -58,7 +58,7 @@ internal val EPUB_BOOK_INTERACTIONS = """
                 }) || null;
             } catch (_) { return null; }
         }
-        function noteText(target) {
+        function noteContent(target, base) {
             var copy = target.cloneNode(true);
             copy.querySelectorAll('script,style,a[href]').forEach(function (child) {
                 if (child.localName !== 'a' ||
@@ -66,7 +66,46 @@ internal val EPUB_BOOK_INTERACTIONS = """
                     tokens(child, 'epub:type').includes('backlink') ||
                     /^[↩↵↑^返回]+$/.test(child.textContent.trim())) child.remove();
             });
-            return copy.textContent.trim();
+            var content = document.createElementNS(xhtml, 'div');
+            var textLeft = 32000, imagesLeft = 24, urlsLeft = 24000;
+            function append(node) {
+                if (node.nodeType === 3 && textLeft > 0) {
+                    var text = node.textContent.slice(0, textLeft);
+                    textLeft -= text.length;
+                    content.append(text);
+                    return;
+                }
+                if (node.nodeType !== 1) return;
+                if (node.localName === 'img' || node.localName === 'image') {
+                    try {
+                        var src = node.getAttribute('src') || node.getAttribute('href') ||
+                            node.getAttribute('xlink:href');
+                        var url = src && new URL(src, base);
+                        if (url && (packageLink(url) || /^data:image\/(png|jpeg|gif|webp);base64,/i.test(url.href)) &&
+                            imagesLeft > 0 && url.href.length <= urlsLeft) {
+                            var image = document.createElementNS(xhtml, 'img');
+                            image.setAttribute('src', url.href);
+                            image.setAttribute('alt', (node.getAttribute('alt') || '').slice(0, 160));
+                            content.append(image);
+                            imagesLeft--;
+                            urlsLeft -= url.href.length;
+                        }
+                    } catch (_) {}
+                    return;
+                }
+                var block = /^(p|div|li|br|blockquote|figure|figcaption|h[1-6])$/.test(node.localName);
+                if (block) content.append('\n');
+                node.childNodes.forEach(append);
+                if (block) content.append('\n');
+            }
+            append(copy);
+            return content.textContent.trim() || content.querySelector('img') ? content : null;
+        }
+        function showNote(target, base) {
+            var content = noteContent(target, base);
+            if (!content) return false;
+            FlutterImageBridge.onBookNote(content.outerHTML, source);
+            return true;
         }
         function showNoteText(text) {
             text = (text || '').replace(/\s+/g, ' ').trim().slice(0, 32000);
@@ -86,7 +125,7 @@ internal val EPUB_BOOK_INTERACTIONS = """
             var url = address(anchor);
             if (!url || !sameResource(url)) return;
             var target = targetIn(document, url.hash);
-            if (target && !target.contains(anchor) && noteText(target)) {
+            if (target && !target.contains(anchor)) {
                 target.setAttribute('data-wenku-book-note', '');
             }
         });
@@ -122,7 +161,7 @@ internal val EPUB_BOOK_INTERACTIONS = """
             var explicit = noteReference(anchor);
             if (sameResource(url)) {
                 var target = targetIn(document, url.hash);
-                if (target && (explicit || noteElement(target)) && showNoteText(noteText(target))) return;
+                if (target && (explicit || noteElement(target)) && showNote(target, document.baseURI)) return;
             } else if (url.hash) {
                 var resource = new URL(url.href);
                 resource.hash = '';
@@ -133,7 +172,7 @@ internal val EPUB_BOOK_INTERACTIONS = """
                         var doc = new DOMParser().parseFromString(markup, 'text/html');
                         var target = targetIn(doc, url.hash);
                         return !!(target && (explicit || noteElement(target)) &&
-                            showNoteText(noteText(target)));
+                            showNote(target, resource.href));
                     });
                 }).catch(function () { return false; }).then(function (shown) {
                     if (!shown && request === latestLink && document.visibilityState !== 'hidden') {

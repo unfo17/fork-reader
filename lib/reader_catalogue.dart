@@ -12,6 +12,25 @@ import 'library_reflow.dart';
 
 double directoryTitleIndent(int depth) => depth.clamp(0, 4) * 12.0;
 
+class CatalogueOrderButton extends StatelessWidget {
+  const CatalogueOrderButton({
+    super.key,
+    required this.reversed,
+    required this.onPressed,
+  });
+
+  final bool reversed;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => GlassIconButton(
+    icon: reversed ? CupertinoIcons.sort_up : CupertinoIcons.sort_down,
+    label: reversed ? '目录倒序，切换为正序' : '目录正序，切换为倒序',
+    haptic: HapticCue.selection,
+    onPressed: onPressed,
+  );
+}
+
 /// A bounded, lazy chapter picker using the existing glass drawer. The current
 /// chapter is the scroll origin, so locating it never lays out earlier rows.
 class ReaderCatalogue extends StatefulWidget {
@@ -213,12 +232,10 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
               label: '定位当前章节',
               onPressed: _entries.isEmpty ? null : _locateCurrentChapter,
             ),
-            GlassTextButton(
+            CatalogueOrderButton(
               key: const ValueKey('reader-catalogue-order'),
-              compact: true,
-              selected: _reversed,
-              onPressed: _toggleOrder,
-              child: AppText(_reversed ? '倒序' : '正序'),
+              reversed: _reversed,
+              onPressed: _entries.length < 2 ? null : _toggleOrder,
             ),
             GlassIconButton(
               icon: CupertinoIcons.xmark,

@@ -837,6 +837,7 @@ class GlassIconButton extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onPressed,
+    this.onLongPress,
     this.color,
     this.haptic = HapticCue.action,
     this.liveGlass = true,
@@ -851,6 +852,7 @@ class GlassIconButton extends StatelessWidget {
     required this.child,
     required this.label,
     required this.onPressed,
+    this.onLongPress,
     this.haptic = HapticCue.action,
     this.liveGlass = true,
     this.transparent = false,
@@ -863,6 +865,7 @@ class GlassIconButton extends StatelessWidget {
   final Widget? child;
   final String label;
   final VoidCallback? onPressed;
+  final VoidCallback? onLongPress;
   final Color? color;
   final HapticCue? haptic;
 
@@ -894,14 +897,23 @@ class GlassIconButton extends StatelessWidget {
               size: compact ? 20 : 21,
               color:
                   color ??
-                  (onPressed == null ? Theme.of(context).disabledColor : null),
+                  (onPressed == null && onLongPress == null
+                      ? Theme.of(context).disabledColor
+                      : null),
             ),
       ),
     );
     final semanticLabel = appText(context, label);
+    final longPress = onLongPress == null
+        ? null
+        : () {
+            AppHaptics.play(context, haptic);
+            onLongPress!();
+          };
     final action = Semantics(
       button: true,
-      enabled: onPressed != null,
+      enabled: onPressed != null || longPress != null,
+      onLongPress: longPress,
       child: Tooltip(
         message: semanticLabel,
         triggerMode: TooltipTriggerMode.manual,
@@ -930,10 +942,18 @@ class GlassIconButton extends StatelessWidget {
         ),
       ),
     );
+    final face = liveGlass ? action : MergeSemantics(child: action);
     return LibraryReflowPart(
       // The label and Material button action must share one boundary instead
       // of lending the label to the enclosing book-open action.
-      child: liveGlass ? action : MergeSemantics(child: action),
+      child: longPress == null
+          ? face
+          : GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              excludeFromSemantics: true,
+              onLongPress: longPress,
+              child: face,
+            ),
     );
   }
 }

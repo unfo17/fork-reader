@@ -3838,6 +3838,7 @@ class DetailPage extends StatefulWidget {
     this.fromCache = false,
     this.onRead,
     this.onReadTarget,
+    this.onReadFromBeginning,
   });
   final Novel novel;
   final LibraryState state;
@@ -3850,6 +3851,7 @@ class DetailPage extends StatefulWidget {
   final bool fromCache;
   final ValueChanged<int>? onRead;
   final ValueChanged<BookReadingTarget>? onReadTarget;
+  final VoidCallback? onReadFromBeginning;
 
   @override
   State<DetailPage> createState() => _DetailPageState();
@@ -4012,13 +4014,9 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
           subtitle: _directoryCountLabel,
         ),
       ),
-      GlassIconButton(
+      CatalogueOrderButton(
         key: const ValueKey('detail-catalogue-order'),
-        icon: _catalogueReversed
-            ? CupertinoIcons.sort_up
-            : CupertinoIcons.sort_down,
-        label: _catalogueReversed ? '目录倒序，切换为正序' : '目录正序，切换为倒序',
-        haptic: HapticCue.selection,
+        reversed: _catalogueReversed,
         onPressed:
             isLoading ||
                 loadError != null ||
@@ -4807,7 +4805,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       : '开始阅读';
 
   String get _secondaryLabel => isLocalBook(novel.id)
-      ? '配置书籍'
+      ? '从头开始'
       : state.contains(novel.id)
       ? '移出书架'
       : '加入书架';
@@ -4841,18 +4839,17 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     final secondary = _footerAction(
       context,
       key: ValueKey(
-        isLocalBook(novel.id) ? 'local-book-config' : 'detail-shelf-button',
+        isLocalBook(novel.id) ? 'detail-read-from-beginning' : 'detail-shelf-button',
       ),
       icon: isLocalBook(novel.id)
-          ? CupertinoIcons.gear_alt
+          ? CupertinoIcons.backward_end
           : state.contains(novel.id)
           ? CupertinoIcons.bookmark_fill
           : CupertinoIcons.bookmark,
       label: _secondaryLabel,
       onTap: isLocalBook(novel.id)
-          ? repository is OfflineNovelRepository &&
-                    (repository as OfflineNovelRepository).local != null
-                ? _configureLocalBook
+          ? !isLoading && loadError == null && novel.chapters.isNotEmpty
+                ? () => _openReader(context, 0, fromBeginning: true)
                 : null
           : _shelfChanging
           ? null
@@ -5212,7 +5209,18 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
         style: TextStyle(fontSize: 18, height: 1.2, fontWeight: FontWeight.w700),
       ),
       actions: [
-        if (!isLocalBook(novel.id))
+        if (isLocalBook(novel.id))
+          GlassIconButton(
+            key: const ValueKey('local-book-config'),
+            icon: CupertinoIcons.gear_alt,
+            label: '配置书籍',
+            onPressed: canOpen &&
+                    repository is OfflineNovelRepository &&
+                    (repository as OfflineNovelRepository).local != null
+                ? _configureLocalBook
+                : null,
+          )
+        else
           GlassIconButton(
             key: const ValueKey('detail-cache'),
             icon: CupertinoIcons.cloud_download,
@@ -5249,7 +5257,12 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     BuildContext context,
     int chapter, {
     BookReadingTarget? target,
+    bool fromBeginning = false,
   }) async {
+    if (fromBeginning && widget.onReadFromBeginning != null) {
+      widget.onReadFromBeginning!();
+      return;
+    }
     if (target != null && widget.onReadTarget != null) {
       widget.onReadTarget!(target);
       return;
@@ -5268,6 +5281,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
           state: state,
           repository: repository,
           initialChapter: chapter,
+          fromBeginning: fromBeginning,
           animateEntry: target == null,
           initialPosition: target == null
               ? null
@@ -5307,6 +5321,8 @@ typedef _PreparedReaderChapter = ({
   ReaderContent unfiltered,
 });
 
+enum _ReaderBookEdge { start, end }
+
 class ReaderPage extends StatefulWidget {
   const ReaderPage({
     super.key,
@@ -5316,6 +5332,7 @@ class ReaderPage extends StatefulWidget {
     required this.initialChapter,
     this.directEntry = false,
     this.animateEntry = false,
+    this.fromBeginning = false,
     this.initialBookmark,
     this.initialPosition,
     this.initialReadiumLocator,
@@ -5328,6 +5345,7 @@ class ReaderPage extends StatefulWidget {
   final int initialChapter;
   final bool directEntry;
   final bool animateEntry;
+  final bool fromBeginning;
   final ReaderBookmark? initialBookmark;
   final ReadingPosition? initialPosition;
   final Map<String, dynamic>? initialReadiumLocator;
@@ -5596,7 +5614,11 @@ class _ReaderPageState extends State<ReaderPage>
       return;
     }
     if (action == 'note') {
-      unawaited(_showEpubNote(text));
+      final engine = _readium;
+      if (engine == null) return;
+      final parts = ReaderNotePart.fromMarkup(text, engine.noteImageHref);
+      final cache = _nativeImages ??= ReaderIllustrationCache(request: engine.imageBytes);
+      unawaited(_showEpubNote(parts, imageCache: cache));
       return;
     }
     if (action == 'image') {
@@ -6508,7 +6530,7 @@ class _ReaderPageState extends State<ReaderPage>
     final saved =
         widget.initialBookmark?.position ??
         widget.initialPosition ??
-        widget.state.positionFor(widget.novel.id);
+        (widget.fromBeginning ? null : widget.state.positionFor(widget.novel.id));
     _bookmarkLandingPending = widget.initialBookmark != null;
     if (widget.initialBookmark != null || widget.initialPosition != null) {
       final target = saved == null
@@ -6532,8 +6554,10 @@ class _ReaderPageState extends State<ReaderPage>
         book: _sourceBook,
         books: source.local!,
         initialChapter: _chapter,
+        fromBeginning: widget.fromBeginning,
         restoreLocator:
-            widget.initialBookmark == null && widget.initialPosition == null,
+            !widget.fromBeginning && widget.initialBookmark == null &&
+            widget.initialPosition == null,
         coverInitialEntry: LocalPlatform.android ||
             (widget.animateEntry && !widget.state.reduceMotion &&
                 _readerPreferences.pageEffect != ReaderPageEffect.none),
@@ -8127,11 +8151,14 @@ class _ReaderPageState extends State<ReaderPage>
       return;
     }
     final note = (content ?? _currentContent)?.notes[id];
-    if (note != null) await _showEpubNote(note);
+    if (note != null) await _showEpubNote([ReaderNotePart(note)]);
   }
 
-  Future<void> _showEpubNote(String note) async {
-    if (_noteOpen || _toolsOpen || _catalogueOpen || _findOpen) {
+  Future<void> _showEpubNote(
+    List<ReaderNotePart> parts, {
+    ReaderIllustrationCache? imageCache,
+  }) async {
+    if (parts.isEmpty || _noteOpen || _toolsOpen || _catalogueOpen || _findOpen) {
       return;
     }
     AppHaptics.play(context, HapticCue.action);
@@ -8143,7 +8170,8 @@ class _ReaderPageState extends State<ReaderPage>
     try {
       await showReaderNote(
         context,
-        note,
+        parts,
+        imageCache: imageCache,
         reduceMotion: widget.state.reduceMotion,
         surfaceWrapper: _readerSurface,
       );
@@ -9689,6 +9717,8 @@ class _ReaderPageState extends State<ReaderPage>
               (widget.repository as OfflineNovelRepository).offline,
           onRead: (index) => Navigator.of(context).pop(index),
           onReadTarget: (target) => Navigator.of(context).pop(target),
+          onReadFromBeginning: () =>
+              Navigator.of(context).pop(_ReaderBookEdge.start),
         ),
         reduceMotion: widget.state.reduceMotion,
         slot: ('reader-details', widget.novel.id),
@@ -9719,7 +9749,9 @@ class _ReaderPageState extends State<ReaderPage>
       }
       setState(() => _readerBook = current);
     }
-    if (mounted && chapter is BookReadingTarget) {
+    if (mounted && chapter is _ReaderBookEdge) {
+      _jumpBookEdge(chapter);
+    } else if (mounted && chapter is BookReadingTarget) {
       _openBookTarget(chapter, animated: true);
     } else if (mounted && chapter is int && chapter != _chapter) {
       _go(chapter, animateNativeJump: true);
@@ -10093,6 +10125,39 @@ class _ReaderPageState extends State<ReaderPage>
     _go(target, turnDirection: _paginated ? direction : 0);
   }
 
+  void _jumpBookEdge(_ReaderBookEdge edge) {
+    if (!_ready || _sourceBook.chapters.isEmpty) return;
+    _cancelExitRequest();
+    _stopAutoScroll();
+    _suspendListeningFollow();
+    final end = edge == _ReaderBookEdge.end;
+    if (_readium case final bridge?) {
+      final animated = _readerPreferences.pageEffect != ReaderPageEffect.none &&
+          !widget.state.reduceMotion && !MediaQuery.disableAnimationsOf(context);
+      unawaited(bridge.goBookEdge(end: end, animated: animated));
+      return;
+    }
+    final chapter = end ? _sourceBook.chapters.length - 1 : 0;
+    final fraction = end ? 1.0 : 0.0;
+    if (chapter == _chapter) {
+      unawaited(_seekProgress(fraction));
+      return;
+    }
+    _go(
+      chapter,
+      position: ReadingPosition(
+        chapter: chapter,
+        chapterId: _sourceBook.chapters[chapter].id,
+        offset: 0,
+        fraction: fraction,
+        fontSize: _fontSize,
+        width: 0,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+      turnDirection: _paginated ? (end ? 1 : -1) : 0,
+    );
+  }
+
   Rect? get _readerDockAnchor {
     if (_chrome.value == 0) return null;
     final box = _readerDockKey.currentContext?.findRenderObject();
@@ -10261,6 +10326,12 @@ class _ReaderPageState extends State<ReaderPage>
                           onNext: _chapter + 1 < _sourceBook.chapters.length
                               ? () => _jumpAdjacentChapter(1)
                               : null,
+                          onBookStart: _sourceBook.chapters.isEmpty
+                              ? null
+                              : () => _jumpBookEdge(_ReaderBookEdge.start),
+                          onBookEnd: _sourceBook.chapters.isEmpty
+                              ? null
+                              : () => _jumpBookEdge(_ReaderBookEdge.end),
                           onPreview: (value) {
                             if (generation == _contentGeneration) {
                               _previewChromeProgress(value);
