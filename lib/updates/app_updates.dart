@@ -9,6 +9,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../legacy_transport.dart';
 
+export 'current_release_content.dart'
+    show currentReleaseNotes, publicReleaseNotes;
+
 const officialUpdateRepository = 'mikufoxxx/Wenku8_Flutter';
 const readiumUpdateRepository = 'unfo17/fork-reader';
 const updateMirrorOrigin = 'https://git.3952039.xyz';
@@ -16,8 +19,8 @@ const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
   defaultValue: readiumUpdateRepository,
 );
-const currentAppVersion = '1.0.1';
-const currentAppBuild = 2387;
+const currentAppVersion = '1.0.0';
+const currentAppBuild = 2388;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(
@@ -368,28 +371,6 @@ class GithubUpdateSource implements UpdateSource {
   @override
   Future<AppRelease?> latest() => _release('latest');
 
-  Future<String?> installedNotes(InstalledApp app) async {
-    final version = ReleaseVersion.parse(app.version);
-    if (gateway != null || version == null || app.build <= 0) return null;
-    final tag = 'v${version.name}+${app.build}';
-    final task = UpdateDownload();
-    try {
-      final release = await _release('tags/$tag', task: task).timeout(
-        const Duration(seconds: 5),
-        onTimeout: () {
-          task.cancel();
-          return null;
-        },
-      );
-      final notes = release?.notes.trim();
-      return release?.tag == tag && notes != null && notes.isNotEmpty
-          ? notes
-          : null;
-    } on Exception {
-      return null;
-    }
-  }
-
   Future<AppRelease?> _release(String suffix, {UpdateDownload? task}) async {
     if (!RegExp(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$').hasMatch(repository)) {
       throw const FormatException('更新仓库格式错误');
@@ -701,10 +682,6 @@ class AppUpdates extends ChangeNotifier {
             Uri.https('github.com', '/$updateRepository/releases/');
   UpdateSource get source =>
       _source ?? (_usesMirror ? _mirrorFirstSource : _githubSource);
-
-  Future<String?> installedNotes(InstalledApp app) =>
-      (_source is GithubUpdateSource ? _source : _githubSource)
-          .installedNotes(app);
 
   Future<void> openProjectPage({bool showRelease = false}) async {
     var page = showRelease ? releasePage : projectPage;
