@@ -286,7 +286,8 @@ class ReadiumReaderBridge extends ChangeNotifier {
   String? error;
   bool _disposed = false;
   bool _navigatorReady = false, _styleReady = false;
-  bool get ready => _navigatorReady && _styleReady && !_navigating;
+  bool get canShowChrome => _navigatorReady && _styleReady;
+  bool get ready => canShowChrome && !_navigating;
   bool? _fixedLayout;
   String? _appliedStyleSignature;
   int chapter = 0;
@@ -1596,6 +1597,17 @@ class ReadiumReaderBridge extends ChangeNotifier {
           'padding:0 ${prefs.rightMargin}px 0 ${prefs.leftMargin}px !important;'
           '-webkit-box-decoration-break:clone;box-decoration-break:clone;line-height:$lineHeight !important;}',
         );
+        // This title-page pattern uses fixed em spacers above the title and
+        // below the credits. On short viewports those alone can split the credits.
+        css.write('''
+@media (max-height:550px){
+  body > .center:has(> .tilh > img):has(+ .textbox > .p-author):has(+ .textbox > .p-illust){
+    margin-top:min(3em,9vh)!important;
+  }
+  body > .center:has(> .tilh > img) + .textbox:has(> .p-author):has(> .p-illust){
+    padding-bottom:min(5em,8vh);
+  }
+}''');
         if (prefs.indent) css.write('p{text-indent:2em !important;}');
         if (prefs.justify) css.write('p{text-align:justify !important;}');
         if (prefs.paragraphGapOverride)
@@ -1823,6 +1835,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
       onPrioritize: _interruptPreview,
       canWarm: () => !controls.value && !_paletteApplying,
       onTurnAvailable: _continueHeldDrag,
+      onBlockedCenterTap: () => controls.value = !controls.value,
       replayTap: (point) => native.invokeMethod<void>('tap', {'x': point.dx, 'y': point.dy}),
       replayPress: Platform.isAndroid
           ? (phase, point) => native.invokeMethod<void>('press', {

@@ -7792,7 +7792,8 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   void _toggleChrome() {
-    if (_ready && !_toolsOpen && !_catalogueOpen && !_findOpen) {
+    if ((_readium?.canShowChrome ?? _ready) &&
+        !_toolsOpen && !_catalogueOpen && !_findOpen) {
       AppHaptics.play(context, HapticCue.action);
       _showChrome(!_chromeTarget);
     }

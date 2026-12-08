@@ -394,12 +394,13 @@ object ReadiumReader :
         val targetY = saved?.optDouble("y", 0.0) ?: 0.0
         val progression = saved?.optJSONObject("locator")?.optJSONObject("locations")
             ?.optDouble("progression", 0.0) ?: 0.0
+        val resourceHref = expectedHref ?: saved?.optJSONObject("locator")?.optString("href")
         var needsPosition = saved != null
         val requireStable = stable || anchor != null
         val ready = kotlinx.coroutines.withTimeoutOrNull(3000L) {
             var last: String? = null
             while (previewVersion == null || previewVersion == appPreviewVersion) {
-                if (expectedHref != null && !appMatchesResource(appVisibleWebView(), expectedHref)) {
+                if (resourceHref != null && !appMatchesResource(appVisibleWebView(), resourceHref)) {
                     last = null
                     kotlinx.coroutines.delay(16)
                     continue
@@ -410,26 +411,25 @@ object ReadiumReader :
                         var expected=$expected;
                         if(!document.body||document.readyState==='loading'||
                             (document.fonts&&document.fonts.status!=='loaded')||
-                            (expected!==null&&window.__wenkuAppliedStyle!==expected))return null;
+                            (expected!==null&&window.__wenkuAppliedStyle!==expected)||
+                            (window.__wenkuPageReady&&!window.__wenkuPageReady()))return null;
                         var g=geometry(),target=$targetGeometry;
-                        var same=!target||['w','h','sw','sh','dpr'].every(function(key){
-                            return Math.abs(target[key]-g[key])<1;
-                        });
-                        if($needsPosition&&!same){
-                            readium.scrollToPosition($progression);
+                        if($needsPosition){
+                            var same=!target||['w','h','sw','sh','dpr'].every(function(key){
+                                return Math.abs(target[key]-g[key])<1;
+                            });
+                            if(!same){
+                                readium.scrollToPosition($progression);
+                            }else if(Math.abs(g.x-$targetX)>.75||Math.abs(g.y-$targetY)>.75){
+                                window.scrollTo({left:$targetX,top:$targetY,behavior:'instant'});
+                            }
                             return 'positioned';
                         }
-                        if(($needsPosition||target)&&same&&
-                            (Math.abs(g.x-$targetX)>.75||Math.abs(g.y-$targetY)>.75)){
-                            window.scrollTo({left:$targetX,top:$targetY,behavior:'instant'});
-                            return 'positioned';
-                        }
-                        if(window.__wenkuPageReady&&!window.__wenkuPageReady())return null;
                         g.paper=getComputedStyle(document.documentElement).backgroundColor;
                         return JSON.stringify(g);
                     })();
                 """.trimIndent())
-                if (expectedHref != null && !appMatchesResource(appVisibleWebView(), expectedHref)) {
+                if (resourceHref != null && !appMatchesResource(appVisibleWebView(), resourceHref)) {
                     last = null
                 } else if (sample == "\"positioned\"") {
                     needsPosition = false

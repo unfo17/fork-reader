@@ -335,6 +335,7 @@ class ReadiumPageSurface extends StatefulWidget {
     this.coverInitialEntry = false,
     this.captureEntry,
     this.replayTap,
+    this.onBlockedCenterTap,
     this.replayPress,
     this.onRetainedDrag,
     this.refreshRateLimit = 0,
@@ -356,6 +357,7 @@ class ReadiumPageSurface extends StatefulWidget {
   final bool coverInitialEntry;
   final Future<ReadiumPageFrame?> Function()? captureEntry;
   final Future<void> Function(Offset fraction)? replayTap;
+  final VoidCallback? onBlockedCenterTap;
   final Future<void> Function(String phase, Offset fraction)? replayPress;
   final ValueChanged<Map<String, dynamic>>? onRetainedDrag;
   final Future<bool> Function(int direction)? canTurn;
@@ -779,17 +781,33 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     final box = context.findRenderObject();
     if (box is! RenderBox || !box.hasSize || box.size.isEmpty) return;
     final fraction = Offset(position.dx / box.size.width, position.dy / box.size.height);
+    void showControls() {
+      if (mounted && !_overlayOpen && !_routePaused &&
+          fraction.dx >= 1 / 3 && fraction.dx <= 2 / 3) {
+        widget.onBlockedCenterTap?.call();
+      }
+    }
     final replayTap = widget.replayTap;
-    if (replayTap == null || _busy) return;
+    if (replayTap == null || _busy) {
+      showControls();
+      return;
+    }
     final key = widget.frameKey;
     _stopReturnAnimation();
     if (!_preparationInterrupted && _preparing != null) widget.onPrioritize?.call();
     _preparationInterrupted = true;
     _warmTimer?.cancel();
     try {
-      await _preparing;
-      if (!mounted || _busy || _overlayOpen || _routePaused || key != widget.frameKey) return;
-      await replayTap(fraction);
+      final preparing = _preparing;
+      if (preparing != null) await preparing.timeout(const Duration(milliseconds: 250));
+      if (!mounted || _overlayOpen || _routePaused) return;
+      if (_busy || key != widget.frameKey) {
+        showControls();
+      } else {
+        await replayTap(fraction);
+      }
+    } on TimeoutException {
+      showControls();
     } finally {
       _preparationInterrupted = false;
       if (mounted) _warmLater();
@@ -2000,7 +2018,8 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
                 !(_sceneCoversPage && widget.onRetainedDrag != null),
             child: _ReadiumRetainedInput(
               onDrag: widget.onRetainedDrag,
-              onTap: widget.replayTap != null && _previewCover != null
+              onTap: (widget.replayTap != null && _previewCover != null) ||
+                      (_sceneCoversPage && widget.onBlockedCenterTap != null)
                   ? (position) => unawaited(_replayPreviewTap(position))
                   : null,
               onHold: widget.replayPress != null && _previewCover != null && !_sceneCoversPage
