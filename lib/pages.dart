@@ -10348,7 +10348,9 @@ class _ReaderPageState extends State<ReaderPage>
                                 key: const ValueKey('reader-find-entry'),
                                 icon: CupertinoIcons.search,
                                 label: '查找',
-                                onPressed: _ready ? _findInChapter : null,
+                                onPressed: _sourceBook.chapters.isEmpty
+                                    ? null
+                                    : _findInChapter,
                               ),
                               _readerAction(
                                 key: const ValueKey('reader-night-entry'),
@@ -11515,9 +11517,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   Future<void> _findInChapter({bool wholeBook = false}) async {
     _cancelExitRequest();
-    final content = _currentContent;
-    if (!_ready ||
-        content == null ||
+    if (_sourceBook.chapters.isEmpty ||
         _findOpen ||
         _toolsOpen ||
         _catalogueOpen) {
@@ -11526,11 +11526,22 @@ class _ReaderPageState extends State<ReaderPage>
     _stopAutoScroll();
     _clearBookmarkLanding();
     _suspendListeningFollow();
-    _chapterSwitchTicket++;
-    _pendingChapter = null;
+    if (_readium == null) {
+      _chapterSwitchTicket++;
+      _pendingChapter = null;
+    }
     _findOpen = true;
     final generation = _contentGeneration;
     try {
+      final content = _currentContent ?? (await _content).content;
+      if (!mounted || generation != _contentGeneration ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      if (content == null) {
+        showNovelFeedback(context, '当前章节未能加载，暂时无法查找');
+        return;
+      }
       final result = await showJellySheet<Object>(
         context: context,
         anchor: _readerDockAnchor,
