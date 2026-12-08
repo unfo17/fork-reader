@@ -25,7 +25,8 @@ internal val EPUB_BOOK_INTERACTIONS = """
         function noteReference(anchor) {
             return tokens(anchor, 'epub:type').includes('noteref') ||
                 tokens(anchor, 'role').includes('doc-noteref') ||
-                tokens(anchor, 'rel').includes('footnote');
+                tokens(anchor, 'rel').includes('footnote') ||
+                anchor.classList.contains('duokan-footnote');
         }
         function noteElement(node) {
             return tokens(node, 'epub:type').some(function (type) {
@@ -65,15 +66,19 @@ internal val EPUB_BOOK_INTERACTIONS = """
                     tokens(child, 'epub:type').includes('backlink') ||
                     /^[↩↵↑^返回]+$/.test(child.textContent.trim())) child.remove();
             });
-            return copy.textContent.replace(/\s+/g, ' ').trim().slice(0, 32000);
+            return copy.textContent.trim();
         }
-        function showNote(target) {
-            var text = noteText(target);
+        function showNoteText(text) {
+            text = (text || '').replace(/\s+/g, ' ').trim().slice(0, 32000);
             if (!text) return false;
             var safe = document.createElementNS(xhtml, 'span');
             safe.textContent = text;
             FlutterImageBridge.onBookNote(safe.outerHTML, source);
             return true;
+        }
+        function handleClick(event) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
         }
 
         document.querySelectorAll('a[href]').forEach(function (anchor) {
@@ -90,22 +95,34 @@ internal val EPUB_BOOK_INTERACTIONS = """
             if (!event.isTrusted || event.defaultPrevented || event.button > 0) return;
             var selection = window.getSelection();
             if (selection && !selection.isCollapsed) return;
-            var anchor = event.target && event.target.closest ? event.target.closest('a') : null;
+            var element = event.target;
+            if (!element || !element.closest) return;
+            var anchor = element.closest('a');
             var url = anchor && address(anchor);
-            if (!url) return;
+            // Some publisher scripts remove href after wiring their own popover.
+            // The note icon can still carry the publisher's plain-text fallback.
+            var marker = element.closest('[zy-footnote]') ||
+                (anchor && anchor.querySelector('img[zy-footnote]'));
+            var fallback = marker && marker.getAttribute('zy-footnote');
+            if (!url) {
+                if (showNoteText(fallback)) {
+                    ++latestLink;
+                    handleClick(event);
+                }
+                return;
+            }
             if (url.protocol === 'http:' || url.protocol === 'https:') {
                 // Named windows cannot be opened by the embedded EPUB view.
                 anchor.removeAttribute('target');
             }
             if (!packageLink(url) || anchor.hasAttribute('download')) return;
-            event.preventDefault();
-            event.stopImmediatePropagation();
+            handleClick(event);
 
             var request = ++latestLink;
             var explicit = noteReference(anchor);
             if (sameResource(url)) {
                 var target = targetIn(document, url.hash);
-                if (target && (explicit || noteElement(target)) && showNote(target)) return;
+                if (target && (explicit || noteElement(target)) && showNoteText(noteText(target))) return;
             } else if (url.hash) {
                 var resource = new URL(url.href);
                 resource.hash = '';
@@ -115,16 +132,17 @@ internal val EPUB_BOOK_INTERACTIONS = """
                         if (request !== latestLink) return false;
                         var doc = new DOMParser().parseFromString(markup, 'text/html');
                         var target = targetIn(doc, url.hash);
-                        return !!(target && (explicit || noteElement(target)) && showNote(target));
+                        return !!(target && (explicit || noteElement(target)) &&
+                            showNoteText(noteText(target)));
                     });
                 }).catch(function () { return false; }).then(function (shown) {
                     if (!shown && request === latestLink && document.visibilityState !== 'hidden') {
-                        FlutterImageBridge.onBookLink(url.href, source);
+                        if (!showNoteText(fallback)) FlutterImageBridge.onBookLink(url.href, source);
                     }
                 });
                 return;
             }
-            FlutterImageBridge.onBookLink(url.href, source);
+            if (!showNoteText(fallback)) FlutterImageBridge.onBookLink(url.href, source);
         }, true);
     })();
 """.trimIndent()
