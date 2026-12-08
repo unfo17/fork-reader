@@ -298,11 +298,13 @@ class ReadiumPageTurnController {
     Future<void> Function() action, {
     Future<ReadiumPageFrame?> Function()? capture,
     int? transitionDirection,
+    int? Function()? landedDirection,
     bool chapterEntrance = false,
   }) async {
     final owner = _owner;
     if (owner == null) return action();
     await owner._navigate(action, capture: capture, transitionDirection: transitionDirection,
+      landedDirection: landedDirection,
       chapterEntrance: chapterEntrance);
   }
 }
@@ -1571,6 +1573,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     Future<void> Function() action, {
     Future<ReadiumPageFrame?> Function()? capture,
     int? transitionDirection,
+    int? Function()? landedDirection,
     bool chapterEntrance = false,
   }) async {
     _stopReturnAnimation();
@@ -1586,7 +1589,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     ReadiumPageFrame? from, target;
     try {
       from = await _takeFrame(capturePage);
-      if (from == null && transitionDirection != null && mounted) {
+      if (from == null && (transitionDirection != null || landedDirection != null) && mounted) {
         from = await capturePage();
       }
       if (mounted && from != null) {
@@ -1601,7 +1604,8 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
       }
       await action();
       if (!mounted || MediaQuery.disableAnimationsOf(context)) return;
-      if (!chapterEntrance && (from == null || transitionDirection == null)) return;
+      final requestedDirection = landedDirection?.call() ?? transitionDirection;
+      if (!chapterEntrance && (from == null || requestedDirection == null)) return;
       for (var attempt = 0; attempt < 2 && mounted; attempt++) {
         target = await capturePage();
         if (target != null && target.location != from?.location) break;
@@ -1622,8 +1626,8 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
         _stopReturnAnimation();
         return;
       }
-      if (from == null || transitionDirection == null) return;
-      final direction = _visualDirection(transitionDirection);
+      if (from == null || requestedDirection == null) return;
+      final direction = _visualDirection(requestedDirection);
       final effect = prefs.pageEffect == ReaderPageEffect.none ||
               (target == null && (prefs.pageEffect != ReaderPageEffect.paper || direction < 0))
           ? ReaderPageEffect.fade

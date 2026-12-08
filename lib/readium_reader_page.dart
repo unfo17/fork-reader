@@ -753,25 +753,57 @@ class ReadiumReaderBridge extends ChangeNotifier {
     if (_disposed || _owner != this || _navigating) return;
     onUserNavigation();
     _layoutAnchor = null;
-    _seekTicket++;
-    _navigating = true;
-    _nativeEventTicket++;
-    try {
-      await turns.navigate(() async {
-        if (_disposed || _owner != this) return;
-        final moved = await native.invokeMethod<bool>('bookLink', {'href': href});
-        final visible = await _visibleLocator();
-        if (visible != null) await _publishVisibleLocator(visible);
-        if (moved != true && !_disposed) {
-          onAction('boundary', '原书链接的目标暂时无法定位');
-        }
-      }, capture: () => _capturePage(allowNavigating: true));
-    } on PlatformException {
-      if (!_disposed) onAction('boundary', '原书链接的目标暂时无法定位');
-    } finally {
-      _navigating = false;
-      if (!_disposed) notifyListeners();
+    final ticket = ++_seekTicket;
+    _interruptPreview();
+    await command(() async {
+      if (ticket != _seekTicket) return;
+      final origin = locator;
+      int? direction;
+      _navigating = true;
+      _nativeEventTicket++;
+      try {
+        await turns.navigate(() async {
+          if (_disposed || _owner != this || ticket != _seekTicket) return;
+          final moved = await native.invokeMethod<bool>('bookLink', {
+            'href': href,
+            'style': _fixedLayout == true ? null : _appliedStyleSignature,
+          });
+          if (_disposed || _owner != this) return;
+          if (moved != true) {
+            onAction('boundary', '原书链接的目标暂时无法定位');
+          }
+          final visible = await _visibleLocator();
+          if (visible == null) return;
+          if (moved == true) direction = _bookLinkDirection(origin, visible);
+          await _publishVisibleLocator(visible);
+        }, capture: () => _capturePage(allowNavigating: true),
+          landedDirection: () => direction);
+      } on PlatformException {
+        if (!_disposed) onAction('boundary', '原书链接的目标暂时无法定位');
+      } finally {
+        _navigating = false;
+        if (!_disposed) notifyListeners();
+      }
+    }, waitForPreparation: false);
+  }
+
+  int? _bookLinkDirection(rd.Locator? origin, rd.Locator destination) {
+    if (origin == null) return null;
+    String resource(String href) => href.split('#').first.split('?').first;
+    final from = resource(origin.href), to = resource(destination.href);
+    if (from == to) {
+      final previous = origin.locations?.progression;
+      final current = destination.locations?.progression;
+      if (previous == null || current == null || (previous - current).abs() < 0.00001) {
+        return null;
+      }
+      return current.compareTo(previous);
     }
+    final order = publication?.readingOrder;
+    final start = order?.indexWhere((link) => resource(link.href) == from) ?? -1;
+    final end = order?.indexWhere((link) => resource(link.href) == to) ?? -1;
+    if (start >= 0 && end >= 0) return end.compareTo(start);
+    return chapterFor(destination) < chapterFor(origin) ? -1 : 1;
   }
 
   Future<rd.Locator?> _visibleLocator() async {
