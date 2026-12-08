@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_ui.dart';
+import 'archive_feature_ui.dart' show FeatureEntry;
 import 'user_fonts.dart' show bookOriginalFont;
 import 'readium_reader_page.dart';
 import 'app_window_insets.dart';
@@ -68,6 +69,7 @@ import 'native_effects.dart' show NativeGlassGroup;
 import 'lan_handoff_widgets.dart';
 import 'lan_reading_sync.dart';
 import 'network_status.dart';
+import 'novalpie_page.dart';
 import 'novel_feed_controller.dart';
 import 'offline_repository.dart';
 import 'offline_widgets.dart';
@@ -1443,27 +1445,43 @@ class DiscoverPage extends StatelessWidget {
     BuildContext context,
     AutoNovelRepository source,
   ) async {
-    final selected = await showJellySheet<AutoNovelCatalogue>(
+    final selected = await showJellySheet<Object>(
       context: context,
       reduceMotion: state.reduceMotion,
       maxHeight: MediaQuery.sizeOf(context).height * .7,
       builder: (sheet) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
-        child: GlassChoiceGroup<AutoNovelCatalogue>(
-          name: 'auto-novel-catalogue',
-          label: '机翻机器人书目',
-          value: source.catalogue,
-          options: {
-            for (final type in AutoNovelCatalogue.values) type: type.label,
-          },
-          optionName: (type) => type.name,
-          onChanged: (type) => Navigator.pop(sheet, type),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            GlassChoiceGroup<AutoNovelCatalogue>(
+              name: 'auto-novel-catalogue',
+              label: '机翻机器人书目',
+              value: source.catalogue,
+              options: {
+                for (final type in AutoNovelCatalogue.values) type: type.label,
+              },
+              optionName: (type) => type.name,
+              onChanged: (type) => Navigator.pop(sheet, type),
+            ),
+            const SizedBox(height: 16),
+            FeatureEntry(
+              key: const ValueKey('discover-novalpie'),
+              title: 'NovalPie',
+              subtitle: '在官网搜索与阅读',
+              icon: CupertinoIcons.globe,
+              onTap: () => Navigator.pop(sheet, NovalPieDestination.search),
+            ),
+          ],
         ),
       ),
     );
-    if (!context.mounted || selected == null) {
+    if (!context.mounted) return;
+    if (selected is NovalPieDestination) {
+      await openNovalPie(context, selected);
       return;
     }
+    if (selected is! AutoNovelCatalogue) return;
     if (selected == source.catalogue) {
       if (selected != AutoNovelCatalogue.web) {
         await _chooseCatalogueOptions(context, source, selected);
@@ -4810,12 +4828,15 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       ? '移出书架'
       : '加入书架';
 
+  bool get _showSecondaryAction =>
+      !isLocalBook(novel.id) || _resumeChapter != null;
+
   ({bool stacked, double height, double extent}) _footerGeometry(
     BuildContext context,
   ) => glassActionDockGeometry(
     context,
     primary: _primaryLabel,
-    secondary: _secondaryLabel,
+    secondary: _showSecondaryAction ? _secondaryLabel : null,
   );
 
   Widget _footerActions(BuildContext context) {
@@ -4825,7 +4846,11 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
         ? onRetry
         : novel.chapters.isEmpty
         ? null
-        : () => _openReader(context, _resumeChapter ?? 0);
+        : () => _openReader(
+            context,
+            _resumeChapter ?? 0,
+            fromBeginning: isLocalBook(novel.id) && _resumeChapter == null,
+          );
     final theme = Theme.of(context);
     final primary = _footerAction(
       context,
@@ -4836,25 +4861,29 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       loading: isLoading,
       onTap: action,
     );
-    final secondary = _footerAction(
-      context,
-      key: ValueKey(
-        isLocalBook(novel.id) ? 'detail-read-from-beginning' : 'detail-shelf-button',
-      ),
-      icon: isLocalBook(novel.id)
-          ? CupertinoIcons.backward_end
-          : state.contains(novel.id)
-          ? CupertinoIcons.bookmark_fill
-          : CupertinoIcons.bookmark,
-      label: _secondaryLabel,
-      onTap: isLocalBook(novel.id)
-          ? !isLoading && loadError == null && novel.chapters.isNotEmpty
-                ? () => _openReader(context, 0, fromBeginning: true)
-                : null
-          : _shelfChanging
-          ? null
-          : _toggleShelf,
-    );
+    final secondary = _showSecondaryAction
+        ? _footerAction(
+            context,
+            key: ValueKey(
+              isLocalBook(novel.id)
+                  ? 'detail-read-from-beginning'
+                  : 'detail-shelf-button',
+            ),
+            icon: isLocalBook(novel.id)
+                ? CupertinoIcons.backward_end
+                : state.contains(novel.id)
+                ? CupertinoIcons.bookmark_fill
+                : CupertinoIcons.bookmark,
+            label: _secondaryLabel,
+            onTap: isLocalBook(novel.id)
+                ? !isLoading && loadError == null && novel.chapters.isNotEmpty
+                      ? () => _openReader(context, 0, fromBeginning: true)
+                      : null
+                : _shelfChanging
+                ? null
+                : _toggleShelf,
+          )
+        : null;
     final geometry = _footerGeometry(context);
     return Theme(
       key: const ValueKey('detail-action-dock'),
@@ -4862,7 +4891,9 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       child: ControlMaterialScope.chrome(
         child: SizedBox(
           height: geometry.height,
-          child: geometry.stacked
+          child: secondary == null
+              ? SizedBox(width: double.infinity, child: primary)
+              : geometry.stacked
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [

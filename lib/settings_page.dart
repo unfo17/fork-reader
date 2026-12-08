@@ -18,6 +18,7 @@ import 'local_platform.dart';
 import 'lan_reading_page.dart';
 import 'lan_reading_sync.dart';
 import 'low_performance_page.dart';
+import 'novalpie_page.dart';
 import 'novelia_account_page.dart';
 import 'novelia_session.dart';
 import 'palette_settings_page.dart';
@@ -74,6 +75,22 @@ class SettingsPage extends StatelessWidget {
               slot: ('settings', 'novelia-account'),
             ),
           ),
+        FeatureEntry(
+          key: const ValueKey('settings-novalpie-account'),
+          title: 'NovalPie 账号',
+          subtitle: '官网登录、搜索与收藏',
+          icon: CupertinoIcons.globe,
+          onTap: () => pushNovelPage<void>(
+            context,
+            const ArchiveFeaturePage(
+              title: 'NovalPie 账号',
+              code: 'NOVALPIE / ACCOUNT',
+              child: NovalPieAccountPage(),
+            ),
+            reduceMotion: state.reduceMotion,
+            slot: ('settings', 'novalpie-account'),
+          ),
+        ),
         _sectionEntry(
           context,
           id: 'usage',

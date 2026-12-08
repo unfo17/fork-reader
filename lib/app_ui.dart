@@ -1058,11 +1058,11 @@ class _PaintedIconActionState extends State<_PaintedIconAction> {
   }
 }
 
-/// Shared sizing for the detail and batch-action pair, including large text.
+/// Shared sizing for the detail and batch-action dock, including large text.
 ({bool stacked, double height, double extent}) glassActionDockGeometry(
   BuildContext context, {
   required String primary,
-  required String secondary,
+  required String? secondary,
 }) {
   final media = MediaQuery.of(context);
   final width = math.min(
@@ -1096,13 +1096,14 @@ class _PaintedIconActionState extends State<_PaintedIconAction> {
     return result;
   }
 
-  final first = actionSize(primary), second = actionSize(secondary);
+  final first = actionSize(primary);
+  final second = secondary == null ? null : actionSize(secondary);
   final rowWidth = math.max(0.0, width - DockLayout.actionGap);
-  final stacked =
-      second.width > rowWidth * 5 / 12 || first.width > rowWidth * 7 / 12;
+  final stacked = second != null &&
+      (second.width > rowWidth * 5 / 12 || first.width > rowWidth * 7 / 12);
   final actionHeight = math.max(
     DockLayout.heightOf(context),
-    math.max(first.height, second.height),
+    math.max(first.height, second?.height ?? 0),
   );
   final height = stacked
       ? actionHeight * 2 + DockLayout.actionGap
