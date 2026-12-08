@@ -880,6 +880,20 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     ReadiumPageFrame? from;
     final held = <ReadiumPageFrame>[];
     var committed = false;
+    int requestedDirection() => gesture == null ? direction :
+        (widget.controller._sign * widget.controller._directionMultiplier).round();
+    Future<bool> turnWithoutSnapshot(int side) async {
+      // Let the preview worker return Readium to the visible page first.
+      await _preparing;
+      if (!mounted || (widget.canTurn != null && !await widget.canTurn!(side))) return false;
+      if (!mounted || !await widget.step(side, false) || !mounted) return false;
+      setState(_releasePresentedPage);
+      _clearNeighbors();
+      _cached?.dispose();
+      _cached = null;
+      widget.onPageTurn?.call();
+      return true;
+    }
     try {
       if (_cached case final cached?) {
         from = cached.retain();
@@ -887,8 +901,14 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
         await _preparing;
         from = await _takeFrame(widget.capture);
       }
-      if (from == null || !mounted) return;
-      final requested = gesture == null ? direction : (widget.controller._sign * widget.controller._directionMultiplier).round();
+      if (!mounted) return;
+      if (from == null) {
+        if (gesture == null || (await gesture.future).commit) {
+          committed = await turnWithoutSnapshot(requestedDirection());
+        }
+        return;
+      }
+      final requested = requestedDirection();
       if (gesture == null) {
         await _prepareNeighbors(from, requiredDirection: requested);
       } else if (!gesture.isCompleted) {
@@ -896,18 +916,19 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
       }
       if (!mounted) return;
       final release = gesture?.isCompleted == true ? await gesture!.future : null;
-      if (release != null && (!release.commit || !release.hadDestination)) {
-        if (release.commit && _edges.contains(requested)) {
-          await widget.canTurn?.call(requested);
+      if (release != null) {
+        if (!release.commit) return;
+        if (!release.hadDestination && _neighbors[requestedDirection()] == null) {
+          committed = await turnWithoutSnapshot(requestedDirection());
+          return;
         }
-        return;
       }
       // Keep both neighbours alive through frame-key changes during landing.
       for (final frame in _neighbors.values) { held.add(frame.retain()); }
-      final initialDirection = gesture == null ? direction : (widget.controller._sign * widget.controller._directionMultiplier).round();
+      final initialDirection = requestedDirection();
       _dragDirection = initialDirection;
       if (_neighbors[initialDirection] == null && gesture == null) {
-        await widget.canTurn?.call(initialDirection);
+        committed = await turnWithoutSnapshot(initialDirection);
         return;
       }
       setState(() {
@@ -938,7 +959,6 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
       if (_to != target && mounted) setState(() => _to = target);
       if (target == null) {
         finish = false;
-        if (_edges.contains(_dragDirection)) await widget.canTurn?.call(_dragDirection);
       }
       final origin = from;
       Future<bool> adopt(ReadiumPageFrame target) async {
@@ -995,6 +1015,10 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
         if (_previewHandedOff && mounted) await widget.land!(from);
       }
       if (!mounted) return;
+      if (target == null && gesture != null && (await gesture.future).commit) {
+        committed = await turnWithoutSnapshot(_dragDirection);
+        return;
+      }
       if (finish && target != null) {
         // Hold the complete target bitmap while Readium adopts its exact anchor.
         // No live target layout is exposed in the middle of a gesture.

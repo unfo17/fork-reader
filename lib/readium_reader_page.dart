@@ -1651,9 +1651,9 @@ class ReadiumReaderBridge extends ChangeNotifier {
                   var ready=true,w=innerWidth,h=innerHeight;
                   for(var img of Array.from(document.images)){
                     var r=img.getBoundingClientRect();
-                    var visible=r.right>0&&r.left<w&&r.bottom>0&&r.top<h;
                     var nearby=r.right>-w&&r.left<2*w&&r.bottom>-h&&r.top<2*h;
-                    if(!nearby)continue;
+                    if(!nearby||getComputedStyle(img).visibility!=='visible')continue;
+                    var visible=r.right>0&&r.left<w&&r.bottom>0&&r.top<h;
                     if(img.loading==='lazy')img.loading='eager';
                     if(!img.complete){if(visible)ready=false;continue;}
                     if(!img.naturalWidth||!img.decode)continue;
