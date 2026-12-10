@@ -70,6 +70,7 @@ import 'lan_reading_sync.dart';
 import 'network_status.dart';
 import 'novalpie_page.dart';
 import 'novalpie_repository.dart';
+import 'novalpie_session.dart';
 import 'novel_feed_controller.dart';
 import 'offline_repository.dart';
 import 'offline_widgets.dart';
@@ -3952,9 +3953,17 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
         ) when source.owns(novel.id) => (source: source, books: local),
         _ => null,
       };
-  NovalPieRepository? get _novalPieBook => switch (repository) {
-    OfflineNovelRepository(remote: AutoNovelRepository(novalPie: final source?))
-        when source.owns(novel.id) => source,
+  ({NovalPieRepository source, NovalPieSession session, LocalBookStore books})?
+  get _novalPieBook => switch (repository) {
+    OfflineNovelRepository(
+      remote: AutoNovelRepository(
+        novalPie: final source?,
+        novalPieSession: final session?,
+      ),
+      local: final books?,
+    )
+        when source.owns(novel.id) =>
+      (source: source, session: session, books: books),
     _ => null,
   };
 
@@ -4239,12 +4248,12 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                         ),
                                       ),
                                     ),
-                                  if (_novalPieBook case final source?)
+                                  if (_novalPieBook case final online?)
                                     Padding(
                                       padding: const EdgeInsets.only(top: 24),
                                       child: NovalPieBookActions(
                                         key: ValueKey(novel.id),
-                                        source: source,
+                                        source: online.source,
                                         bookId: novel.id,
                                       ),
                                     ),
@@ -5216,12 +5225,22 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
 
   Widget _header(BuildContext context) {
     final online = _autoNovelBook;
-    final epubInHeader = online != null && !_canCacheChapters;
+    final novalPie = _novalPieBook;
+    final autoNovelEpub = online != null && !_canCacheChapters;
+    final epubInHeader = autoNovelEpub || novalPie != null;
     final canOpen = !isLoading && loadError == null;
-    final onDownload =
-        epubInHeader && canOpen && online.source.downloads(novel).isNotEmpty
-        ? () => _autoNovelActionsKey.currentState?.openDownloads()
-        : null;
+    final VoidCallback? onCloudAction;
+    if (!canOpen) {
+      onCloudAction = null;
+    } else if (novalPie != null) {
+      onCloudAction = novalPie.source.canExport(novel.id)
+          ? _openNovalPieDownload
+          : null;
+    } else if (autoNovelEpub && online.source.downloads(novel).isNotEmpty) {
+      onCloudAction = () => _autoNovelActionsKey.currentState?.openDownloads();
+    } else {
+      onCloudAction = _canCacheChapters ? _openCache : null;
+    }
     return ArchiveHeaderBar(
       leading: GlassIconButton(
         icon: CupertinoIcons.back,
@@ -5251,14 +5270,32 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
             key: const ValueKey('detail-cache'),
             icon: CupertinoIcons.cloud_download,
             label: epubInHeader ? '下载 EPUB' : '缓存图书',
-            onPressed: epubInHeader
-                ? onDownload
-                : canOpen && _canCacheChapters
-                ? _openCache
-                : null,
+            onPressed: onCloudAction,
           ),
       ],
     );
+  }
+
+  Future<void> _openNovalPieDownload() async {
+    final online = _novalPieBook;
+    if (online == null || _cacheOpen) return;
+    _cacheOpen = true;
+    try {
+      final imported = await pushNovelPage<bool>(
+        context,
+        NovalPieEpubDownloadPage(
+          session: online.session,
+          page: online.source.sitePage(novel.id),
+          books: online.books,
+        ),
+        reduceMotion: _reduceMotion,
+      );
+      if (mounted && imported == true) {
+        showNovelFeedback(context, 'EPUB 已导入本地书架');
+      }
+    } finally {
+      _cacheOpen = false;
+    }
   }
 
   Future<void> _openCache() async {

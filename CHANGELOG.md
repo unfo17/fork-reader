@@ -1,5 +1,10 @@
 # 版本说明
 
+## 1.0.1-readium-preview.12 · 构建 2408
+
+- NovalPie 图书详情右上角新增 EPUB 下载入口，下载完成后直接导入本地书架。
+- 下载沿用 NovalPie 官网的授权、积分确认和 EPUB 选项。
+
 ## 1.0.1-readium-preview.11 · 构建 2407
 
 - NovalPie 接入原生「发现」，登录后可浏览书目、搜索和管理官网收藏。

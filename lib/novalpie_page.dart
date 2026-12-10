@@ -1,11 +1,16 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'app_interactions.dart';
 import 'app_ui.dart';
 import 'archive_feature_ui.dart';
+import 'local_books.dart';
 import 'novalpie_repository.dart';
 import 'novalpie_session.dart';
 
@@ -46,8 +51,9 @@ class NovalPieAccountPage extends StatelessWidget {
               try {
                 await session.logout();
               } catch (_) {
-                if (context.mounted)
+                if (context.mounted) {
                   showNovelFeedback(context, 'NovalPie 退出失败，请重试');
+                }
               }
             },
           ),
@@ -135,6 +141,118 @@ class _NovalPieLoginState extends State<_NovalPieLogin> {
   );
 }
 
+class NovalPieEpubDownloadPage extends StatefulWidget {
+  const NovalPieEpubDownloadPage({
+    super.key,
+    required this.session,
+    required this.page,
+    required this.books,
+  });
+
+  final NovalPieSession session;
+  final Uri page;
+  final LocalBookStore books;
+
+  @override
+  State<NovalPieEpubDownloadPage> createState() =>
+      _NovalPieEpubDownloadPageState();
+}
+
+class _NovalPieEpubDownloadPageState extends State<NovalPieEpubDownloadPage> {
+  NovalPieEpubExport? _export;
+  WebViewController? _browser;
+  String? _error;
+  bool _importing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_download());
+  }
+
+  Future<void> _download() async {
+    Directory? work;
+    try {
+      final export = _export = widget.session.openEpubExport(widget.page);
+      final browser = await export.browser;
+      if (!mounted) return;
+      setState(() => _browser = browser);
+      final file = await export.waitForFile();
+      if (!mounted || file == null) return;
+      setState(() => _importing = true);
+      final cache = await getTemporaryDirectory();
+      work = await cache.createTemp('novalpie-');
+      final path = File('${work.path}/book.epub');
+      await export.writeFile(path, file.length);
+      if (!mounted) return;
+      await widget.books.importFile(file.name, path.path);
+      await export.close();
+      if (mounted) Navigator.pop(context, true);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = error is FormatException
+              ? error.message.toString()
+              : 'EPUB 下载或导入失败，请重试';
+          _importing = false;
+        });
+      }
+    } finally {
+      await _export?.close();
+      try {
+        await work?.delete(recursive: true);
+      } on FileSystemException {
+        // The cache can already have been cleared by the OS.
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_export?.close());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_importing,
+    child: Scaffold(
+      appBar: AppBar(title: const AppText('下载 NovalPie EPUB')),
+      body: SafeArea(
+        child: switch ((_error, _browser)) {
+          (final error?, _) => Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: AppText(error, textAlign: TextAlign.center),
+            ),
+          ),
+          (_, final browser?) => Stack(
+            fit: StackFit.expand,
+            children: [
+              WebViewWidget(controller: browser),
+              if (_importing)
+                ColoredBox(
+                  color: Theme.of(context).colorScheme.surface,
+                  child: const Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator(),
+                        SizedBox(height: 16),
+                        AppText('正在导入本地书架'),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          _ => const Center(child: CircularProgressIndicator()),
+        },
+      ),
+    ),
+  );
+}
+
 class NovalPieBookActions extends StatefulWidget {
   const NovalPieBookActions({
     super.key,
@@ -198,12 +316,7 @@ class _NovalPieBookActionsState extends State<NovalPieBookActions> {
         onPressed: _busy || _favorite == null ? null : _toggle,
         child: AppText(_favorite == true ? '取消官网收藏' : '加入官网收藏'),
       ),
-      GlassTextButton(
-        onPressed: _site,
-        child: AppText(
-          widget.source.canExport(widget.bookId) ? '官网详情与导出' : '官网详情',
-        ),
-      ),
+      GlassTextButton(onPressed: _site, child: const AppText('官网详情')),
     ],
   );
 }

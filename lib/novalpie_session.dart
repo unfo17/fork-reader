@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+
+import 'book_import_limits.dart';
 
 abstract interface class NovalPieClient {
   Future<dynamic> get(String path, [Map<String, String>? query]);
@@ -31,15 +34,22 @@ class NovalPieSession implements NovalPieClient {
   Future<void> _queue = Future.value();
   int _requestId = 0;
   bool _loginOpen = false;
+  NovalPieEpubExport? _export;
 
   Future<WebViewController> _browser() => _view ??= () async {
     final controller = WebViewController();
     await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
     await controller.setNavigationDelegate(
       NavigationDelegate(
-        onNavigationRequest: (next) => !next.isMainFrame || _onsite(next.url)
-            ? NavigationDecision.navigate
-            : NavigationDecision.prevent,
+        onNavigationRequest: (next) {
+          if (!next.isMainFrame) return NavigationDecision.navigate;
+          final export = _export;
+          return _onsite(next.url) &&
+                  (export == null ||
+                      Uri.parse(next.url).path == export.page.path)
+              ? NavigationDecision.navigate
+              : NavigationDecision.prevent;
+        },
       ),
     );
     return controller;
@@ -49,6 +59,21 @@ class NovalPieSession implements NovalPieClient {
     final next = _queue.then((_) async => action(await _browser()));
     _queue = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return next;
+  }
+
+  NovalPieEpubExport openEpubExport(Uri page) {
+    if (!_onsite(page.toString()) ||
+        !RegExp(r'^/book/\d+$').hasMatch(page.path)) {
+      throw const FormatException('NovalPie 图书地址无效');
+    }
+    if (_loginOpen || account.value == null) {
+      throw const FormatException('请在设置中登录 NovalPie');
+    }
+    if (_export != null) throw const FormatException('NovalPie 正在下载');
+    final export = NovalPieEpubExport._(this, page, ++_requestId);
+    _export = export;
+    export.browser = _run(export._open);
+    return export;
   }
 
   Future<void> restore() async {
@@ -61,6 +86,9 @@ class NovalPieSession implements NovalPieClient {
   }
 
   Future<WebViewController> openLogin() {
+    if (_export != null) {
+      return Future.error(const FormatException('NovalPie 正在下载'));
+    }
     _loginOpen = true;
     return _run((browser) async {
       await browser.loadRequest(page('/login'));
@@ -113,9 +141,14 @@ class NovalPieSession implements NovalPieClient {
     WebViewController browser,
     String script, {
     Duration timeout = const Duration(seconds: 18),
+    Duration interval = const Duration(milliseconds: 150),
+    bool Function()? cancelled,
   }) async {
     final clock = Stopwatch()..start();
     while (clock.elapsed < timeout) {
+      if (cancelled?.call() == true) {
+        throw const FormatException('NovalPie 下载已取消');
+      }
       try {
         final result = await browser
             .runJavaScriptReturningResult(script)
@@ -127,7 +160,7 @@ class NovalPieSession implements NovalPieClient {
       } on Exception {
         // A navigation can replace the document between samples.
       }
-      await Future<void>.delayed(const Duration(milliseconds: 150));
+      await Future<void>.delayed(interval);
     }
     throw const FormatException('NovalPie 页面响应超时，请检查网络或重新登录');
   }
@@ -151,6 +184,7 @@ class NovalPieSession implements NovalPieClient {
     String method = 'GET',
     bool allowSignedOut = false,
   }) async {
+    if (_export != null) throw const FormatException('NovalPie 正在下载');
     await _ensureOrigin(browser);
     final address = Uri(path: '/api$path', queryParameters: query).toString();
     final id = ++_requestId;
@@ -230,6 +264,7 @@ class NovalPieSession implements NovalPieClient {
 
   @override
   Future<List<String>> chapter(int book, int chapter) => _run((browser) async {
+    if (_export != null) throw const FormatException('NovalPie 正在下载');
     if (_loginOpen) throw const FormatException('请先完成 NovalPie 登录');
     if (account.value == null) throw const FormatException('请在设置中登录 NovalPie');
     final path = '/book/$book/$chapter';
@@ -266,4 +301,202 @@ class NovalPieSession implements NovalPieClient {
     ''', timeout: const Duration(seconds: 25));
     return (contents as List).whereType<String>().toList(growable: false);
   });
+}
+
+/// Transfers the website's completed EPUB in bounded chunks. The website
+/// handles export availability, confirmation, and generation in its own UI.
+class NovalPieEpubExport {
+  NovalPieEpubExport._(this._session, this.page, this._id);
+
+  final NovalPieSession _session;
+  final Uri page;
+  final int _id;
+  late final Future<WebViewController> browser;
+  bool _closed = false;
+
+  String get _onBook =>
+      'location.origin === "${NovalPieSession.origin}" && '
+      'location.pathname === ${jsonEncode(page.path)}';
+  String get _onExport =>
+      '($_onBook) && window.__readingNovalPieExport?.id === $_id';
+
+  Future<WebViewController> _open(WebViewController view) async {
+    if (_closed) return view;
+    await view.loadRequest(page);
+    await _session._poll(view, '''
+      $_onBook && document.readyState !== 'loading' ? 'true' : false
+    ''', cancelled: () => _closed);
+    await view.runJavaScript('''
+      (() => {
+        if (!($_onBook)) return;
+        const create = URL.createObjectURL;
+        const revoke = URL.revokeObjectURL;
+        const click = HTMLAnchorElement.prototype.click;
+        let candidate;
+        const job = {id: $_id};
+        const createEpub = function(blob) {
+          const url = create.call(this, blob);
+          if (blob instanceof Blob && blob.type === 'application/epub+zip')
+            candidate = {url, blob};
+          return url;
+        };
+        const revokeEpub = function(url) {
+          if (candidate?.url === url) candidate = undefined;
+          return revoke.call(this, url);
+        };
+        const downloadEpub = function() {
+          if ($_onExport && candidate?.url === this.href &&
+              /[.]epub\$/i.test(this.download)) {
+            job.blob ??= candidate.blob;
+            job.filename ??= this.download;
+            return;
+          }
+          return click.call(this);
+        };
+        job.close = () => {
+          job.observer?.disconnect();
+          if (URL.createObjectURL === createEpub) URL.createObjectURL = create;
+          if (URL.revokeObjectURL === revokeEpub) URL.revokeObjectURL = revoke;
+          if (HTMLAnchorElement.prototype.click === downloadEpub)
+            HTMLAnchorElement.prototype.click = click;
+          delete window.__readingNovalPieExport;
+        };
+        URL.createObjectURL = createEpub;
+        URL.revokeObjectURL = revokeEpub;
+        HTMLAnchorElement.prototype.click = downloadEpub;
+        window.__readingNovalPieExport = job;
+
+        // Open the site's options, then preselect EPUB. Confirmation stays
+        // with the user, including any payment or points the site displays.
+        let opened = false;
+        const select = () => {
+          if (!($_onExport)) return;
+          if (!opened) {
+            const download = [...document.querySelectorAll(
+              'button[title="下载 TXT / EPUB"]:not(:disabled)'
+            )].find(button => button.getClientRects().length);
+            if (!download) return;
+            opened = true;
+            download.click();
+          }
+          const label = [...document.querySelectorAll('button:not(:disabled) span')]
+            .find(span => span.textContent.trim() === 'EPUB' && span.getClientRects().length);
+          if (label) {
+            job.observer.disconnect();
+            label.closest('button').click();
+          }
+        };
+        job.observer = new MutationObserver(select);
+        job.observer.observe(document.body, {childList:true, subtree:true, attributes:true});
+        select();
+      })();
+    ''');
+    await _session._poll(
+      view,
+      "$_onExport ? 'true' : false",
+      cancelled: () => _closed,
+    );
+    return view;
+  }
+
+  Future<({String name, int length})?> waitForFile() async {
+    final view = await browser;
+    while (!_closed) {
+      final result = await _session._poll(view, '''
+        $_onExport ? JSON.stringify(window.__readingNovalPieExport.blob
+          ? {name:window.__readingNovalPieExport.filename,
+             length:window.__readingNovalPieExport.blob.size} : null) : false
+      ''', cancelled: () => _closed);
+      if (result is Map &&
+          result['name'] is String &&
+          result['length'] is int) {
+        final length = result['length'] as int;
+        if (length > maxLocalEpubBytes) {
+          throw FormatException(localBookSizeMessage('book.epub'));
+        }
+        if (length < 4) throw const FormatException('官网返回的 EPUB 不完整');
+        final name = (result['name'] as String)
+            .split(RegExp(r'[/\\]'))
+            .last
+            .replaceAll(RegExp(r'[\x00-\x1f]'), '')
+            .trim();
+        return (
+          name: name.length > 5 && name.toLowerCase().endsWith('.epub')
+              ? name
+              : 'NovalPie.epub',
+          length: length,
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    return null;
+  }
+
+  Future<void> writeFile(File file, int length) async {
+    final view = await browser;
+    final output = await file.open(mode: FileMode.write);
+    const chunkSize = 192 * 1024;
+    try {
+      for (var offset = 0; offset < length; offset += chunkSize) {
+        if (_closed) throw const FormatException('NovalPie 下载已取消');
+        final end = (offset + chunkSize).clamp(0, length);
+        await view.runJavaScript('''
+          (() => {
+            if (!($_onExport)) return;
+            const job = window.__readingNovalPieExport;
+            job.chunk = null;
+            const reader = new FileReader();
+            reader.onload = () => {
+              job.chunk = JSON.stringify({offset:$offset,
+                data:reader.result.split(',')[1]});
+            };
+            reader.readAsDataURL(job.blob.slice($offset, $end));
+          })();
+        ''');
+        final chunk = await _session._poll(
+          view,
+          '''
+          $_onExport ? (window.__readingNovalPieExport.chunk || false) : false
+        ''',
+          interval: const Duration(milliseconds: 16),
+          cancelled: () => _closed,
+        );
+        if (chunk is! Map ||
+            chunk['offset'] != offset ||
+            chunk['data'] is! String) {
+          throw const FormatException('官网返回的 EPUB 不完整');
+        }
+        final bytes = base64Decode(chunk['data'] as String);
+        if (bytes.length != end - offset ||
+            (offset == 0 &&
+                (bytes[0] != 0x50 ||
+                    bytes[1] != 0x4b ||
+                    bytes[2] != 3 ||
+                    bytes[3] != 4))) {
+          throw const FormatException('官网返回的文件不是有效的 EPUB');
+        }
+        await output.writeFrom(bytes);
+      }
+    } finally {
+      await output.close();
+    }
+  }
+
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    try {
+      await _session._run(
+        (view) => view
+            .runJavaScript('''
+        if ($_onExport) window.__readingNovalPieExport.close();
+      ''')
+            .timeout(const Duration(seconds: 3)),
+      );
+    } on Exception {
+      // Navigating away already removes the export hooks.
+    } finally {
+      if (_session._export == this) _session._export = null;
+    }
+  }
 }
