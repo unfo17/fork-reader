@@ -16,9 +16,12 @@ class NovalPieRepository {
   final _canExport = <int, bool>{};
   final _favoriteTypes = <int, String>{};
 
-  bool owns(int id) => id > _baseId && id < _endId;
+  static bool isBookId(int id) => id > _baseId && id < _endId;
+  bool owns(int id) => isBookId(id);
   int _siteId(int id) => id - _baseId;
   Uri sitePage(int id) => NovalPieSession.page('/book/${_siteId(id)}');
+  Uri siteChapter(int id, int chapter) =>
+      NovalPieSession.page('/book/${_siteId(id)}/$chapter');
   bool canExport(int id) => _canExport[id] == true;
 
   Future<NovelPage> browse(
@@ -156,7 +159,11 @@ class NovalPieRepository {
     final siteId = _integer(
       row['novel_id'] ?? row['novelId'] ?? entry['object_id'] ?? row['id'],
     );
-    final title = _text(row['title'] ?? row['novel_title']);
+    final title = _firstText([
+      row['title'],
+      row['novel_title'],
+      row['raw_title'],
+    ]);
     if (siteId == null ||
         siteId <= 0 ||
         siteId >= _endId - _baseId ||
@@ -166,12 +173,7 @@ class NovalPieRepository {
     }
     final tags = row['tags'];
     final description = _text(row['description'] ?? row['summary']);
-    final rawCover = _text(
-      row['photoUrl'] ?? row['photo_url'] ?? row['cover_url'] ?? row['cover'],
-    );
-    final cover = rawCover.isEmpty
-        ? null
-        : Uri.parse(NovalPieSession.origin).resolve(rawCover);
+    final cover = _cover(row);
     return Novel(
       id: _baseId + siteId,
       title: title,
@@ -183,9 +185,7 @@ class NovalPieRepository {
           ? ''
           : html.parseFragment(description).text?.trim() ?? '',
       colors: const [Color(0xFF5644AC), Color(0xFF34267A)],
-      coverUrl: cover?.scheme == 'https' && cover?.host.isNotEmpty == true
-          ? cover.toString()
-          : null,
+      coverUrl: cover,
       chapterCount: _integer(row['chapterNum'] ?? row['chapter_count']) ?? 0,
       lastUpdate: _text(row['updatedAt'] ?? row['updated_at']),
       isComplete:
@@ -193,9 +193,31 @@ class NovalPieRepository {
     );
   }
 
+  static String? _cover(Map row) {
+    final origin = Uri.parse(NovalPieSession.origin);
+    for (final value in [
+      row['photoTrueUrl'],
+      row['photo_true_url'],
+      row['photoUrl'],
+      row['photo_url'],
+      row['cover_url'],
+      row['cover'],
+    ]) {
+      final link = Uri.tryParse(_text(value));
+      if (link == null || link.toString().isEmpty) continue;
+      final cover = origin.resolveUri(link);
+      if (cover.scheme == 'https' && cover.host.isNotEmpty) {
+        return cover.toString();
+      }
+    }
+    return null;
+  }
+
   static dynamic _unwrap(dynamic value) =>
       value is Map && value['data'] != null ? value['data'] : value;
   static int? _integer(dynamic value) =>
       value is int ? value : int.tryParse('$value');
   static String _text(dynamic value) => value is String ? value.trim() : '';
+  static String _firstText(List<dynamic> values) =>
+      values.map(_text).firstWhere((text) => text.isNotEmpty, orElse: () => '');
 }

@@ -141,6 +141,61 @@ class _NovalPieLoginState extends State<_NovalPieLogin> {
   );
 }
 
+class NovalPieChapterPage extends StatefulWidget {
+  const NovalPieChapterPage({
+    super.key,
+    required this.session,
+    required this.page,
+  });
+
+  final NovalPieSession session;
+  final Uri page;
+
+  @override
+  State<NovalPieChapterPage> createState() => _NovalPieChapterPageState();
+}
+
+class _NovalPieChapterPageState extends State<NovalPieChapterPage> {
+  final _owner = Object();
+  late final _browser = widget.session.openReaderPage(widget.page, _owner);
+
+  @override
+  void dispose() {
+    widget.session.closeReaderPage(_owner);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const AppText('NovalPie 官网阅读'),
+      actions: [
+        TextButton(
+          onPressed: () {
+            widget.session.closeReaderPage(_owner);
+            Navigator.pop(context, true);
+          },
+          child: const AppText('返回重试'),
+        ),
+      ],
+    ),
+    body: SafeArea(
+      child: FutureBuilder<WebViewController>(
+        future: _browser,
+        builder: (context, snapshot) {
+          if (snapshot.data case final controller?) {
+            return WebViewWidget(controller: controller);
+          }
+          if (snapshot.hasError) {
+            return const Center(child: AppText('暂时无法打开 NovalPie 章节'));
+          }
+          return const Center(child: CircularProgressIndicator());
+        },
+      ),
+    ),
+  );
+}
+
 class NovalPieEpubDownloadPage extends StatefulWidget {
   const NovalPieEpubDownloadPage({
     super.key,
@@ -258,9 +313,11 @@ class NovalPieBookActions extends StatefulWidget {
     super.key,
     required this.source,
     required this.bookId,
+    required this.onDownload,
   });
   final NovalPieRepository source;
   final int bookId;
+  final VoidCallback onDownload;
 
   @override
   State<NovalPieBookActions> createState() => _NovalPieBookActionsState();
@@ -317,6 +374,13 @@ class _NovalPieBookActionsState extends State<NovalPieBookActions> {
         child: AppText(_favorite == true ? '取消官网收藏' : '加入官网收藏'),
       ),
       GlassTextButton(onPressed: _site, child: const AppText('官网详情')),
+      GlassTextButton(
+        key: const ValueKey('novalpie-download-epub'),
+        onPressed: widget.source.canExport(widget.bookId)
+            ? widget.onDownload
+            : null,
+        child: const AppText('下载 EPUB'),
+      ),
     ],
   );
 }

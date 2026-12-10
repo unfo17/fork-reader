@@ -1084,9 +1084,12 @@ class DiscoverPage extends StatelessWidget {
       Expanded(
         child: ArchiveMasthead(
           title: appDisplayName,
-          code: _autoNovel == null
-              ? 'WENKU8 / READING ARCHIVE'
-              : 'AUTO NOVEL / 机翻机器人',
+          code: switch (_autoNovel) {
+            null => 'WENKU8 / READING ARCHIVE',
+            AutoNovelRepository(catalogue: final catalogue)
+                when catalogue.isNovalPie => 'NOVALPIE',
+            _ => 'AUTO NOVEL / 机翻机器人',
+          },
           brand: true,
         ),
       ),
@@ -1447,19 +1450,37 @@ class DiscoverPage extends StatelessWidget {
     BuildContext context,
     AutoNovelRepository source,
   ) async {
+    final catalogues = source.catalogues.toList();
     final selected = await showJellySheet<AutoNovelCatalogue>(
       context: context,
       reduceMotion: state.reduceMotion,
       maxHeight: MediaQuery.sizeOf(context).height * .7,
       builder: (sheet) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
-        child: GlassChoiceGroup<AutoNovelCatalogue>(
-          name: 'auto-novel-catalogue',
-          label: '在线书源',
-          value: source.catalogue,
-          options: {for (final type in source.catalogues) type: type.label},
-          optionName: (type) => type.name,
-          onChanged: (type) => Navigator.pop(sheet, type),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const AppText(
+              '在线书源',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+            for (final (site, isNovalPie) in [
+              ('机翻机器人', false),
+              ('NovalPie', true),
+            ])
+              if (catalogues.any((type) => type.isNovalPie == isNovalPie))
+                GlassChoiceGroup<AutoNovelCatalogue>(
+                  name: 'auto-novel-catalogue',
+                  label: site,
+                  value: source.catalogue,
+                  options: {
+                    for (final type in catalogues)
+                      if (type.isNovalPie == isNovalPie) type: type.label,
+                  },
+                  optionName: (type) => type.name,
+                  onChanged: (type) => Navigator.pop(sheet, type),
+                ),
+          ],
         ),
       ),
     );
@@ -4255,6 +4276,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                         key: ValueKey(novel.id),
                                         source: online.source,
                                         bookId: novel.id,
+                                        onDownload: _openNovalPieDownload,
                                       ),
                                     ),
                                   if (!isLocalBook(novel.id) &&
@@ -5225,17 +5247,11 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
 
   Widget _header(BuildContext context) {
     final online = _autoNovelBook;
-    final novalPie = _novalPieBook;
     final autoNovelEpub = online != null && !_canCacheChapters;
-    final epubInHeader = autoNovelEpub || novalPie != null;
     final canOpen = !isLoading && loadError == null;
     final VoidCallback? onCloudAction;
     if (!canOpen) {
       onCloudAction = null;
-    } else if (novalPie != null) {
-      onCloudAction = novalPie.source.canExport(novel.id)
-          ? _openNovalPieDownload
-          : null;
     } else if (autoNovelEpub && online.source.downloads(novel).isNotEmpty) {
       onCloudAction = () => _autoNovelActionsKey.currentState?.openDownloads();
     } else {
@@ -5269,7 +5285,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
           GlassIconButton(
             key: const ValueKey('detail-cache'),
             icon: CupertinoIcons.cloud_download,
-            label: epubInHeader ? '下载 EPUB' : '缓存图书',
+            label: autoNovelEpub ? '下载 EPUB' : '缓存图书',
             onPressed: onCloudAction,
           ),
       ],
@@ -10869,7 +10885,7 @@ class _ReaderPageState extends State<ReaderPage>
     ),
   );
 
-  Widget _scrollFailure(Object? error, VoidCallback retry) => Column(
+  Widget _scrollFailure(int chapter, Object? error, VoidCallback retry) => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
       AppText(error is FormatException ? error.message : '章节加载失败'),
@@ -10882,6 +10898,30 @@ class _ReaderPageState extends State<ReaderPage>
             onChanged: retry,
           ),
       GlassTextButton(onPressed: retry, child: const AppText('重试')),
+      if (widget.repository case OfflineNovelRepository(
+        offline: false,
+        remote: AutoNovelRepository(
+          novalPie: final source?,
+          novalPieSession: final session?,
+        ),
+      ) when source.owns(widget.novel.id))
+        GlassTextButton(
+          onPressed: () async {
+            final result = await pushNovelPage<bool>(
+              context,
+              NovalPieChapterPage(
+                session: session,
+                page: source.siteChapter(
+                  widget.novel.id,
+                  _sourceBook.chapters[chapter].id,
+                ),
+              ),
+              reduceMotion: widget.state.reduceMotion,
+            );
+            if (mounted && result == true) retry();
+          },
+          child: const AppText('打开官网本章'),
+        ),
     ],
   );
 
@@ -11063,6 +11103,7 @@ class _ReaderPageState extends State<ReaderPage>
                               child: const ReaderSkeleton(),
                             )
                           : _scrollFailure(
+                              _chapter,
                               error,
                               () => setState(() {
                                 _content = _loadContent();
@@ -11115,7 +11156,7 @@ class _ReaderPageState extends State<ReaderPage>
                       vertical: 12,
                     ),
                     child: error != null
-                        ? _scrollFailure(error, retry)
+                        ? _scrollFailure(chapter, error, retry)
                         : const SizedBox(
                             height: 72,
                             child: LoadingSkeleton(

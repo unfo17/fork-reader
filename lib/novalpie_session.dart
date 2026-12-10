@@ -34,6 +34,7 @@ class NovalPieSession implements NovalPieClient {
   Future<void> _queue = Future.value();
   int _requestId = 0;
   bool _loginOpen = false;
+  Object? _readerOwner;
   NovalPieEpubExport? _export;
 
   Future<WebViewController> _browser() => _view ??= () async {
@@ -69,7 +70,9 @@ class NovalPieSession implements NovalPieClient {
     if (_loginOpen || account.value == null) {
       throw const FormatException('请在设置中登录 NovalPie');
     }
-    if (_export != null) throw const FormatException('NovalPie 正在下载');
+    if (_export != null || _readerOwner != null) {
+      throw const FormatException('NovalPie 官网页面正在使用');
+    }
     final export = NovalPieEpubExport._(this, page, ++_requestId);
     _export = export;
     export.browser = _run(export._open);
@@ -86,8 +89,8 @@ class NovalPieSession implements NovalPieClient {
   }
 
   Future<WebViewController> openLogin() {
-    if (_export != null) {
-      return Future.error(const FormatException('NovalPie 正在下载'));
+    if (_export != null || _readerOwner != null) {
+      return Future.error(const FormatException('NovalPie 官网页面正在使用'));
     }
     _loginOpen = true;
     return _run((browser) async {
@@ -97,6 +100,30 @@ class NovalPieSession implements NovalPieClient {
   }
 
   void closeLogin() => _loginOpen = false;
+
+  Future<WebViewController> openReaderPage(Uri address, Object owner) async {
+    if (!_onsite(address.toString()) ||
+        !RegExp(r'^/book/\d+/\d+$').hasMatch(address.path)) {
+      throw const FormatException('NovalPie 章节地址无效');
+    }
+    if (_export != null || _loginOpen || _readerOwner != null) {
+      throw const FormatException('NovalPie 官网页面正在使用');
+    }
+    _readerOwner = owner;
+    try {
+      return await _run((browser) async {
+        if (_readerOwner == owner) await browser.loadRequest(address);
+        return browser;
+      });
+    } catch (_) {
+      closeReaderPage(owner);
+      rethrow;
+    }
+  }
+
+  void closeReaderPage(Object owner) {
+    if (_readerOwner == owner) _readerOwner = null;
+  }
 
   Future<bool> verify() => _run((browser) async {
     final data = await _request(browser, '/users/me', allowSignedOut: true);
@@ -265,6 +292,7 @@ class NovalPieSession implements NovalPieClient {
   @override
   Future<List<String>> chapter(int book, int chapter) => _run((browser) async {
     if (_export != null) throw const FormatException('NovalPie 正在下载');
+    if (_readerOwner != null) throw const FormatException('请先返回 Reading 阅读器');
     if (_loginOpen) throw const FormatException('请先完成 NovalPie 登录');
     if (account.value == null) throw const FormatException('请在设置中登录 NovalPie');
     final path = '/book/$book/$chapter';
@@ -276,29 +304,58 @@ class NovalPieSession implements NovalPieClient {
             document.readyState === 'loading') return false;
         const article = document.querySelector('article.reader-content');
         if (!article) return false;
-        const item = article.querySelector('[data-chapter-id="$chapter"]');
-        let blocks = item ? [item.children[1]] : [...article.querySelectorAll('.page-content')];
-        if (!blocks.length) {
-          blocks = [...article.children].filter(div =>
-            div.matches('div') && !div.className && div.querySelector('p'));
-        }
-        const output = [];
+        const item = article.querySelector('.chapter-item[data-chapter-id="$chapter"]');
+        const blocks = item ? [item.children[1]] :
+          [...article.querySelectorAll('.page-content'), ...article.querySelectorAll(':scope > div:not([class])')];
         for (const block of blocks) {
           if (!block) continue;
-          for (const p of block.querySelectorAll('p, img')) {
-            if (p.tagName === 'IMG') {
-              const src = p.currentSrc || p.src;
-              if (src.startsWith('https://') && !src.includes('<!--image-->'))
-                output.push('<!--image-->' + src + '<!--image-->');
-            } else {
-              const text = p.innerText.trim().replace(/\\n{2,}/g,'\\n');
-              if (text) output.push(text);
-            }
+          const notice = block.querySelector('.max-w-md > .text-red-600');
+          const text = (notice?.innerText || block.innerText).trim();
+          if (notice || text.startsWith('加载章节内容失败：'))
+            return JSON.stringify({error:text});
+        }
+        const output = [];
+        let line = '';
+        const flush = () => {
+          const text = line.trim();
+          if (text) output.push(text);
+          line = '';
+        };
+        const visit = node => {
+          if (node.nodeType === Node.TEXT_NODE) {
+            line += node.textContent.replace(/\\s+/g, ' ');
+            return;
           }
+          if (node.nodeType !== Node.ELEMENT_NODE ||
+              node.matches('script, style, template, [hidden], [aria-hidden="true"], .error-placeholder')) return;
+          if (node.tagName === 'IMG') {
+            const src = node.currentSrc || node.src;
+            if (src.startsWith('https://') && !src.includes('<!--image-->')) {
+              flush();
+              output.push('<!--image-->' + src + '<!--image-->');
+            }
+            return;
+          }
+          if (node.tagName === 'BR') {
+            flush();
+            return;
+          }
+          const block = node.matches('p, div, section, blockquote, li, h1, h2, h3, h4, h5, h6');
+          if (block) flush();
+          for (const child of node.childNodes) visit(child);
+          if (block) flush();
+        };
+        for (const block of blocks) {
+          if (!block) continue;
+          visit(block);
+          flush();
         }
         return output.length ? JSON.stringify(output) : false;
       })()
     ''', timeout: const Duration(seconds: 25));
+    if (contents is Map && contents['error'] is String) {
+      throw FormatException(contents['error'] as String);
+    }
     return (contents as List).whereType<String>().toList(growable: false);
   });
 }

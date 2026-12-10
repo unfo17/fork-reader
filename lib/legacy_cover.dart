@@ -59,8 +59,12 @@ abstract final class LegacyCover {
           await response.drain<void>().timeout(const Duration(seconds: 8));
           continue;
         }
+        final contentType = response.headers.contentType;
+        final binaryCover =
+            (uri.host == 'images.novelpia.com' || uri.host == 'novalpie.cc') &&
+            contentType?.mimeType == 'application/octet-stream';
         if (response.statusCode != HttpStatus.ok ||
-            response.headers.contentType?.primaryType != 'image') {
+            (contentType?.primaryType != 'image' && !binaryCover)) {
           break;
         }
         final image = BytesBuilder(copy: false);
@@ -72,12 +76,26 @@ abstract final class LegacyCover {
             throw const FormatException('封面文件过大');
           }
         }
-        return image.takeBytes();
+        final bytes = image.takeBytes();
+        if (binaryCover && !_hasRasterSignature(bytes)) break;
+        return bytes;
       }
       throw const FormatException('封面暂时无法加载');
     } finally {
       client.close(force: true);
     }
+  }
+
+  // Novelpia's CDN serves valid raster images as .file / octet-stream.
+  static bool _hasRasterSignature(Uint8List bytes) {
+    if (bytes.length < 12) return false;
+    return (bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff) ||
+        (bytes[0] == 0x89 &&
+            String.fromCharCodes(bytes.sublist(1, 4)) == 'PNG') ||
+        String.fromCharCodes(bytes.sublist(0, 6)) == 'GIF87a' ||
+        String.fromCharCodes(bytes.sublist(0, 6)) == 'GIF89a' ||
+        (String.fromCharCodes(bytes.sublist(0, 4)) == 'RIFF' &&
+            String.fromCharCodes(bytes.sublist(8, 12)) == 'WEBP');
   }
 
   /// Explicit local fixtures never query a remote cover endpoint.

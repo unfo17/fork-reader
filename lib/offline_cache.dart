@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'catalog.dart';
+import 'novalpie_repository.dart';
 import 'ui_notifiers.dart';
 
 List<int> _encodeBody(String text) => utf8.encode(text);
@@ -221,6 +222,12 @@ class OfflineCacheStore extends ChangeNotifier {
         final cid = int.tryParse(chapter.group(1)!);
         if (cid == null) continue;
         final size = await body.length();
+        // Older builds could mistake the site's permission notice for prose.
+        if (NovalPieRepository.isBookId(id) &&
+            size == 9 &&
+            await readChapter(id, cid) == null) {
+          continue;
+        }
         if (size > 0 && size <= maxBodyBytes) sizes[cid] = size;
       }
       found[id] = OfflineBook(
@@ -300,7 +307,12 @@ class OfflineCacheStore extends ChangeNotifier {
       final size = await file.length();
       if (size == 0 || size > maxBodyBytes) return null;
       final text = await file.readAsString();
-      return text.trim().isEmpty ? null : text;
+      final trimmed = text.trim();
+      if (trimmed.isEmpty ||
+          (NovalPieRepository.isBookId(id) && trimmed == '提示：')) {
+        return null;
+      }
+      return text;
     } on FileSystemException {
       return null;
     } on FormatException {
