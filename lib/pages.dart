@@ -11,7 +11,6 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_ui.dart';
-import 'archive_feature_ui.dart' show FeatureEntry;
 import 'user_fonts.dart' show bookOriginalFont;
 import 'readium_reader_page.dart';
 import 'app_window_insets.dart';
@@ -70,6 +69,7 @@ import 'lan_handoff_widgets.dart';
 import 'lan_reading_sync.dart';
 import 'network_status.dart';
 import 'novalpie_page.dart';
+import 'novalpie_repository.dart';
 import 'novel_feed_controller.dart';
 import 'offline_repository.dart';
 import 'offline_widgets.dart';
@@ -151,7 +151,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     widget.state,
     widget.network,
     discoveryAvailable: _autoNovel != null,
-    onlineAccount: _autoNovel?.session.account,
+    onlineAccount: _autoNovel?.discoveryAccount,
   );
   late List<int> _visibleTabs;
   final _visitedTabs = <int>{};
@@ -254,7 +254,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     _tab = _navigation.destination(widget.state.startPage.index);
     _visitedTabs.add(_tab);
     _navigation.addListener(_navigationChanged);
-    _autoNovel?.session.account.addListener(_onlineAccountChanged);
+    _autoNovel?.discoveryAccount.addListener(_onlineAccountChanged);
     _searchText.addListener(_searchEdited);
     _searchFeed.addListener(_searchSucceeded);
     widget.state.blockedTagsChanges.addListener(_blockedTagsChanged);
@@ -280,6 +280,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       state: widget.state,
       repository: repository,
       noveliaSession: _autoNovel?.session,
+      novalPieSession: _autoNovel?.novalPieSession,
       onOpenReadingHistory: (context) =>
           openReadingHistory(context, widget.state, repository),
       cachePageBuilder: repository is OfflineNovelRepository
@@ -374,12 +375,10 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
 
   void _onlineAccountChanged() {
     final source = _autoNovel;
-    if (source == null || source.session.account.value != null) return;
-    source.catalogue = AutoNovelCatalogue.web;
-    source.favoredFolder = 'all';
-    _catalogStarted = false;
+    if (source == null) return;
+    _catalogStarted = _tab == 0 && _navigation.tabs.contains(0);
     _searchStarted = false;
-    unawaited(_catalog.reloadSource(load: false));
+    unawaited(_catalog.reloadSource(load: _catalogStarted));
     unawaited(_searchFeed.reloadSource(load: false));
   }
 
@@ -423,7 +422,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   @override
   void dispose() {
     widget.state.blockedTagsChanges.removeListener(_blockedTagsChanged);
-    _autoNovel?.session.account.removeListener(_onlineAccountChanged);
+    _autoNovel?.discoveryAccount.removeListener(_onlineAccountChanged);
     _navigation.removeListener(_navigationChanged);
     _navigation.dispose();
     _pageTransition.dispose();
@@ -1321,7 +1320,8 @@ class DiscoverPage extends StatelessWidget {
                                   ? feed!.failureMessage
                                   : _autoNovel?.catalogue.rankProvider != null
                                   ? '官网暂未返回此榜单的数据，可切换周期重试'
-                                  : _autoNovel?.catalogue.isFavorites == true
+                                  : _autoNovel?.catalogue.isFavorites == true ||
+                                        _autoNovel?.catalogue == AutoNovelCatalogue.novalPieFavorites
                                   ? '此收藏夹暂无书籍'
                                   : '暂无书籍',
                             ),
@@ -1432,7 +1432,8 @@ class DiscoverPage extends StatelessWidget {
             : () => _chooseSort(context),
         onFilter: onChooseCategory != null
             ? () => onChooseCategory!(context)
-            : _autoNovel != null && _autoNovel!.catalogue != AutoNovelCatalogue.web
+            : _autoNovel != null && !_autoNovel!.catalogue.isNovalPie &&
+                  _autoNovel!.catalogue != AutoNovelCatalogue.web
             ? () => _chooseCatalogueOptions(context, _autoNovel!, _autoNovel!.catalogue)
             : feed == null
             ? null
@@ -1445,45 +1446,25 @@ class DiscoverPage extends StatelessWidget {
     BuildContext context,
     AutoNovelRepository source,
   ) async {
-    final selected = await showJellySheet<Object>(
+    final selected = await showJellySheet<AutoNovelCatalogue>(
       context: context,
       reduceMotion: state.reduceMotion,
       maxHeight: MediaQuery.sizeOf(context).height * .7,
       builder: (sheet) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            GlassChoiceGroup<AutoNovelCatalogue>(
-              name: 'auto-novel-catalogue',
-              label: '机翻机器人书目',
-              value: source.catalogue,
-              options: {
-                for (final type in AutoNovelCatalogue.values) type: type.label,
-              },
-              optionName: (type) => type.name,
-              onChanged: (type) => Navigator.pop(sheet, type),
-            ),
-            const SizedBox(height: 16),
-            FeatureEntry(
-              key: const ValueKey('discover-novalpie'),
-              title: 'NovalPie',
-              subtitle: '在官网搜索与阅读',
-              icon: CupertinoIcons.globe,
-              onTap: () => Navigator.pop(sheet, NovalPieDestination.search),
-            ),
-          ],
+        child: GlassChoiceGroup<AutoNovelCatalogue>(
+          name: 'auto-novel-catalogue',
+          label: '在线书源',
+          value: source.catalogue,
+          options: {for (final type in source.catalogues) type: type.label},
+          optionName: (type) => type.name,
+          onChanged: (type) => Navigator.pop(sheet, type),
         ),
       ),
     );
-    if (!context.mounted) return;
-    if (selected is NovalPieDestination) {
-      await openNovalPie(context, selected);
-      return;
-    }
-    if (selected is! AutoNovelCatalogue) return;
+    if (!context.mounted || selected == null) return;
     if (selected == source.catalogue) {
-      if (selected != AutoNovelCatalogue.web) {
+      if (!selected.isNovalPie && selected != AutoNovelCatalogue.web) {
         await _chooseCatalogueOptions(context, source, selected);
       }
       return;
@@ -3971,6 +3952,11 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
         ) when source.owns(novel.id) => (source: source, books: local),
         _ => null,
       };
+  NovalPieRepository? get _novalPieBook => switch (repository) {
+    OfflineNovelRepository(remote: AutoNovelRepository(novalPie: final source?))
+        when source.owns(novel.id) => source,
+    _ => null,
+  };
 
   @override
   void initState() {
@@ -4251,6 +4237,15 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                             slot: ('reader-entry', book.id),
                                           ),
                                         ),
+                                      ),
+                                    ),
+                                  if (_novalPieBook case final source?)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 24),
+                                      child: NovalPieBookActions(
+                                        key: ValueKey(novel.id),
+                                        source: source,
+                                        bookId: novel.id,
                                       ),
                                     ),
                                   if (!isLocalBook(novel.id) &&

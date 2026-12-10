@@ -8,27 +8,51 @@ import 'online_component.dart';
 abstract final class LegacyCover {
   static final _cache = LegacyCoverCache(request: (_) => unavailableOnline());
   static Uint8List? peek(int aid, {String? url}) => _cache.peek(aid);
+  static bool hasCached(int aid) => _cache.contains(aid);
   static Future<Uint8List> bytes(int aid, {String? url}) {
-    final uri = aid >= 0x40000000 && aid < 0x60000000 && url != null
+    final uri = aid >= 0x20000000 && aid < 0x60000000 && url != null
         ? Uri.tryParse(url)
         : null;
-    return _cache.load(aid, requestOverride: uri == null ? null : () => _publicImage(uri));
+    return _cache.load(
+      aid,
+      requestOverride: uri == null ? null : () => _publicImage(uri),
+    );
   }
 
   static bool _validImageUrl(Uri uri) =>
-      uri.scheme == 'https' && uri.userInfo.isEmpty &&
-      uri.host.isNotEmpty && !uri.host.endsWith('.local') &&
-      uri.host.contains('.') && (!uri.hasPort || uri.port == 443) &&
+      uri.scheme == 'https' &&
+      uri.userInfo.isEmpty &&
+      uri.host.isNotEmpty &&
+      !uri.host.endsWith('.local') &&
+      uri.host.contains('.') &&
+      (!uri.hasPort || uri.port == 443) &&
       InternetAddress.tryParse(uri.host) == null;
 
-  static Future<Uint8List> _publicImage(Uri uri) async {
+  static Future<Uint8List> novalPieImage(String source) {
+    final uri = Uri.tryParse(source);
+    if (uri == null) {
+      return Future.error(const FormatException('NovalPie 插图地址无效'));
+    }
+    return _publicImage(
+      uri,
+      allowed: (url) =>
+          url.host == 'novalpie.cc' || url.host == 'images.novelpia.com',
+    );
+  }
+
+  static Future<Uint8List> _publicImage(
+    Uri uri, {
+    bool Function(Uri)? allowed,
+  }) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
       for (var attempt = 0; attempt < 4; attempt++) {
-        if (!_validImageUrl(uri)) break;
+        if (!_validImageUrl(uri) || allowed?.call(uri) == false) break;
         final request = await client.getUrl(uri);
         request.followRedirects = false;
-        final response = await request.close().timeout(const Duration(seconds: 12));
+        final response = await request.close().timeout(
+          const Duration(seconds: 12),
+        );
         final location = response.headers.value(HttpHeaders.locationHeader);
         if (response.isRedirect && location != null) {
           uri = uri.resolve(location);
@@ -40,7 +64,9 @@ abstract final class LegacyCover {
           break;
         }
         final image = BytesBuilder(copy: false);
-        await for (final bytes in response.timeout(const Duration(seconds: 10))) {
+        await for (final bytes in response.timeout(
+          const Duration(seconds: 10),
+        )) {
           image.add(bytes);
           if (image.length > 6 * 1024 * 1024) {
             throw const FormatException('封面文件过大');
@@ -88,6 +114,7 @@ class LegacyCoverCache {
   }
 
   Uint8List? peek(int aid) => _touch(aid)?.bytes;
+  bool contains(int aid) => _entries.containsKey(aid);
 
   void seed(int aid, Uint8List bytes) {
     if (aid <= 0 || bytes.isEmpty) throw ArgumentError('Invalid local cover');
@@ -110,7 +137,10 @@ class LegacyCoverCache {
     }
   }
 
-  Future<Uint8List> load(int aid, {Future<Uint8List?> Function()? requestOverride}) {
+  Future<Uint8List> load(
+    int aid, {
+    Future<Uint8List?> Function()? requestOverride,
+  }) {
     if (aid <= 0) return Future.error(ArgumentError('Invalid cover ID'));
     final entry = _touch(aid);
     if (entry != null) return entry.future;

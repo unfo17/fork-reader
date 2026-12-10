@@ -556,6 +556,8 @@ lib/native_effects.dart
 lib/network_status.dart
 lib/novel_feed_controller.dart
 lib/novalpie_page.dart
+lib/novalpie_repository.dart
+lib/novalpie_session.dart
 lib/novelia_account_page.dart
 lib/novelia_session.dart
 lib/offline_cache.dart

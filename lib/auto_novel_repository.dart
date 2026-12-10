@@ -3,11 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'book_search.dart';
 import 'catalog.dart';
 import 'legacy_wenku_repository.dart';
+import 'novalpie_repository.dart';
+import 'novalpie_session.dart';
 import 'novelia_session.dart';
 import 'tag_catalogue.dart';
 
@@ -17,12 +20,15 @@ enum AutoNovelCatalogue {
   syosetuRank('成为小说家吧榜单'),
   kakuyomuRank('Kakuyomu 榜单'),
   webFavorites('网络小说收藏'),
-  wenkuFavorites('文库小说收藏');
+  wenkuFavorites('文库小说收藏'),
+  novalPie('NovalPie 书目'),
+  novalPieFavorites('NovalPie 收藏');
 
   const AutoNovelCatalogue(this.label);
   final String label;
   bool get isWeb => this != wenku && this != wenkuFavorites;
   bool get isFavorites => this == webFavorites || this == wenkuFavorites;
+  bool get isNovalPie => this == novalPie || this == novalPieFavorites;
   String? get rankProvider => switch (this) {
     syosetuRank => 'syosetu',
     kakuyomuRank => 'kakuyomu',
@@ -60,6 +66,7 @@ class AutoNovelRepository extends NovelRepository {
     this._preferences, {
     Uri? endpoint,
     NoveliaSession? session,
+    this.novalPieSession,
   }) : session = session ?? NoveliaSession(),
        _endpoint = endpoint ?? Uri.https('n.novelia.cc') {
     for (final value
@@ -73,6 +80,9 @@ class AutoNovelRepository extends NovelRepository {
       _ids[key] = id;
       _pinned.add(id);
     }
+    this.session.account.addListener(_updateDiscoveryAccount);
+    novalPieSession?.account.addListener(_updateDiscoveryAccount);
+    _updateDiscoveryAccount();
   }
 
   static const _savedBooks = 'autoNovelBookKeys';
@@ -84,6 +94,32 @@ class AutoNovelRepository extends NovelRepository {
   final SharedPreferences _preferences;
   final Uri _endpoint;
   final NoveliaSession session;
+  final NovalPieSession? novalPieSession;
+  late final NovalPieRepository? novalPie = switch (novalPieSession) {
+    final value? => NovalPieRepository(value),
+    null => null,
+  };
+  final discoveryAccount = ValueNotifier<String?>(null);
+  bool get hasNovelia => session.account.value != null;
+  bool get hasNovalPie => novalPieSession?.account.value != null;
+  Iterable<AutoNovelCatalogue> get catalogues => AutoNovelCatalogue.values
+      .where((value) => value.isNovalPie ? hasNovalPie : hasNovelia);
+
+  void _updateDiscoveryAccount() {
+    if (catalogue.isNovalPie ? !hasNovalPie : !hasNovelia) {
+      catalogue = hasNovalPie
+          ? AutoNovelCatalogue.novalPie
+          : AutoNovelCatalogue.web;
+      favoredFolder = 'all';
+    }
+    discoveryAccount.value = switch ((hasNovelia, hasNovalPie)) {
+      (true, true) => 'novelia+novalpie',
+      (true, false) => 'novelia',
+      (false, true) => 'novalpie',
+      _ => null,
+    };
+  }
+
   String rankPeriod = '每周';
   String favoredFolder = 'all';
   int wenkuLevel = 0;
@@ -155,6 +191,11 @@ class AutoNovelRepository extends NovelRepository {
   bool isWenku(int id) => _keys[id]?.provider == 'wenku';
   List<NovelSort> get sorts => [
     NovelSort.lastUpdate,
+    if (catalogue == AutoNovelCatalogue.novalPie) ...[
+      NovelSort.postDate,
+      NovelSort.allVisit,
+      NovelSort.goodNum,
+    ],
     if (catalogue == AutoNovelCatalogue.web) ...[
       NovelSort.allVisit,
       NovelSort.fullFlag,
@@ -368,6 +409,16 @@ class AutoNovelRepository extends NovelRepository {
     NovelSort sort, {
     bool collection = false,
   }) async {
+    if (catalogue.isNovalPie && novalPie != null) {
+      return novalPie!.browse(
+        page,
+        query: query,
+        sort: sort,
+        favorites:
+            collection && catalogue == AutoNovelCatalogue.novalPieFavorites,
+        blockedTags: blockedTags,
+      );
+    }
     const pageSize = 20;
     final web = catalogue.isWeb;
     final provider = collection ? catalogue.rankProvider : null;
@@ -450,6 +501,14 @@ class AutoNovelRepository extends NovelRepository {
     int page = 1,
     bool refresh = false,
   }) {
+    if (catalogue.isNovalPie && novalPie != null) {
+      return novalPie!.browse(
+        page,
+        query: query.trim(),
+        field: field,
+        blockedTags: blockedTags,
+      );
+    }
     if (field == BookSearchField.tags) {
       final terms = tagSearchTerms(query);
       return searchPage(
@@ -503,7 +562,11 @@ class AutoNovelRepository extends NovelRepository {
       (await searchPage(query)).items;
 
   @override
-  Future<Novel?> find(int id) async => owns(id) ? _load(id) : _legacy.find(id);
+  Future<Novel?> find(int id) async => novalPie?.owns(id) == true
+      ? novalPie!.detail(id)
+      : owns(id)
+      ? _load(id)
+      : _legacy.find(id);
 
   Future<Novel> _load(int id) async {
     final data = await _json(_path(_keys[id]!));
@@ -514,11 +577,15 @@ class AutoNovelRepository extends NovelRepository {
   }
 
   @override
-  Future<Novel> detail(Novel novel) =>
-      owns(novel.id) ? _load(novel.id) : _legacy.detail(novel);
+  Future<Novel> detail(Novel novel) => novalPie?.owns(novel.id) == true
+      ? novalPie!.detail(novel.id)
+      : owns(novel.id)
+      ? _load(novel.id)
+      : _legacy.detail(novel);
 
   @override
   Future<List<NovelChapter>> chapters(int id) async {
+    if (novalPie?.owns(id) == true) return novalPie!.chapters(id);
     if (!owns(id)) return _legacy.chapters(id);
     final data = _metadata[id];
     return (data == null ? await _load(id) : _novel(id, data, full: true))
@@ -527,6 +594,8 @@ class AutoNovelRepository extends NovelRepository {
 
   @override
   Future<String> chapterContent(int novelId, NovelChapter chapter) async {
+    if (novalPie?.owns(novelId) == true)
+      return novalPie!.chapterContent(novelId, chapter);
     final key = _keys[novelId];
     if (key == null) return _legacy.chapterContent(novelId, chapter);
     if (!_chapters.containsKey(novelId)) await chapters(novelId);

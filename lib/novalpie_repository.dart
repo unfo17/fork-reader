@@ -1,0 +1,201 @@
+import 'package:flutter/material.dart';
+import 'package:html/parser.dart' as html;
+
+import 'book_search.dart';
+import 'catalog.dart';
+import 'novalpie_session.dart';
+
+class NovalPieRepository {
+  NovalPieRepository(this.client);
+
+  final NovalPieClient client;
+  static const _baseId = 0x20000000;
+  static const _endId = 0x40000000;
+  static const _pageSize = 20;
+  final _details = <int, Novel>{};
+  final _canExport = <int, bool>{};
+  final _favoriteTypes = <int, String>{};
+
+  bool owns(int id) => id > _baseId && id < _endId;
+  int _siteId(int id) => id - _baseId;
+  Uri sitePage(int id) => NovalPieSession.page('/book/${_siteId(id)}');
+  bool canExport(int id) => _canExport[id] == true;
+
+  Future<NovelPage> browse(
+    int page, {
+    String query = '',
+    BookSearchField field = BookSearchField.all,
+    NovelSort sort = NovelSort.lastUpdate,
+    bool favorites = false,
+    Set<String> blockedTags = const {},
+  }) async {
+    if (field == BookSearchField.id && query.isNotEmpty) {
+      final id = int.tryParse(query);
+      if (page != 1 || id == null || id <= 0 || id >= _endId - _baseId) {
+        return NovelPage(items: const [], page: page, totalPages: 0);
+      }
+      final book = await detail(_baseId + id);
+      return NovelPage(items: [book], page: 1, totalPages: 1);
+    }
+    final result = await client.get(favorites ? '/favorites' : '/search', {
+      'page': '$page',
+      'limit': '$_pageSize',
+      if (favorites) ...{
+        'type': 'novel',
+        'sort_field': 'created_at',
+        'sort_order': 'desc',
+        if (query.isNotEmpty) 'search': query,
+      } else ...{
+        if (query.isNotEmpty) 'q': query,
+        'scope': switch (field) {
+          BookSearchField.title => 'title',
+          BookSearchField.author => 'author',
+          BookSearchField.tags => 'tags',
+          _ => 'all',
+        },
+        'match_type': 'fuzzy_strict',
+        'sort_by': switch (sort) {
+          NovelSort.postDate => 'created_at',
+          NovelSort.goodNum => 'favorite_count',
+          NovelSort.allVisit => 'site_read_count',
+          _ => query.isEmpty ? 'updated_at' : 'relevance',
+        },
+        'sort_order': 'desc',
+      },
+    });
+    final data = _unwrap(result);
+    final list = data is List
+        ? data
+        : data is Map
+        ? data['results'] ?? data['favorites'] ?? data['items'] ?? data['list']
+        : null;
+    if (list is! List) throw const FormatException('NovalPie 书目格式有误');
+    final books = <Novel>[];
+    for (final row in list.whereType<Map>()) {
+      final book = _book(row);
+      if (book != null &&
+          book.tags.every((tag) => !blockedTags.contains(tag))) {
+        books.add(book);
+      }
+    }
+    final total = data is Map
+        ? _integer(data['total'] ?? data['total_count'] ?? data['totalCount'])
+        : null;
+    return NovelPage(
+      items: books,
+      page: page,
+      totalItems: total,
+      totalPages: total == null
+          ? (list.length < _pageSize ? page : null)
+          : (total / _pageSize).ceil(),
+    );
+  }
+
+  Future<Novel> detail(int id) async {
+    final numeric = _siteId(id);
+    final metadata = _unwrap(await client.get('/novels/$numeric/detail'));
+    final entries = _unwrap(await client.get('/v2/novels/$numeric/chapters'));
+    if (metadata is! Map || entries is! Map || entries['chapters'] is! List) {
+      throw const FormatException('NovalPie 图书或目录未返回');
+    }
+    final book = _book(metadata, expected: numeric);
+    if (book == null) throw const FormatException('NovalPie 图书不存在');
+    final chapters = <NovelChapter>[];
+    final seen = <int>{};
+    for (final entry in (entries['chapters'] as List).whereType<Map>()) {
+      final chapterId = _integer(entry['id'] ?? entry['chapter_id']);
+      if (chapterId == null || chapterId <= 0 || !seen.add(chapterId)) continue;
+      final title = _text(entry['title']);
+      chapters.add(
+        NovelChapter(
+          title.isEmpty
+              ? '第 ${entry['chapter_number'] ?? chapters.length + 1} 章'
+              : title,
+          '',
+          id: chapterId,
+        ),
+      );
+    }
+    _canExport[id] = metadata['allowDownload'] == true;
+    final platform = _text(metadata['platform']);
+    _favoriteTypes[id] = platform.isEmpty ? 'novel' : platform;
+    return _details[id] = book.withChapters(chapters);
+  }
+
+  Future<List<NovelChapter>> chapters(int id) async =>
+      (_details[id] ?? await detail(id)).chapters;
+
+  Future<String> chapterContent(int id, NovelChapter chapter) async {
+    final content = await client.chapter(_siteId(id), chapter.id);
+    if (content.isEmpty) throw const FormatException('NovalPie 暂未提供本章正文');
+    return content.join('\n\n');
+  }
+
+  Future<bool> favoriteStatus(int id) async {
+    final data = _unwrap(
+      await client.get('/favorites/status', {
+        'object_id': '${_siteId(id)}',
+        'type': _favoriteTypes[id] ?? 'novel',
+      }),
+    );
+    if (data is bool) return data;
+    if (data is! Map) return false;
+    return data['is_favorite'] == true ||
+        data['isFavorite'] == true ||
+        data['favorited'] == true ||
+        data['is_favorited'] == true ||
+        data['isFavorited'] == true;
+  }
+
+  Future<void> setFavorite(int id, bool selected) =>
+      client.favorite(_siteId(id), _favoriteTypes[id] ?? 'novel', selected);
+
+  Novel? _book(Map entry, {int? expected}) {
+    final nested = entry['novel'] ?? entry['object'] ?? entry['favorite_novel'];
+    final row = nested is Map ? nested : entry;
+    final siteId = _integer(
+      row['novel_id'] ?? row['novelId'] ?? entry['object_id'] ?? row['id'],
+    );
+    final title = _text(row['title'] ?? row['novel_title']);
+    if (siteId == null ||
+        siteId <= 0 ||
+        siteId >= _endId - _baseId ||
+        (expected != null && siteId != expected) ||
+        title.isEmpty) {
+      return null;
+    }
+    final tags = row['tags'];
+    final description = _text(row['description'] ?? row['summary']);
+    final rawCover = _text(
+      row['photoUrl'] ?? row['photo_url'] ?? row['cover_url'] ?? row['cover'],
+    );
+    final cover = rawCover.isEmpty
+        ? null
+        : Uri.parse(NovalPieSession.origin).resolve(rawCover);
+    return Novel(
+      id: _baseId + siteId,
+      title: title,
+      author: _text(row['authorName'] ?? row['author_name'] ?? row['author']),
+      genre: tags is List
+          ? tags.map(_text).where((tag) => tag.isNotEmpty).join(' / ')
+          : _text(tags),
+      summary: description.isEmpty
+          ? ''
+          : html.parseFragment(description).text?.trim() ?? '',
+      colors: const [Color(0xFF5644AC), Color(0xFF34267A)],
+      coverUrl: cover?.scheme == 'https' && cover?.host.isNotEmpty == true
+          ? cover.toString()
+          : null,
+      chapterCount: _integer(row['chapterNum'] ?? row['chapter_count']) ?? 0,
+      lastUpdate: _text(row['updatedAt'] ?? row['updated_at']),
+      isComplete:
+          row['status'] == 'completed' || _text(row['spans']).contains('完结'),
+    );
+  }
+
+  static dynamic _unwrap(dynamic value) =>
+      value is Map && value['data'] != null ? value['data'] : value;
+  static int? _integer(dynamic value) =>
+      value is int ? value : int.tryParse('$value');
+  static String _text(dynamic value) => value is String ? value.trim() : '';
+}

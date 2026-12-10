@@ -10,6 +10,7 @@ import 'dock_layout.dart';
 import 'archive_feature_ui.dart';
 import 'library_state.dart';
 import 'offline_repository.dart';
+import 'novalpie_session.dart';
 import 'novelia_session.dart';
 import 'settings_page.dart';
 import 'ui_notifiers.dart';
@@ -25,6 +26,7 @@ class MyPage extends StatelessWidget {
     this.cachePageBuilder,
     this.showHeader = true,
     this.noveliaSession,
+    this.novalPieSession,
   });
   final LibraryState state;
   final NovelRepository repository;
@@ -32,6 +34,7 @@ class MyPage extends StatelessWidget {
   final WidgetBuilder? cachePageBuilder;
   final bool showHeader;
   final NoveliaSession? noveliaSession;
+  final NovalPieSession? novalPieSession;
 
   Widget buildHeader(BuildContext context) => const Align(
     alignment: Alignment.centerLeft,
@@ -105,6 +108,7 @@ class MyPage extends StatelessWidget {
                       cachePageBuilder: cachePageBuilder,
                       showHeader: false,
                       noveliaSession: noveliaSession,
+                      novalPieSession: novalPieSession,
                     ),
                   ),
                   reduceMotion: state.reduceMotion,

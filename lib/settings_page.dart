@@ -19,6 +19,7 @@ import 'lan_reading_page.dart';
 import 'lan_reading_sync.dart';
 import 'low_performance_page.dart';
 import 'novalpie_page.dart';
+import 'novalpie_session.dart';
 import 'novelia_account_page.dart';
 import 'novelia_session.dart';
 import 'palette_settings_page.dart';
@@ -37,12 +38,14 @@ class SettingsPage extends StatelessWidget {
     this.cachePageBuilder,
     this.showHeader = true,
     this.noveliaSession,
+    this.novalPieSession,
   });
   final LibraryState state;
   final void Function(BuildContext)? onOpenReadingHistory;
   final WidgetBuilder? cachePageBuilder;
   final bool showHeader;
   final NoveliaSession? noveliaSession;
+  final NovalPieSession? novalPieSession;
 
   Widget buildHeader(BuildContext context) => Align(
     alignment: Alignment.centerLeft,
@@ -51,7 +54,9 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ActiveListenableBuilder(
-    listenable: Listenable.merge([state.settingsChanges, noveliaSession?.account]),
+    listenable: Listenable.merge([
+      state.settingsChanges, noveliaSession?.account, novalPieSession?.account,
+    ]),
     builder: (context) {
       final entries = <Widget>[
         if (noveliaSession case final session?)
@@ -75,22 +80,25 @@ class SettingsPage extends StatelessWidget {
               slot: ('settings', 'novelia-account'),
             ),
           ),
-        FeatureEntry(
-          key: const ValueKey('settings-novalpie-account'),
-          title: 'NovalPie 账号',
-          subtitle: '官网登录、搜索与收藏',
-          icon: CupertinoIcons.globe,
-          onTap: () => pushNovelPage<void>(
-            context,
-            const ArchiveFeaturePage(
-              title: 'NovalPie 账号',
-              code: 'NOVALPIE / ACCOUNT',
-              child: NovalPieAccountPage(),
+        if (novalPieSession case final session?)
+          FeatureEntry(
+            key: const ValueKey('settings-novalpie-account'),
+            title: 'NovalPie 账号',
+            subtitle: session.account.value == null
+                ? '登录后在「发现」浏览 NovalPie'
+                : '已登录 · ${session.account.value}',
+            icon: CupertinoIcons.globe,
+            onTap: () => pushNovelPage<void>(
+              context,
+              ArchiveFeaturePage(
+                title: 'NovalPie 账号',
+                code: 'NOVALPIE / ACCOUNT',
+                child: NovalPieAccountPage(session: session, reduceMotion: state.reduceMotion),
+              ),
+              reduceMotion: state.reduceMotion,
+              slot: ('settings', 'novalpie-account'),
             ),
-            reduceMotion: state.reduceMotion,
-            slot: ('settings', 'novalpie-account'),
           ),
-        ),
         _sectionEntry(
           context,
           id: 'usage',
@@ -226,7 +234,8 @@ class SettingsPage extends StatelessWidget {
   );
 
   List<Widget> _usageOptions(BuildContext context) {
-    final online = noveliaSession?.account.value != null && !state.localReaderMode;
+    final online = (noveliaSession?.account.value != null ||
+        novalPieSession?.account.value != null) && !state.localReaderMode;
     final scopes = {
       if (online) ReadingEntry.discovery,
       ReadingEntry.shelf,

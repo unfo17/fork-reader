@@ -944,7 +944,7 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
   );
 }
 
-/// Keep only the crest and its two neighbours mounted as actual image widgets.
+/// Load cold covers near the crest and retain warm faces across the visible bank.
 class _LazyArchiveCover extends StatefulWidget {
   const _LazyArchiveCover({
     required this.book,
@@ -968,10 +968,15 @@ class _LazyArchiveCover extends StatefulWidget {
 class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
   bool get _shouldShowCover {
     final focus = widget.pose.focus;
-    // Enter at the existing detent. Once shown, keep the same image for
-    // another half detent so small reversals don't tear it down and reload it.
-    return (focus.round() - widget.index).abs() <= 1 ||
-        (_coverVisible && (focus - widget.index).abs() <= 2);
+    // The wave's centre moves faster than a cover clears the physical bank.
+    // Use its conservative paint window instead of a fixed detent cutoff.
+    if ((focus - widget.index).abs() > widget.pose.edgeSlots) return false;
+    if (_coverVisible || (focus.round() - widget.index).abs() <= 1) return true;
+    final url = widget.book.coverUrl;
+    if (url == null) return false;
+    return url.startsWith('wenku-local:')
+        ? LocalBookMedia.hasCachedCover(url)
+        : LegacyCover.hasCached(widget.book.id);
   }
 
   bool get _warm => (widget.pose.focus.round() - widget.index).abs() <= 2;
@@ -1081,19 +1086,16 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
                 disableAnimations:
                     widget.reduced || MediaQuery.disableAnimationsOf(context),
               ),
-              child: TickerMode(
-                enabled: _coverVisible,
-                // Keep the face mounted as focus crosses a detent. Swapping
-                // Hero for a plain cover would restart a partly loaded fade.
-                child: HeroMode(
-                  enabled: _focused,
-                  child: NovelCover(
-                    widget.book,
-                    width: widget.width,
-                    height: widget.height,
-                    heroTag: widget.heroTag,
-                    fadeIn: true,
-                  ),
+              // A stable Hero subtree preserves the decoded frame when the
+              // same face is moving away from and back toward the crest.
+              child: HeroMode(
+                enabled: _focused,
+                child: NovelCover(
+                  widget.book,
+                  width: widget.width,
+                  height: widget.height,
+                  heroTag: widget.heroTag,
+                  fadeIn: true,
                 ),
               ),
             ),

@@ -13,6 +13,7 @@ import 'app_licenses.dart';
 import 'app_repository.dart';
 import 'catalog.dart';
 import 'auto_novel_repository.dart';
+import 'novalpie_session.dart';
 import 'library_state.dart';
 import 'local_platform.dart';
 import 'local_series_actions.dart';
@@ -78,10 +79,16 @@ Future<void> main() async {
       WidgetsBinding.instance.platformDispatcher.platformBrightness,
   };
   SystemChrome.setSystemUIOverlayStyle(novelSystemUiStyle(brightness));
+  final preferences = await SharedPreferences.getInstance();
   final online = LocalPlatform.fileActions
-      ? AutoNovelRepository(await SharedPreferences.getInstance())
+      ? AutoNovelRepository(
+          preferences,
+          novalPieSession: LocalPlatform.android || LocalPlatform.ios
+              ? NovalPieSession(preferences) : null,
+        )
       : null;
   if (online != null) unawaited(online.session.restore());
+  if (online?.novalPieSession case final session?) unawaited(session.restore());
   final repository = online != null
       ? await openApplicationLibrary(
           remote: online,
