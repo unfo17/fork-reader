@@ -156,6 +156,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   );
   late List<int> _visibleTabs;
   final _visitedTabs = <int>{};
+  AppLifecycleListener? _onlineLifecycle;
   bool _catalogStarted = false;
   static final _scrollPlatforms = TargetPlatform.values.toSet();
   late final _tabScrolls = [
@@ -256,6 +257,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     _visitedTabs.add(_tab);
     _navigation.addListener(_navigationChanged);
     _autoNovel?.discoveryAccount.addListener(_onlineAccountChanged);
+    if (_autoNovel?.novalPieSession != null) {
+      _onlineLifecycle = AppLifecycleListener(onResume: _resumeNovalPie);
+    }
     _searchText.addListener(_searchEdited);
     _searchFeed.addListener(_searchSucceeded);
     widget.state.blockedTagsChanges.addListener(_blockedTagsChanged);
@@ -383,6 +387,20 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     unawaited(_searchFeed.reloadSource(load: false));
   }
 
+  Future<void> _resumeNovalPie() async {
+    final source = _autoNovel;
+    if (source == null || widget.network?.offline == true) return;
+    final session = source.novalPieSession;
+    if (session == null || !await session.restore() || !mounted ||
+        !source.catalogue.isNovalPie) {
+      return;
+    }
+    if (_tab == 0 && _catalog.error != null) unawaited(_catalog.retry());
+    if (_searchOpen && _searchScope == 0 && _searchFeed.error != null) {
+      unawaited(_searchFeed.retry());
+    }
+  }
+
   void _navigationChanged() {
     if (!mounted) return;
     final tabs = _navigation.tabs;
@@ -423,6 +441,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   @override
   void dispose() {
     widget.state.blockedTagsChanges.removeListener(_blockedTagsChanged);
+    _onlineLifecycle?.dispose();
     _autoNovel?.discoveryAccount.removeListener(_onlineAccountChanged);
     _navigation.removeListener(_navigationChanged);
     _navigation.dispose();

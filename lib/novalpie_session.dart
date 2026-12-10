@@ -18,6 +18,7 @@ class NovalPieSession implements NovalPieClient {
   NovalPieSession(this._prefs);
 
   static const _linked = 'novalpieSessionLinked';
+  static const _savedAccount = 'novalpieAccountName';
   static const origin = 'https://novalpie.cc';
   static Uri page(String path) => Uri.https('novalpie.cc', path);
   static bool _onsite(String url) {
@@ -33,6 +34,8 @@ class NovalPieSession implements NovalPieClient {
   Future<WebViewController>? _view;
   Future<void> _queue = Future.value();
   int _requestId = 0;
+  DateTime? _lastVerified;
+  Future<bool>? _restoring;
   bool _loginOpen = false;
   Object? _readerOwner;
   NovalPieEpubExport? _export;
@@ -79,12 +82,24 @@ class NovalPieSession implements NovalPieClient {
     return export;
   }
 
-  Future<void> restore() async {
-    if (_prefs.getBool(_linked) != true) return;
+  Future<bool> restore() async {
+    if (_prefs.getBool(_linked) != true ||
+        _loginOpen ||
+        _readerOwner != null ||
+        _export != null) {
+      return false;
+    }
+    if (_restoring case final pending?) return pending;
+    final pending = _run((browser) async {
+      if (_loginOpen || _readerOwner != null || _export != null) return false;
+      return _verify(browser);
+    }).catchError((Object _) => false);
+    _restoring = pending;
+    account.value ??= _prefs.getString(_savedAccount) ?? 'NovalPie';
     try {
-      await verify();
-    } catch (_) {
-      // Keep the site's browser session available for a manual retry.
+      return await pending;
+    } finally {
+      _restoring = null;
     }
   }
 
@@ -125,12 +140,11 @@ class NovalPieSession implements NovalPieClient {
     if (_readerOwner == owner) _readerOwner = null;
   }
 
-  Future<bool> verify() => _run((browser) async {
+  Future<bool> verify() => _run(_verify);
+
+  Future<bool> _verify(WebViewController browser) async {
     final data = await _request(browser, '/users/me', allowSignedOut: true);
-    if (data is! Map || data['success'] == false) {
-      account.value = null;
-      return false;
-    }
+    if (data is! Map || data['success'] == false) return false;
     dynamic user = data['data'] ?? data['user'] ?? data;
     if (user is Map && user['user'] is Map) user = user['user'];
     if (user is! Map ||
@@ -141,9 +155,18 @@ class NovalPieSession implements NovalPieClient {
     account.value = display is String && display.isNotEmpty
         ? display
         : 'NovalPie';
+    _lastVerified = DateTime.now();
+    await _prefs.setString(_savedAccount, account.value!);
     await _prefs.setBool(_linked, true);
     return true;
-  });
+  }
+
+  Future<void> _clearAccount() async {
+    _lastVerified = null;
+    account.value = null;
+    await _prefs.remove(_linked);
+    await _prefs.remove(_savedAccount);
+  }
 
   Future<void> logout() => _run((browser) async {
     await _request(
@@ -159,8 +182,7 @@ class NovalPieSession implements NovalPieClient {
         document.cookie = 'auth_token=; path=/; max-age=0; SameSite=Lax; Secure';
       }
     ''');
-    account.value = null;
-    await _prefs.remove(_linked);
+    await _clearAccount();
     await browser.loadRequest(page('/login'));
   });
 
@@ -189,18 +211,30 @@ class NovalPieSession implements NovalPieClient {
       }
       await Future<void>.delayed(interval);
     }
-    throw const FormatException('NovalPie 页面响应超时，请检查网络或重新登录');
+    throw const FormatException('NovalPie 响应超时，请检查网络后重试');
   }
 
   Future<void> _ensureOrigin(WebViewController browser) async {
-    if (!_onsite(await browser.currentUrl() ?? '')) {
+    final onSite = _onsite(await browser.currentUrl() ?? '');
+    if (!onSite) {
       if (_loginOpen) throw const FormatException('请等待官网登录页载入');
+      if (_readerOwner != null) throw const FormatException('请先返回 Reading 阅读器');
       await browser.loadRequest(page('/'));
     }
-    await _poll(browser, '''
+    const ready =
+        '''
       location.origin === "$origin" && document.readyState !== 'loading'
           ? 'true' : false
-    ''');
+    ''';
+    try {
+      await _poll(browser, ready, timeout: const Duration(seconds: 6));
+    } on FormatException {
+      if (!onSite || _loginOpen || _readerOwner != null || _export != null) {
+        rethrow;
+      }
+      await browser.loadRequest(page('/'));
+      await _poll(browser, ready);
+    }
   }
 
   Future<dynamic> _request(
@@ -215,6 +249,11 @@ class NovalPieSession implements NovalPieClient {
     await _ensureOrigin(browser);
     final address = Uri(path: '/api$path', queryParameters: query).toString();
     final id = ++_requestId;
+    final request = jsonEncode({
+      'address': address,
+      'method': method,
+      'body': body,
+    });
     await browser.runJavaScript('''
       (async () => {
         if (location.origin !== "$origin") return;
@@ -224,21 +263,98 @@ class NovalPieSession implements NovalPieClient {
           if (window.__readingNovalPieRequest === $id)
             window.__readingNovalPieResponse = JSON.stringify(result);
         };
+        const request = $request;
+        const read = store => {
+          try { return window[store].getItem('auth_token'); }
+          catch (_) { return null; }
+        };
+        const readToken = () => {
+          try {
+            const cookie = document.cookie.split('; ').find(v => v.startsWith('auth_token='));
+            if (cookie) {
+              try { return decodeURIComponent(cookie.slice(11)); }
+              catch (_) { return cookie.slice(11); }
+            }
+          } catch (_) {}
+          return read('localStorage') || read('sessionStorage');
+        };
+        const expiresSoon = token => {
+          try {
+            const encoded = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+            const info = JSON.parse(atob(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, '=')));
+            return Number.isFinite(info.exp) && info.exp * 1000 < Date.now() + 90000;
+          } catch (_) { return false; }
+        };
+        const deadline = Date.now() + 13500;
+        let token = readToken();
+        const call = async (address, method, body) => {
+          const budget = Math.min(deadline - Date.now(), 5000);
+          if (budget <= 0) return {status:0};
+          const abort = new AbortController();
+          const timer = setTimeout(() => abort.abort(), budget);
+          try {
+            const headers = {Accept:'application/json'};
+            if (token) headers.Authorization = 'Bearer ' + token;
+            if (body || method === 'POST') headers['Content-Type'] = 'application/json';
+            const response = await fetch(address, {
+              method, credentials:'same-origin', redirect:'manual', headers,
+              signal:abort.signal, ...(body ? {body:JSON.stringify(body)} : {})
+            });
+            if (response.type === 'opaqueredirect') return {status:302};
+            if (response.headers.get('cf-mitigated') === 'challenge')
+              return {status:403, challenge:true};
+            const json = response.headers.get('Content-Type')?.toLowerCase().includes('json');
+            if (response.ok && response.status !== 204 && !json) return {status:0};
+            const data = json ? await response.json() : null;
+            return {status:response.status, data};
+          } catch (_) {
+            return {status:0};
+          } finally {
+            clearTimeout(timer);
+          }
+        };
+        let renewal;
+        const renew = async () => {
+          renewal = await call('/api/sessions/refresh', 'POST');
+          if (renewal.status < 200 || renewal.status >= 300 || renewal.data?.success === false) return false;
+          const next = renewal.data?.token ?? renewal.data?.data?.token;
+          if (typeof next === 'string' && next.length) {
+            const preferred = !read('localStorage') && read('sessionStorage') ? 'sessionStorage' : 'localStorage';
+            for (const store of [preferred, 'sessionStorage']) {
+              try {
+                window[store].setItem('auth_token', next);
+                document.cookie = 'auth_token=; path=/; max-age=0; SameSite=Lax; Secure';
+                break;
+              } catch (_) {}
+            }
+            token = next;
+            return true;
+          }
+          token = readToken();
+          return true;
+        };
+        const retryable = status => [0, 408, 500, 502, 503, 504].includes(status);
         try {
-          const cookie = document.cookie.split('; ').find(v => v.startsWith('auth_token='));
-          const token = cookie ? decodeURIComponent(cookie.slice(11))
-              : (localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token'));
-          const headers = {Accept:'application/json'};
-          if (token) headers.Authorization = 'Bearer ' + token;
-          const body = ${jsonEncode(body)};
-          if (body) headers['Content-Type'] = 'application/json';
-          const r = await fetch(${jsonEncode(address)}, {
-            method: ${jsonEncode(method)}, credentials: 'same-origin', redirect: 'error',
-            headers, ...(body ? {body:JSON.stringify(body)} : {})
-          });
-          let data = null;
-          if (r.ok && r.status !== 204) data = await r.json();
-          finish({status:r.status,data});
+          const canRenew = Boolean(token) && request.method !== 'DELETE';
+          if (canRenew && expiresSoon(token)) await renew();
+          const send = () => call(request.address, request.method, request.body);
+          let result = await send();
+          if (request.method === 'GET' && retryable(result.status)) {
+            await new Promise(resolve => setTimeout(resolve, 350));
+            result = await send();
+          }
+          if (result.status === 401 && canRenew && !renewal && await renew()) result = await send();
+          if (result.status === 401 && request.method !== 'DELETE') {
+            if (renewal && (retryable(renewal.status) || renewal.status === 429 || renewal.challenge)) {
+              result = renewal;
+            } else {
+              // An endpoint can reject access without invalidating the account.
+              const profile = request.address === '/api/users/me'
+                  ? result : await call('/api/users/me', 'GET');
+              result.signedOut = profile.status === 401;
+            }
+          }
+          finish(result);
         } catch (_) {
           finish({status:0});
         }
@@ -251,17 +367,19 @@ class NovalPieSession implements NovalPieClient {
     ''')
             as Map;
     final status = result['status'] as int;
-    if (status == 401) {
-      account.value = null;
+    if (status == 401 && result['signedOut'] == true) {
+      await _clearAccount();
       if (allowSignedOut) return null;
-      throw const FormatException('请在设置中登录 NovalPie');
+      throw const FormatException('NovalPie 登录已失效，请在设置中重新登录');
     }
+    if (status == 401 && allowSignedOut && method == 'DELETE') return null;
     if (status < 200 || status >= 300) {
-      throw FormatException(
-        status == 403
-            ? 'NovalPie 拒绝了请求，请检查账号权限或在官网登录页完成验证'
-            : 'NovalPie 暂时无法提供内容',
-      );
+      throw FormatException(switch (status) {
+        401 => 'NovalPie 暂时无法确认本次请求的权限，请稍后重试',
+        403 => 'NovalPie 拒绝了请求，请检查账号权限或在官网登录页完成验证',
+        429 => 'NovalPie 请求过于频繁，请稍后重试',
+        _ => 'NovalPie 暂时无法提供内容，请稍后重试',
+      });
     }
     return result['data'];
   }
@@ -295,6 +413,19 @@ class NovalPieSession implements NovalPieClient {
     if (_readerOwner != null) throw const FormatException('请先返回 Reading 阅读器');
     if (_loginOpen) throw const FormatException('请先完成 NovalPie 登录');
     if (account.value == null) throw const FormatException('请在设置中登录 NovalPie');
+    final lastVerified = _lastVerified;
+    if (lastVerified == null ||
+        DateTime.now().difference(lastVerified) >= const Duration(minutes: 1)) {
+      try {
+        await _verify(browser);
+      } on FormatException {
+        // The official reader can still load while the profile API is down.
+        if (account.value == null) rethrow;
+      }
+      if (account.value == null) {
+        throw const FormatException('NovalPie 登录已失效，请在设置中重新登录');
+      }
+    }
     final path = '/book/$book/$chapter';
     await browser.loadRequest(page(path));
     final contents = await _poll(browser, '''
