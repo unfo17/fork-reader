@@ -320,6 +320,25 @@ class OfflineCacheStore extends ChangeNotifier {
     }
   }
 
+  File get _taskFile => File('${directory.path}/download-tasks.json');
+
+  Future<List<Map<String, dynamic>>> readDownloadTasks() =>
+      _serialize(() async {
+        final file = _taskFile;
+        if (!await file.exists()) return const [];
+        try {
+          final data = _decodeMetadata(await file.readAsString());
+          return data is List
+              ? data.whereType<Map<String, dynamic>>().toList()
+              : const [];
+        } on FormatException {
+          return const [];
+        }
+      });
+
+  Future<void> saveDownloadTasks(List<Map<String, Object?>> tasks) =>
+      _serialize(() => _atomicWrite(_taskFile, utf8.encode(jsonEncode(tasks))));
+
   Future<void> _atomicWrite(File target, List<int> bytes) async {
     await target.parent.create(recursive: true);
     final temporary = File('${target.path}.part');

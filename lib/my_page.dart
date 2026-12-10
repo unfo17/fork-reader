@@ -10,6 +10,7 @@ import 'dock_layout.dart';
 import 'archive_feature_ui.dart';
 import 'library_state.dart';
 import 'offline_repository.dart';
+import 'offline_widgets.dart';
 import 'novalpie_session.dart';
 import 'novelia_session.dart';
 import 'settings_page.dart';
@@ -106,6 +107,10 @@ class MyPage extends StatelessWidget {
                       state: state,
                       onOpenReadingHistory: onOpenReadingHistory,
                       cachePageBuilder: cachePageBuilder,
+                      cacheTasksPageBuilder: switch (repository) {
+                        final OfflineNovelRepository offline => (_) => OfflineCacheTasksPage(repository: offline),
+                        _ => null,
+                      },
                       showHeader: false,
                       noveliaSession: noveliaSession,
                       novalPieSession: novalPieSession,

@@ -36,6 +36,7 @@ class SettingsPage extends StatelessWidget {
     required this.state,
     this.onOpenReadingHistory,
     this.cachePageBuilder,
+    this.cacheTasksPageBuilder,
     this.showHeader = true,
     this.noveliaSession,
     this.novalPieSession,
@@ -43,6 +44,7 @@ class SettingsPage extends StatelessWidget {
   final LibraryState state;
   final void Function(BuildContext)? onOpenReadingHistory;
   final WidgetBuilder? cachePageBuilder;
+  final WidgetBuilder? cacheTasksPageBuilder;
   final bool showHeader;
   final NoveliaSession? noveliaSession;
   final NovalPieSession? novalPieSession;
@@ -616,6 +618,27 @@ class SettingsPage extends StatelessWidget {
           ],
         ),
       ),
+      if (cacheTasksPageBuilder case final buildTasks?) ...[
+        const SizedBox(height: 14),
+        ContentPanel(
+          key: const ValueKey('settings-cache-tasks'),
+          onTap: () => pushNovelPage<void>(
+            context,
+            buildTasks(context),
+            reduceMotion: state.reduceMotion,
+          ),
+          child: const Row(
+            children: [
+              ArchiveIcon(CupertinoIcons.list_bullet, size: 21),
+              SizedBox(width: 12),
+              Expanded(
+                child: AppText('缓存任务', style: TextStyle(fontWeight: FontWeight.w600)),
+              ),
+              ArchiveIcon(CupertinoIcons.chevron_right, size: 14),
+            ],
+          ),
+        ),
+      ],
       const SizedBox(height: 24),
     ],
     sectionHeader(context, '备份与清理', ''),

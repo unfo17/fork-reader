@@ -14,4 +14,5 @@ Future<OfflineNovelRepository> openApplicationLibrary({
   cache: await OfflineCacheStore.forApp(),
   local: await LocalBookStore.forApp(),
   network: network,
+  backgroundCaching: true,
 );

@@ -53,6 +53,7 @@ android/app/src/main/kotlin/org/mewx/wenku8_flutter/MonetPlugin.kt
 android/app/src/main/kotlin/org/mewx/wenku8_flutter/NativeErrorDetails.kt
 android/app/src/main/kotlin/org/mewx/wenku8_flutter/NetworkStatePolicy.kt
 android/app/src/main/kotlin/org/mewx/wenku8_flutter/NetworkStatusPlugin.kt
+android/app/src/main/kotlin/org/mewx/wenku8_flutter/OfflineCacheService.kt
 android/app/src/main/kotlin/org/mewx/wenku8_flutter/QuoteCardImage.kt
 android/app/src/main/kotlin/org/mewx/wenku8_flutter/ReaderActivity.kt
 android/app/src/main/kotlin/org/mewx/wenku8_flutter/ReaderControlsPlugin.kt

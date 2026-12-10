@@ -87,8 +87,10 @@ Future<void> main() async {
               ? NovalPieSession(preferences) : null,
         )
       : null;
-  if (online != null) unawaited(online.session.restore());
-  if (online?.novalPieSession case final session?) unawaited(session.restore());
+  final onlineSessions = Future.wait<void>([
+    if (online != null) online.session.restore(),
+    if (online?.novalPieSession case final session?) session.restore(),
+  ]);
   final repository = online != null
       ? await openApplicationLibrary(
           remote: online,
@@ -98,6 +100,15 @@ Future<void> main() async {
   if (repository is OfflineNovelRepository) {
     ReaderIllustrationCache.shared.offlineReader =
         repository.cache.readIllustration;
+    await repository.restoreCacheTasks(resume: false);
+    binding.addPostFrameCallback((_) {
+      unawaited(onlineSessions.then((_) {
+        repository.cacheLifecycleChanged(
+          binding.lifecycleState == AppLifecycleState.resumed,
+        );
+        repository.resumeRestoredCacheTasks();
+      }));
+    });
   }
   if (repository is OfflineNovelRepository && repository.local != null) {
     await reconcileLocalSeries(repository.local!, state);
@@ -608,6 +619,15 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
+    if (repository case final OfflineNovelRepository offline) {
+      if (lifecycle == AppLifecycleState.resumed) {
+        offline.cacheLifecycleChanged(true);
+      }
+      if (lifecycle == AppLifecycleState.paused ||
+          lifecycle == AppLifecycleState.hidden) {
+        offline.cacheLifecycleChanged(false);
+      }
+    }
     if (_returningFromWidgetConfiguration &&
         (lifecycle == AppLifecycleState.paused ||
             lifecycle == AppLifecycleState.hidden ||
