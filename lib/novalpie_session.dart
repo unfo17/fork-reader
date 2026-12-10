@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -19,6 +20,8 @@ class NovalPieSession implements NovalPieClient {
 
   static const _linked = 'novalpieSessionLinked';
   static const _savedAccount = 'novalpieAccountName';
+  static const _signedOut = 'novalpieLocalSignOut';
+  static const _vault = MethodChannel('org.mewx.wenku8/novalpie_session');
   static const origin = 'https://novalpie.cc';
   static Uri page(String path) => Uri.https('novalpie.cc', path);
   static bool _onsite(String url) {
@@ -40,27 +43,31 @@ class NovalPieSession implements NovalPieClient {
   Object? _readerOwner;
   NovalPieEpubExport? _export;
 
-  Future<WebViewController> _browser() => _view ??= () async {
+  Future<WebViewController> _browser() => _view ??= _createBrowser();
+
+  Future<WebViewController> _createBrowser({Uri? exportPage}) async {
     final controller = WebViewController();
     await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
     await controller.setNavigationDelegate(
       NavigationDelegate(
         onNavigationRequest: (next) {
           if (!next.isMainFrame) return NavigationDecision.navigate;
-          final export = _export;
           return _onsite(next.url) &&
-                  (export == null ||
-                      Uri.parse(next.url).path == export.page.path)
+                  (exportPage == null ||
+                      Uri.parse(next.url).path == exportPage.path)
               ? NavigationDecision.navigate
               : NavigationDecision.prevent;
         },
       ),
     );
     return controller;
-  }();
+  }
 
-  Future<T> _run<T>(Future<T> Function(WebViewController) action) {
-    final next = _queue.then((_) async => action(await _browser()));
+  Future<T> _run<T>(Future<T> Function(WebViewController) action) =>
+      _enqueue(() async => action(await _browser()));
+
+  Future<T> _enqueue<T>(Future<T> Function() action) {
+    final next = _queue.then((_) => action());
     _queue = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return next;
   }
@@ -73,25 +80,38 @@ class NovalPieSession implements NovalPieClient {
     if (_loginOpen || account.value == null) {
       throw const FormatException('请在设置中登录 NovalPie');
     }
-    if (_export != null || _readerOwner != null) {
-      throw const FormatException('NovalPie 官网页面正在使用');
+    if (_export != null) {
+      throw const FormatException('NovalPie 已有 EPUB 下载任务');
+    }
+    if (_readerOwner != null) {
+      throw const FormatException('请先返回 Reading 阅读器');
     }
     final export = NovalPieEpubExport._(this, page, ++_requestId);
     _export = export;
-    export.browser = _run(export._open);
+    export.browser = _run((browser) async {
+      if (export._closed) throw const FormatException('下载已取消');
+      if (!await _verify(browser)) {
+        throw const FormatException('请在设置中登录 NovalPie');
+      }
+      return _createBrowser(exportPage: page);
+    }).then(export._open);
+    unawaited(
+      export.browser.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+    );
     return export;
   }
 
   Future<bool> restore() async {
     if (_prefs.getBool(_linked) != true ||
+        _prefs.getBool(_signedOut) == true ||
         _loginOpen ||
-        _readerOwner != null ||
-        _export != null) {
+        _readerOwner != null) {
       return false;
     }
     if (_restoring case final pending?) return pending;
     final pending = _run((browser) async {
-      if (_loginOpen || _readerOwner != null || _export != null) return false;
+      if (_loginOpen || _readerOwner != null) return false;
+      await _restoreBrowserToken(browser);
       return _verify(browser);
     }).catchError((Object _) => false);
     _restoring = pending;
@@ -104,11 +124,20 @@ class NovalPieSession implements NovalPieClient {
   }
 
   Future<WebViewController> openLogin() {
-    if (_export != null || _readerOwner != null) {
+    if (_readerOwner != null) {
       return Future.error(const FormatException('NovalPie 官网页面正在使用'));
     }
     _loginOpen = true;
     return _run((browser) async {
+      if (_prefs.getBool(_signedOut) == true) {
+        if (!_onsite(await browser.currentUrl() ?? '')) {
+          await browser.loadRequest(page('/'));
+          await _poll(browser, '''
+            location.origin === "$origin" ? 'true' : false
+          ''');
+        }
+        await _clearBrowserToken(browser);
+      }
       await browser.loadRequest(page('/login'));
       return browser;
     });
@@ -121,7 +150,7 @@ class NovalPieSession implements NovalPieClient {
         !RegExp(r'^/book/\d+/\d+$').hasMatch(address.path)) {
       throw const FormatException('NovalPie 章节地址无效');
     }
-    if (_export != null || _loginOpen || _readerOwner != null) {
+    if (_loginOpen || _readerOwner != null) {
       throw const FormatException('NovalPie 官网页面正在使用');
     }
     _readerOwner = owner;
@@ -143,7 +172,9 @@ class NovalPieSession implements NovalPieClient {
   Future<bool> verify() => _run(_verify);
 
   Future<bool> _verify(WebViewController browser) async {
+    if (!_loginOpen && _prefs.getBool(_signedOut) == true) return false;
     final data = await _request(browser, '/users/me', allowSignedOut: true);
+    if (!_loginOpen && _prefs.getBool(_signedOut) == true) return false;
     if (data is! Map || data['success'] == false) return false;
     dynamic user = data['data'] ?? data['user'] ?? data;
     if (user is Map && user['user'] is Map) user = user['user'];
@@ -152,12 +183,15 @@ class NovalPieSession implements NovalPieClient {
       return false;
     }
     final display = user['username'] ?? user['nickname'] ?? user['name'];
-    account.value = display is String && display.isNotEmpty
-        ? display
-        : 'NovalPie';
-    _lastVerified = DateTime.now();
-    await _prefs.setString(_savedAccount, account.value!);
+    final name = display is String && display.isNotEmpty ? display : 'NovalPie';
+    await _rememberBrowserToken(browser);
+    if (_loginOpen) await _prefs.remove(_signedOut);
+    if (_prefs.getBool(_signedOut) == true) return false;
+    await _prefs.setString(_savedAccount, name);
     await _prefs.setBool(_linked, true);
+    if (_prefs.getBool(_signedOut) == true) return false;
+    _lastVerified = DateTime.now();
+    account.value = name;
     return true;
   }
 
@@ -166,25 +200,103 @@ class NovalPieSession implements NovalPieClient {
     account.value = null;
     await _prefs.remove(_linked);
     await _prefs.remove(_savedAccount);
+    await _writeVault(null);
   }
 
-  Future<void> logout() => _run((browser) async {
-    await _request(
-      browser,
-      '/sessions',
-      method: 'DELETE',
-      allowSignedOut: true,
-    );
-    await browser.runJavaScript(r'''
+  static bool _validToken(String? token) =>
+      token != null &&
+      token.isNotEmpty &&
+      token.length <= 16384 &&
+      RegExp(r'^[A-Za-z0-9._~+/=-]+$').hasMatch(token);
+
+  Future<void> _writeVault(String? token) async {
+    try {
+      await _vault.invokeMethod<void>('write', token);
+    } on PlatformException {
+      // Keep the website session usable while the device vault is unavailable.
+    } on MissingPluginException {
+      // The unit-test and desktop hosts do not register the mobile vault.
+    }
+  }
+
+  Future<void> _rememberBrowserToken(WebViewController browser) async {
+    try {
+      final result = await browser.runJavaScriptReturningResult(r'''
+        (() => {
+          if (location.origin !== 'https://novalpie.cc') return 'null';
+          const cookie = document.cookie.split('; ').find(v => v.startsWith('auth_token='));
+          const token = cookie ? decodeURIComponent(cookie.slice(11))
+              : (localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token'));
+          return JSON.stringify(token);
+        })()
+      ''');
+      if (result is! String) return;
+      final decoded = jsonDecode(result);
+      final token = decoded is String && decoded.startsWith('"')
+          ? jsonDecode(decoded)
+          : decoded;
+      if (token is String && _validToken(token)) await _writeVault(token);
+    } on Exception {
+      // The cookie and local storage can still supply the active session.
+    }
+  }
+
+  Future<void> _restoreBrowserToken(WebViewController browser) async {
+    String? token;
+    try {
+      token = await _vault.invokeMethod<String>('read');
+    } on PlatformException {
+      return;
+    } on MissingPluginException {
+      return;
+    }
+    if (!_validToken(token)) return;
+    await _ensureOrigin(browser);
+    await browser.runJavaScript('''
+      if (location.origin === "$origin" &&
+          !document.cookie.split('; ').some(v => v.startsWith('auth_token=')) &&
+          !localStorage.getItem('auth_token') && !sessionStorage.getItem('auth_token')) {
+        localStorage.setItem('auth_token', ${jsonEncode(token)});
+      }
+    ''');
+  }
+
+  Future<void> _clearBrowserToken(WebViewController browser) =>
+      browser.runJavaScript(r'''
       if (location.origin === 'https://novalpie.cc') {
-        localStorage.removeItem('auth_token');
-        sessionStorage.removeItem('auth_token');
+        try { localStorage.removeItem('auth_token'); } catch (_) {}
+        try { sessionStorage.removeItem('auth_token'); } catch (_) {}
         document.cookie = 'auth_token=; path=/; max-age=0; SameSite=Lax; Secure';
       }
     ''');
-    await _clearAccount();
-    await browser.loadRequest(page('/login'));
-  });
+
+  Future<void> logout() async {
+    await _prefs.setBool(_signedOut, true);
+    account.value = null;
+    await _enqueue(() async {
+      await _clearAccount();
+      WebViewController? browser;
+      try {
+        browser = await _browser();
+        if (_onsite(await browser.currentUrl() ?? '')) {
+          await _request(
+            browser,
+            '/sessions',
+            method: 'DELETE',
+            allowSignedOut: true,
+          );
+        }
+      } catch (_) {
+        // Local sign-out also works when the website cannot revoke its session.
+      } finally {
+        try {
+          if (browser != null) await _clearBrowserToken(browser);
+        } on Exception {
+          // The next interactive login clears old website storage first.
+        }
+      }
+    });
+  }
 
   Future<dynamic> _poll(
     WebViewController browser,
@@ -229,7 +341,7 @@ class NovalPieSession implements NovalPieClient {
     try {
       await _poll(browser, ready, timeout: const Duration(seconds: 6));
     } on FormatException {
-      if (!onSite || _loginOpen || _readerOwner != null || _export != null) {
+      if (!onSite || _loginOpen || _readerOwner != null) {
         rethrow;
       }
       await browser.loadRequest(page('/'));
@@ -245,7 +357,11 @@ class NovalPieSession implements NovalPieClient {
     String method = 'GET',
     bool allowSignedOut = false,
   }) async {
-    if (_export != null) throw const FormatException('NovalPie 正在下载');
+    if (!_loginOpen &&
+        method != 'DELETE' &&
+        _prefs.getBool(_signedOut) == true) {
+      throw const FormatException('请在设置中登录 NovalPie');
+    }
     await _ensureOrigin(browser);
     final address = Uri(path: '/api$path', queryParameters: query).toString();
     final id = ++_requestId;
@@ -354,6 +470,7 @@ class NovalPieSession implements NovalPieClient {
               result.signedOut = profile.status === 401;
             }
           }
+          if (renewal?.status >= 200 && renewal?.status < 300) result.renewed = true;
           finish(result);
         } catch (_) {
           finish({status:0});
@@ -380,6 +497,9 @@ class NovalPieSession implements NovalPieClient {
         429 => 'NovalPie 请求过于频繁，请稍后重试',
         _ => 'NovalPie 暂时无法提供内容，请稍后重试',
       });
+    }
+    if (result['renewed'] == true && _prefs.getBool(_signedOut) != true) {
+      await _rememberBrowserToken(browser);
     }
     return result['data'];
   }
@@ -409,7 +529,6 @@ class NovalPieSession implements NovalPieClient {
 
   @override
   Future<List<String>> chapter(int book, int chapter) => _run((browser) async {
-    if (_export != null) throw const FormatException('NovalPie 正在下载');
     if (_readerOwner != null) throw const FormatException('请先返回 Reading 阅读器');
     if (_loginOpen) throw const FormatException('请先完成 NovalPie 登录');
     if (account.value == null) throw const FormatException('请在设置中登录 NovalPie');
@@ -491,8 +610,15 @@ class NovalPieSession implements NovalPieClient {
   });
 }
 
-/// Transfers the website's completed EPUB in bounded chunks. The website
-/// handles export availability, confirmation, and generation in its own UI.
+typedef NovalPieEpubQuote = ({
+  int balance,
+  int cost,
+  int minimum,
+  bool available,
+});
+
+/// The official page calculates the quote and generates the EPUB in its own
+/// browser. Reading shows the quote and submits the confirmed download once.
 class NovalPieEpubExport {
   NovalPieEpubExport._(this._session, this.page, this._id);
 
@@ -501,6 +627,8 @@ class NovalPieEpubExport {
   final int _id;
   late final Future<WebViewController> browser;
   bool _closed = false;
+  bool _submitted = false;
+  int _loadStamp = 0;
 
   String get _onBook =>
       'location.origin === "${NovalPieSession.origin}" && '
@@ -510,9 +638,17 @@ class NovalPieEpubExport {
 
   Future<WebViewController> _open(WebViewController view) async {
     if (_closed) return view;
+    final stamp = ++_loadStamp;
+    await view.runJavaScript('''
+      if ($_onBook) {
+        window.__readingNovalPieExport?.close();
+        window.__readingNovalPiePreviousDocument = $stamp;
+      }
+    ''');
     await view.loadRequest(page);
     await _session._poll(view, '''
-      $_onBook && document.readyState !== 'loading' ? 'true' : false
+      $_onBook && window.__readingNovalPiePreviousDocument !== $stamp &&
+        document.readyState !== 'loading' ? 'true' : false
     ''', cancelled: () => _closed);
     await view.runJavaScript('''
       (() => {
@@ -554,26 +690,65 @@ class NovalPieEpubExport {
         HTMLAnchorElement.prototype.click = downloadEpub;
         window.__readingNovalPieExport = job;
 
-        // Open the site's options, then preselect EPUB. Confirmation stays
-        // with the user, including any payment or points the site displays.
         let opened = false;
+        let selected = false;
+        const text = element => element?.textContent.normalize('NFKC').trim() ?? '';
+        // The official modal is teleported to the body, outside book content.
+        const panel = () => [...document.body.querySelectorAll(':scope > .fixed > .modal-panel')]
+          .find(element => text(element.querySelector('h3')) === '下载');
         const select = () => {
-          if (!($_onExport)) return;
+          if (!($_onExport) || selected) return;
           if (!opened) {
-            const download = [...document.querySelectorAll(
-              'button[title="下载 TXT / EPUB"]:not(:disabled)'
-            )].find(button => button.getClientRects().length);
+            const download = document.querySelector('button[title="下载 TXT / EPUB"]:not(:disabled)');
             if (!download) return;
             opened = true;
             download.click();
           }
-          const label = [...document.querySelectorAll('button:not(:disabled) span')]
-            .find(span => span.textContent.trim() === 'EPUB' && span.getClientRects().length);
+          const label = [...(panel()?.querySelectorAll('button:not(:disabled) span') ?? [])]
+            .find(span => text(span) === 'EPUB');
           if (label) {
+            selected = true;
             job.observer.disconnect();
             label.closest('button').click();
           }
         };
+        const number = value => {
+          const match = value.match(/^[0-9]+/);
+          return match ? Number(match[0]) : null;
+        };
+        job.quote = () => {
+          if (!selected) return null;
+          const dialog = panel();
+          if (!dialog) return null;
+          const total = [...dialog.querySelectorAll('span')].find(span => text(span) === '本次合计');
+          const cost = number(text(total?.nextElementSibling));
+          const rows = [...dialog.querySelectorAll('div')].filter(row => !row.firstElementChild);
+          const balanceRow = rows.find(row => text(row).startsWith('当前积分:'));
+          const minimumRow = rows.find(row => text(row).startsWith('需满足最低积分:'));
+          const balance = number(text(balanceRow).split(':')[1]?.trim() ?? '');
+          const minimum = number(text(minimumRow).split(':')[1]?.trim() ?? '') ?? 0;
+          if (!Number.isSafeInteger(cost) || !Number.isSafeInteger(balance) ||
+              !Number.isSafeInteger(minimum)) return null;
+          const label = cost > 0 ? '支付' + cost + '积分并下载' : '开始下载';
+          const button = [...dialog.querySelectorAll('button')]
+            .find(button => text(button).replace(/\\s+/g, '') === label);
+          return button ? {
+            balance, cost, minimum,
+            available: !button.disabled && balance >= Math.max(cost, minimum), button
+          } : null;
+        };
+        job.submit = expected => {
+          const current = job.quote();
+          if (job.submitted || !current?.available ||
+              current.balance !== expected.balance || current.cost !== expected.cost ||
+              current.minimum !== expected.minimum) return false;
+          job.submitted = true;
+          current.button.click();
+          return true;
+        };
+        job.failure = () => job.submitted &&
+          [...(panel()?.querySelectorAll('div') ?? [])].some(div =>
+            !div.firstElementChild && text(div).startsWith('失败:'));
         job.observer = new MutationObserver(select);
         job.observer.observe(document.body, {childList:true, subtree:true, attributes:true});
         select();
@@ -587,14 +762,81 @@ class NovalPieEpubExport {
     return view;
   }
 
+  Future<NovalPieEpubQuote> quote() async {
+    final view = await browser;
+    final data =
+        await _session._poll(view, '''
+      (() => {
+        if (!($_onExport)) return false;
+        const current = window.__readingNovalPieExport.quote();
+        if (!current) return document.querySelector('button[title="此书籍不允许下载"]')
+          ? JSON.stringify({blocked:true}) : false;
+        const {balance, cost, minimum, available} = current;
+        return JSON.stringify({balance, cost, minimum, available});
+      })()
+    ''', cancelled: () => _closed)
+            as Map;
+    if (data['blocked'] == true) throw const FormatException('官网当前不允许下载本书');
+    return (
+      balance: data['balance'] as int,
+      cost: data['cost'] as int,
+      minimum: data['minimum'] as int,
+      available: data['available'] == true,
+    );
+  }
+
+  /// A changed balance or price needs a new confirmation, without a charge.
+  Future<NovalPieEpubQuote?> confirm(NovalPieEpubQuote approved) async {
+    if (_submitted ||
+        _closed ||
+        _session.account.value == null ||
+        !approved.available) {
+      throw const FormatException('当前无法下载 EPUB');
+    }
+    final view = await browser;
+    await _open(view);
+    final current = await quote();
+    if (current != approved) return current;
+    if (_session.account.value == null ||
+        _session._prefs.getBool(NovalPieSession._signedOut) == true ||
+        _closed) {
+      throw const FormatException('请先在设置中登录 NovalPie');
+    }
+    final expected = jsonEncode({
+      'balance': approved.balance,
+      'cost': approved.cost,
+      'minimum': approved.minimum,
+    });
+    final Object accepted;
+    try {
+      accepted = await view
+          .runJavaScriptReturningResult('''
+        (() => ($_onExport) && window.__readingNovalPieExport.submit($expected))()
+      ''')
+          .timeout(const Duration(seconds: 5));
+    } on Exception {
+      throw const FormatException('无法确认官网是否已开始下载，请先核对积分记录');
+    }
+    _submitted = accepted == true || accepted == 'true';
+    if (!_submitted) return quote();
+    return null;
+  }
+
   Future<({String name, int length})?> waitForFile() async {
     final view = await browser;
-    while (!_closed) {
+    final waiting = Stopwatch()..start();
+    while (!_closed && waiting.elapsed < const Duration(minutes: 15)) {
       final result = await _session._poll(view, '''
-        $_onExport ? JSON.stringify(window.__readingNovalPieExport.blob
-          ? {name:window.__readingNovalPieExport.filename,
-             length:window.__readingNovalPieExport.blob.size} : null) : false
+        (() => {
+          if (!($_onExport)) return false;
+          const job = window.__readingNovalPieExport;
+          return JSON.stringify(job.blob ? {name:job.filename,length:job.blob.size} :
+            (job.failure() ? {failed:true} : null));
+        })()
       ''', cancelled: () => _closed);
+      if (result is Map && result['failed'] == true) {
+        throw const FormatException('官网未完成下载，请先核对积分记录');
+      }
       if (result is Map &&
           result['name'] is String &&
           result['length'] is int) {
@@ -617,6 +859,7 @@ class NovalPieEpubExport {
       }
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
+    if (!_closed) throw const FormatException('等待 EPUB 超时，请先核对官网积分记录');
     return null;
   }
 
@@ -674,13 +917,12 @@ class NovalPieEpubExport {
     if (_closed) return;
     _closed = true;
     try {
-      await _session._run(
-        (view) => view
-            .runJavaScript('''
+      final view = await browser;
+      await view
+          .runJavaScript('''
         if ($_onExport) window.__readingNovalPieExport.close();
       ''')
-            .timeout(const Duration(seconds: 3)),
-      );
+          .timeout(const Duration(seconds: 3));
     } on Exception {
       // Navigating away already removes the export hooks.
     } finally {

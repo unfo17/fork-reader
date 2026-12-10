@@ -21,6 +21,7 @@ class CloudSourceConfigPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private val io = Executors.newSingleThreadExecutor()
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var noveliaChannel: MethodChannel? = null
+    private var novalPieChannel: MethodChannel? = null
     private fun key(alias: String): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         return (store.getKey(alias, null) as? SecretKey) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
@@ -33,6 +34,9 @@ class CloudSourceConfigPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         channel = MethodChannel(binding.binaryMessenger, "org.mewx.wenku8/cloud_sources").also { it.setMethodCallHandler(this) }
         noveliaChannel = MethodChannel(binding.binaryMessenger, "org.mewx.wenku8/novelia_session").also {
             it.setMethodCallHandler { call, result -> handle(call, result, "novelia_session_secure", "wenku8.novelia-session.v1") }
+        }
+        novalPieChannel = MethodChannel(binding.binaryMessenger, "org.mewx.wenku8/novalpie_session").also {
+            it.setMethodCallHandler { call, result -> handle(call, result, "novalpie_session_secure", "wenku8.novalpie-session.v1") }
         }
     }
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) =
@@ -64,6 +68,8 @@ class CloudSourceConfigPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel?.setMethodCallHandler(null); channel = null
-        noveliaChannel?.setMethodCallHandler(null); noveliaChannel = null; io.shutdown()
+        noveliaChannel?.setMethodCallHandler(null); noveliaChannel = null
+        novalPieChannel?.setMethodCallHandler(null); novalPieChannel = null
+        io.shutdown()
     }
 }

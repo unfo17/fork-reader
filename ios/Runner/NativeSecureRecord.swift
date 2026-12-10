@@ -8,6 +8,7 @@ struct NativeSecureRecord {
   let account: String
 
   static let noveliaSession = appRecord("novelia_session", account: "credentials")
+  static let novalPieSession = appRecord("novalpie_session", account: "credentials")
   static let cloudSources = appRecord("cloud_sources", account: "connections")
   static let customSpeech = appRecord("custom_speech", account: "configuration")
   static let lanReading = appRecord("lan_reading_config", account: "configuration")

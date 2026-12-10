@@ -1101,16 +1101,21 @@ class DiscoverPage extends StatelessWidget {
   Widget buildHeader(BuildContext context) => Row(
     children: [
       Expanded(
-        child: ArchiveMasthead(
-          title: appDisplayName,
-          code: switch (_autoNovel) {
-            null => 'WENKU8 / READING ARCHIVE',
-            AutoNovelRepository(catalogue: final catalogue)
-                when catalogue.isNovalPie => 'NOVALPIE',
-            _ => 'AUTO NOVEL / 机翻机器人',
-          },
-          brand: true,
-        ),
+        child: switch (_autoNovel) {
+          final source? => ValueListenableBuilder<AutoNovelCatalogue>(
+            valueListenable: source.catalogueChanges,
+            builder: (context, catalogue, _) => ArchiveMasthead(
+              title: appDisplayName,
+              code: catalogue.isNovalPie ? 'NOVALPIE' : 'AUTO NOVEL / 机翻机器人',
+              brand: true,
+            ),
+          ),
+          null => const ArchiveMasthead(
+            title: appDisplayName,
+            code: 'WENKU8 / READING ARCHIVE',
+            brand: true,
+          ),
+        },
       ),
       GlassIconButton(
         icon: CupertinoIcons.search,
@@ -5313,24 +5318,14 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
 
   Future<void> _openNovalPieDownload() async {
     final online = _novalPieBook;
-    if (online == null || _cacheOpen) return;
-    _cacheOpen = true;
-    try {
-      final imported = await pushNovelPage<bool>(
-        context,
-        NovalPieEpubDownloadPage(
-          session: online.session,
-          page: online.source.sitePage(novel.id),
-          books: online.books,
-        ),
-        reduceMotion: _reduceMotion,
-      );
-      if (mounted && imported == true) {
-        showNovelFeedback(context, 'EPUB 已导入本地书架');
-      }
-    } finally {
-      _cacheOpen = false;
-    }
+    if (online == null || !online.source.canExport(novel.id)) return;
+    await downloadNovalPieEpub(
+      context,
+      session: online.session,
+      page: online.source.sitePage(novel.id),
+      books: online.books,
+      reduceMotion: _reduceMotion,
+    );
   }
 
   Future<void> _openCache() async {

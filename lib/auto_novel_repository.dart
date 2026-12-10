@@ -149,7 +149,10 @@ class AutoNovelRepository extends NovelRepository {
   final _pinned = <int>{};
   final _metadata = <int, Map<String, dynamic>>{};
   final _chapters = <int, Map<int, String>>{};
-  AutoNovelCatalogue catalogue = AutoNovelCatalogue.web;
+  final _catalogue = ValueNotifier(AutoNovelCatalogue.web);
+  ValueListenable<AutoNovelCatalogue> get catalogueChanges => _catalogue;
+  AutoNovelCatalogue get catalogue => _catalogue.value;
+  set catalogue(AutoNovelCatalogue value) => _catalogue.value = value;
   Set<String> blockedTags = const {};
 
   bool owns(int id) => _keys.containsKey(id);

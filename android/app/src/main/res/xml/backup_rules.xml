@@ -9,6 +9,7 @@
     <exclude domain="sharedpref" path="book_scan_folders.xml" />
     <exclude domain="sharedpref" path="cloud_sources_secure.xml" />
     <exclude domain="sharedpref" path="novelia_session_secure.xml" />
+    <exclude domain="sharedpref" path="novalpie_session_secure.xml" />
     <exclude domain="sharedpref" path="custom_speech_secure.xml" />
     <exclude domain="sharedpref" path="lan_reading_secure.xml" />
 </full-backup-content>

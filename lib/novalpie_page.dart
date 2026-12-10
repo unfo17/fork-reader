@@ -196,114 +196,156 @@ class _NovalPieChapterPageState extends State<NovalPieChapterPage> {
   );
 }
 
-class NovalPieEpubDownloadPage extends StatefulWidget {
-  const NovalPieEpubDownloadPage({
-    super.key,
-    required this.session,
-    required this.page,
-    required this.books,
-  });
-
-  final NovalPieSession session;
-  final Uri page;
-  final LocalBookStore books;
-
-  @override
-  State<NovalPieEpubDownloadPage> createState() =>
-      _NovalPieEpubDownloadPageState();
-}
-
-class _NovalPieEpubDownloadPageState extends State<NovalPieEpubDownloadPage> {
-  NovalPieEpubExport? _export;
-  WebViewController? _browser;
-  String? _error;
-  bool _importing = false;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_download());
-  }
-
-  Future<void> _download() async {
-    Directory? work;
-    try {
-      final export = _export = widget.session.openEpubExport(widget.page);
-      final browser = await export.browser;
-      if (!mounted) return;
-      setState(() => _browser = browser);
-      final file = await export.waitForFile();
-      if (!mounted || file == null) return;
-      setState(() => _importing = true);
-      final cache = await getTemporaryDirectory();
-      work = await cache.createTemp('novalpie-');
-      final path = File('${work.path}/book.epub');
-      await export.writeFile(path, file.length);
-      if (!mounted) return;
-      await widget.books.importFile(file.name, path.path);
-      await export.close();
-      if (mounted) Navigator.pop(context, true);
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _error = error is FormatException
-              ? error.message.toString()
-              : 'EPUB 下载或导入失败，请重试';
-          _importing = false;
-        });
-      }
-    } finally {
-      await _export?.close();
-      try {
-        await work?.delete(recursive: true);
-      } on FileSystemException {
-        // The cache can already have been cleared by the OS.
-      }
+Future<void> downloadNovalPieEpub(
+  BuildContext context, {
+  required NovalPieSession session,
+  required Uri page,
+  required LocalBookStore books,
+  required bool reduceMotion,
+}) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  void feedback(String message) {
+    if (context.mounted) {
+      showNovelFeedback(context, message);
+    } else if (messenger?.mounted == true) {
+      messenger!.showSnackBar(SnackBar(content: AppText(message)));
     }
   }
 
-  @override
-  void dispose() {
-    unawaited(_export?.close());
-    super.dispose();
+  NovalPieEpubExport? export;
+  Directory? work;
+  bool submitted = false;
+  try {
+    final job = export = session.openEpubExport(page);
+    NovalPieEpubQuote? updated;
+    while (true) {
+      if (!context.mounted) return;
+      final approved = await showJellySheet<NovalPieEpubQuote>(
+        context: context,
+        reduceMotion: reduceMotion,
+        builder: (_) => _NovalPieQuoteSheet(job: job, updated: updated),
+      );
+      if (approved == null) return;
+      feedback('正在核对官网积分');
+      updated = await job.confirm(approved);
+      if (updated == null) {
+        submitted = true;
+        break;
+      }
+    }
+    feedback('EPUB 正在后台下载，完成后自动导入书架');
+    final file = await job.waitForFile();
+    if (file == null) return;
+    work = await (await getTemporaryDirectory()).createTemp('novalpie-');
+    final path = File('${work.path}/book.epub');
+    await job.writeFile(path, file.length);
+    await books.importFile(file.name, path.path);
+    feedback('EPUB 已导入本地书架');
+  } catch (error) {
+    final message = error is FormatException
+        ? error.message.toString()
+        : submitted
+        ? 'EPUB 下载或导入失败'
+        : '暂时无法获取 EPUB 下载信息，请重试';
+    feedback(
+      submitted && !message.contains('积分记录') ? '$message。请先核对官网积分记录。' : message,
+    );
+  } finally {
+    await export?.close();
+    try {
+      await work?.delete(recursive: true);
+    } on FileSystemException {
+      // The cache can already have been cleared by the OS.
+    }
   }
+}
+
+class _NovalPieQuoteSheet extends StatefulWidget {
+  const _NovalPieQuoteSheet({required this.job, required this.updated});
+
+  final NovalPieEpubExport job;
+  final NovalPieEpubQuote? updated;
 
   @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !_importing,
-    child: Scaffold(
-      appBar: AppBar(title: const AppText('下载 NovalPie EPUB')),
-      body: SafeArea(
-        child: switch ((_error, _browser)) {
-          (final error?, _) => Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: AppText(error, textAlign: TextAlign.center),
+  State<_NovalPieQuoteSheet> createState() => _NovalPieQuoteSheetState();
+}
+
+class _NovalPieQuoteSheetState extends State<_NovalPieQuoteSheet> {
+  bool _closing = false;
+  late final Future<NovalPieEpubQuote> _quote = switch (widget.updated) {
+    final updated? => Future.value(updated),
+    null => widget.job.quote(),
+  };
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
+    child: FutureBuilder<NovalPieEpubQuote>(
+      future: _quote,
+      builder: (context, snapshot) {
+        final quote = snapshot.data;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const AppText(
+              '下载 EPUB',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
             ),
-          ),
-          (_, final browser?) => Stack(
-            fit: StackFit.expand,
-            children: [
-              WebViewWidget(controller: browser),
-              if (_importing)
-                ColoredBox(
-                  color: Theme.of(context).colorScheme.surface,
-                  child: const Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        CircularProgressIndicator(),
-                        SizedBox(height: 16),
-                        AppText('正在导入本地书架'),
-                      ],
-                    ),
+            const SizedBox(height: 16),
+            if (quote != null) ...[
+              if (widget.updated != null) const AppText('请重新确认官网积分与下载费用。'),
+              for (final (label, value) in [
+                ('当前总积分', quote.balance.toString()),
+                ('本次扣除', quote.cost.toString()),
+                (
+                  '扣除后剩余',
+                  quote.balance >= quote.cost
+                      ? (quote.balance - quote.cost).toString()
+                      : '—',
+                ),
+              ])
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    children: [
+                      Expanded(child: AppText(label)),
+                      AppText(value),
+                    ],
                   ),
                 ),
-            ],
-          ),
-          _ => const Center(child: CircularProgressIndicator()),
-        },
-      ),
+              if (quote.balance < quote.minimum)
+                AppText('官网要求至少 ${quote.minimum} 积分才可下载。')
+              else if (quote.balance < quote.cost)
+                const AppText('积分不足。')
+              else if (!quote.available)
+                const AppText('官网当前无法下载本书。'),
+              const SizedBox(height: 12),
+              GlassTextButton(
+                key: const ValueKey('novalpie-confirm-download'),
+                onPressed: quote.available && !_closing
+                    ? () {
+                        setState(() => _closing = true);
+                        Navigator.pop(context, quote);
+                      }
+                    : null,
+                child: const AppText('确认下载'),
+              ),
+            ] else if (snapshot.hasError)
+              AppText(
+                snapshot.error is FormatException
+                    ? (snapshot.error as FormatException).message
+                    : '暂时无法获取官网积分与下载费用',
+              )
+            else
+              const Center(child: CupertinoActivityIndicator()),
+            const SizedBox(height: 8),
+            GlassTextButton(
+              onPressed: _closing ? null : () => Navigator.pop(context),
+              child: const AppText('取消'),
+            ),
+          ],
+        );
+      },
     ),
   );
 }
