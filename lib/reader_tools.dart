@@ -366,7 +366,7 @@ class ReaderTools extends StatefulWidget {
   final Future<ReaderBookmark?> Function() onAddBookmark;
   final ValueChanged<double> onFontSize;
   final ValueChanged<double> onLineHeight;
-  final VoidCallback onReset;
+  final FutureOr<void> Function() onReset;
   final VoidCallback? onIllustrations;
   final bool initialBookmarks;
   final WidgetBuilder? listeningBuilder;
@@ -461,7 +461,7 @@ class _ReaderToolsState extends State<ReaderTools> {
       widget.state.readerPreferencesFor(widget.novel.id);
   double get _fontSize => widget.state.readerFontSizeFor(widget.novel.id);
   double get _lineHeight => widget.state.readerLineHeightFor(widget.novel.id);
-  bool _changingScope = false;
+  bool _savingAppearance = false;
   bool _changingLanguages = false;
   bool _backgroundExpanded = false, _backgroundBusy = false;
   Future<List<String>>? _backgrounds;
@@ -752,20 +752,45 @@ class _ReaderToolsState extends State<ReaderTools> {
   }
 
   Future<void> _changeStyleScope(bool book) async {
-    if (_changingScope) return;
-    setState(() => _changingScope = true);
-    try {
-      if (widget.onStyleScopeChanged case final change?) {
-        await change(book);
-      } else {
-        await widget.state.setIndependentReaderStyle(widget.novel.id, book);
-      }
-    } catch (_) {
-      if (mounted) showNovelFeedback(context, '排版范围未保存，请重试');
-    } finally {
-      if (mounted) setState(() => _changingScope = false);
+    if (widget.state.independentReaderStyle(widget.novel.id) != book) {
+      await _saveAppearance(() {
+        if (widget.onStyleScopeChanged case final change?) {
+          return change(book);
+        }
+        return widget.state.setIndependentReaderStyle(widget.novel.id, book);
+      });
     }
   }
+
+  Future<void> _saveAppearance(FutureOr<void> Function() change) async {
+    if (_savingAppearance) return;
+    setState(() => _savingAppearance = true);
+    try {
+      await change();
+    } catch (_) {
+      if (mounted) showNovelFeedback(context, '外观设置未保存，请重试');
+    } finally {
+      if (mounted) setState(() => _savingAppearance = false);
+    }
+  }
+
+  Widget _styleScope() => _adjustment(
+    Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: GlassChoiceGroup<String>(
+        enabled: !_savingAppearance,
+        name: 'reader-style-scope',
+        label: '应用范围',
+        value: widget.state.independentReaderStyle(widget.novel.id)
+            ? 'book'
+            : 'shared',
+        options: const {'shared': '通用', 'book': '本书'},
+        labelSize: 14,
+        optionSize: 12,
+        onChanged: (value) => _changeStyleScope(value == 'book'),
+      ),
+    ),
+  );
 
   Future<void> _showLanguage(String? code) async {
     if (_changingLanguages) return;
@@ -1016,7 +1041,10 @@ class _ReaderToolsState extends State<ReaderTools> {
             ),
           ),
         ),
-        if (compact) body else Flexible(child: body),
+        if (compact)
+          AbsorbPointer(absorbing: _savingAppearance, child: body)
+        else
+          Flexible(child: AbsorbPointer(absorbing: _savingAppearance, child: body)),
       ],
     );
     final panel = compact
@@ -1097,6 +1125,7 @@ class _ReaderToolsState extends State<ReaderTools> {
     };
     return _settingsItems(
       [
+        if (widget.scope == ReaderToolsScope.appearance) _styleScope(),
         LayoutBuilder(
           builder: (context, constraints) {
             final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
@@ -1262,22 +1291,9 @@ class _ReaderToolsState extends State<ReaderTools> {
     required bool compact,
     required String category,
   }) => _settingsItems([
-    if (category == 'page')
-      _adjustment(
-        GlassChoiceGroup<String>(
-          enabled: !_changingScope,
-          name: 'reader-style-scope',
-          label: '排版范围',
-          value: widget.state.independentReaderStyle(widget.novel.id)
-              ? 'book'
-              : 'shared',
-          options: const {'shared': '通用', 'book': '本书'},
-          optionName: (value) => value,
-          labelSize: 14,
-          optionSize: 12,
-          onChanged: (value) => _changeStyleScope(value == 'book'),
-        ),
-      ),
+    if (widget.scope == ReaderToolsScope.appearance ||
+        (widget.scope == ReaderToolsScope.all && category == 'page'))
+      _styleScope(),
     if (category == 'turn' || category == 'theme')
       _adjustment(
         Column(
@@ -1444,6 +1460,7 @@ class _ReaderToolsState extends State<ReaderTools> {
         LanguageSettingMenu(
           key: const ValueKey('reader-language'),
           state: widget.state,
+          label: '应用语言',
         ),
       ),
     if (category == 'font')
@@ -1647,7 +1664,7 @@ class _ReaderToolsState extends State<ReaderTools> {
         Align(
           alignment: Alignment.centerRight,
           child: GlassTextButton(
-            onPressed: widget.onReset,
+            onPressed: () => _saveAppearance(widget.onReset),
             child: const AppText('恢复默认排版'),
           ),
         ),
@@ -2047,10 +2064,13 @@ class _ReaderToolsState extends State<ReaderTools> {
                   AppControls.toggle(
                     context,
                     key: const ValueKey('reader-keep-screen-on'),
-                    value: widget.state.keepScreenOn,
+                    value: widget.state.keepScreenOnFor(widget.novel.id),
                     onChanged: (value) async {
                       try {
-                        await widget.state.setKeepScreenOn(value);
+                        await widget.state.setKeepScreenOn(
+                          value,
+                          bookId: widget.novel.id,
+                        );
                       } catch (_) {
                         if (context.mounted) {
                           showNovelFeedback(context, '亮屏设置保存失败，请重试');

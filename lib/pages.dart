@@ -9217,65 +9217,49 @@ class _ReaderPageState extends State<ReaderPage>
     });
   }
 
-  void _applyTypography({
+  Future<void> _applyTypography({
     double? fontSize,
     double? lineHeight,
     bool persist = true,
-  }) {
+  }) async {
     final font = fontSize ?? _fontSize;
     final spacing = lineHeight ?? _lineHeight;
-    if (font == _fontSize && spacing == _lineHeight) {
-      if (persist) {
-        unawaited(
-          widget.state
-              .setTypography(
-                fontSize: fontSize,
-                lineHeight: lineHeight,
-                bookId: widget.novel.id,
-              )
-              .catchError((Object _) {
-                if (mounted) showNovelFeedback(context, '排版设置保存失败，请重试');
-              }),
-        );
-      }
+    if (font != _fontSize || spacing != _lineHeight) {
+      final position = _currentPosition();
+      if (position != null) _prepareRestore(position);
+    } else if (!persist) {
       return;
     }
-    final position = _currentPosition();
-    if (position != null) _prepareRestore(position);
-    unawaited(
-      widget.state
-          .setTypography(
-            fontSize: fontSize,
-            lineHeight: lineHeight,
-            persist: persist,
-            bookId: widget.novel.id,
-          )
-          .catchError((Object _) {
-            if (mounted) showNovelFeedback(context, '排版设置保存失败，请重试');
-          }),
-    );
+    try {
+      await widget.state.setTypography(
+        fontSize: fontSize,
+        lineHeight: lineHeight,
+        persist: persist,
+        bookId: widget.novel.id,
+      );
+    } catch (_) {
+      if (mounted) showNovelFeedback(context, '排版设置保存失败，请重试');
+    }
   }
 
-  void _applyReaderPreferences(ReaderPreferences value, bool persist) {
+  Future<void> _applyReaderPreferences(ReaderPreferences value, bool persist) async {
     final changesLayout = value.layoutKey != _readerPreferences.layoutKey;
     if (changesLayout) {
       final position = _currentPosition();
       if (position != null) _prepareRestore(position);
     }
-    unawaited(
-      widget.state
-          .setReaderPreferences(
-            value,
-            persist: persist,
-            bookId: widget.novel.id,
-          )
-          .catchError((Object _) {
-            if (mounted) {
-              _restoring = false;
-              showNovelFeedback(context, '阅读偏好保存失败，请重试');
-            }
-          }),
-    );
+    try {
+      await widget.state.setReaderPreferences(
+        value,
+        persist: persist,
+        bookId: widget.novel.id,
+      );
+    } catch (_) {
+      if (mounted) {
+        _restoring = false;
+        showNovelFeedback(context, '阅读偏好保存失败，请重试');
+      }
+    }
   }
 
   Future<void> _applyStyleScope(bool enabled) async {
@@ -10886,6 +10870,7 @@ class _ReaderPageState extends State<ReaderPage>
         children: [
           ReaderScreenBinding(
             state: widget.state,
+            bookId: widget.novel.id,
             onPage: _pageBy,
             readerOverlayOpen: () =>
                 _toolsOpen || _catalogueOpen || _findOpen || _noteOpen,
@@ -10982,6 +10967,7 @@ class _ReaderPageState extends State<ReaderPage>
               bottom: MediaQuery.paddingOf(context).bottom + 116,
               child: ReaderBrightnessGesture(
                 state: widget.state,
+                bookId: widget.novel.id,
                 onChanged: _applyReaderPreferences,
                 onExitSwipe: LocalPlatform.ios ? _requestExit : null,
               ),
@@ -11745,9 +11731,10 @@ class _ReaderPageState extends State<ReaderPage>
               _typographyPreviewing = value;
               preview.value = value;
             },
-            onReset: () {
-              _applyTypography(fontSize: 19, lineHeight: 1.72);
-              _applyReaderPreferences(
+            onReset: () async {
+              await _applyTypography(fontSize: 19, lineHeight: 1.72);
+              if (!mounted) return;
+              await _applyReaderPreferences(
                 _readerPreferences.copyWith(
                   margin: 26,
                   marginTop: ReaderPreferences.defaultVerticalMargin,

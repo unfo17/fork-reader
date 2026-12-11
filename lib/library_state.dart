@@ -984,6 +984,8 @@ class LibraryState extends ChangeNotifier {
   DiscoveryShelfQuery get discoveryShelfQuery => _discoveryShelfQuery;
   bool get hasDiscoveryShelfQuery => _hasDiscoveryShelfQuery;
   bool get keepScreenOn => _keepScreenOn;
+  bool keepScreenOnFor(int? bookId) =>
+      _readerStyleFor(bookId)?.keepScreenOn ?? _keepScreenOn;
   bool get forcePortrait => _forcePortrait;
   ReaderPreferences get readerPreferences => _readerPreferences;
   bool independentReaderStyle(int id) => _bookReaderStyles[id]?.enabled == true;
@@ -1369,9 +1371,12 @@ class LibraryState extends ChangeNotifier {
     });
   }
 
-  Future<void> setKeepScreenOn(bool value) async {
+  Future<void> setKeepScreenOn(bool value, {int? bookId}) async {
     if (_restoreBarrier case final barrier?) {
-      return barrier.future.then((_) => setKeepScreenOn(value));
+      return barrier.future.then((_) => setKeepScreenOn(value, bookId: bookId));
+    }
+    if (_readerStyleFor(bookId) case final style?) {
+      return _setBookReaderStyle(bookId!, style.copyWith(keepScreenOn: value));
     }
     await _queuePositionWrite(() async {
       await writeLibraryPreference(_prefs, 'readerKeepScreenOn', value);
@@ -1508,7 +1513,7 @@ class LibraryState extends ChangeNotifier {
       final shared = value.withLayoutOf(_readerPreferences);
       return _setBookReaderStyle(
         bookId!,
-        style.copyWith(preferences: value),
+        style.copyWith(preferences: value, hasOwnScreen: true),
         persist: persist,
         shared: shared,
       );
@@ -1533,6 +1538,8 @@ class LibraryState extends ChangeNotifier {
     if (_restoreBarrier case final barrier?) {
       return barrier.future.then((_) => setIndependentReaderStyle(id, enabled));
     }
+    // Snapshot the settings after any accepted slider or choice has committed.
+    await _positionWrites.catchError((Object _) {});
     if (independentReaderStyle(id) == enabled) return;
     final style =
         (_bookReaderStyles[id] ??
@@ -1541,6 +1548,7 @@ class LibraryState extends ChangeNotifier {
                   fontSize: _fontSize,
                   lineHeight: _lineHeight,
                   typeface: _readerTypeface,
+                  keepScreenOn: _keepScreenOn,
                 ))
             .copyWith(enabled: enabled);
     if (enabled) await fonts.ensureLoaded(_readerFontIdForStyle(style));
@@ -1569,6 +1577,7 @@ class LibraryState extends ChangeNotifier {
           lineHeight: _lineHeight,
           typeface: _readerTypeface,
           enabled: false,
+          hasOwnScreen: false,
         );
     await _setBookReaderStyle(
       id,
@@ -1634,6 +1643,15 @@ class LibraryState extends ChangeNotifier {
     ReaderBookStyle.fromJson(value.toJson());
     final previous = _bookReaderStyles[id];
     final previousShared = _readerPreferences;
+    (double?, bool, bool) windowAppearance() {
+      final preferences = readerPreferencesFor(id);
+      return (
+        preferences.brightness,
+        preferences.hideSystemStatus,
+        keepScreenOnFor(id),
+      );
+    }
+    final oldWindow = windowAppearance();
     final sharedRecord = shared == null ? null : jsonEncode(shared.toJson());
     final sharedChanged =
         sharedRecord != null &&
@@ -1656,7 +1674,9 @@ class LibraryState extends ChangeNotifier {
     }
     if (!_disposed) {
       _readerSettings.notifyListeners();
-      if (sharedChanged) _readerBehaviorChanges.notifyListeners();
+      if (sharedChanged || oldWindow != windowAppearance()) {
+        _readerBehaviorChanges.notifyListeners();
+      }
       _settings.notifyListeners();
     }
   }

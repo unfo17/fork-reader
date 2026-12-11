@@ -6,7 +6,7 @@ import 'reader_languages.dart';
 
 const bookReaderStylePrefix = 'reader_style_';
 
-/// A book's own typography, separate from shared gestures/window behaviour.
+/// A book's own appearance, separate from shared navigation behavior.
 /// Disabled styles remain available when the user enables them again.
 class ReaderBookStyle {
   ReaderBookStyle({
@@ -15,6 +15,8 @@ class ReaderBookStyle {
     required this.lineHeight,
     required this.typeface,
     this.enabled = true,
+    this.hasOwnScreen = true,
+    this.keepScreenOn,
     this.onlyLanguage,
     Set<String> hiddenLanguages = const {},
   }) : hiddenLanguages = Set.unmodifiable(hiddenLanguages);
@@ -23,6 +25,8 @@ class ReaderBookStyle {
   final double fontSize, lineHeight;
   final String typeface;
   final bool enabled;
+  final bool hasOwnScreen;
+  final bool? keepScreenOn;
   final String? onlyLanguage;
   static const _unchanged = Object();
   final Set<String> hiddenLanguages;
@@ -32,7 +36,10 @@ class ReaderBookStyle {
     if (!enabled) return defaults;
     if (!identical(_defaults, defaults)) {
       _defaults = defaults;
-      _effective = defaults.withLayoutOf(preferences);
+      _effective = defaults.withLayoutOf(
+        preferences,
+        includeScreen: hasOwnScreen,
+      );
     }
     return _effective!;
   }
@@ -43,6 +50,8 @@ class ReaderBookStyle {
     double? lineHeight,
     String? typeface,
     bool? enabled,
+    bool? hasOwnScreen,
+    bool? keepScreenOn,
     Set<String>? hiddenLanguages,
     Object? onlyLanguage = _unchanged,
   }) => ReaderBookStyle(
@@ -51,6 +60,8 @@ class ReaderBookStyle {
     lineHeight: lineHeight ?? this.lineHeight,
     typeface: typeface ?? this.typeface,
     enabled: enabled ?? this.enabled,
+    hasOwnScreen: hasOwnScreen ?? this.hasOwnScreen,
+    keepScreenOn: keepScreenOn ?? this.keepScreenOn,
     hiddenLanguages: hiddenLanguages ?? this.hiddenLanguages,
     onlyLanguage: identical(onlyLanguage, _unchanged)
         ? this.onlyLanguage
@@ -78,6 +89,18 @@ class ReaderBookStyle {
     'backgroundFit',
   };
 
+  static const _screenKeys = {
+    'brightness',
+    'edgeBrightness',
+    'hideSystemStatus',
+    'showStatusInfo',
+    'showChapterInfo',
+    'showReadingProgress',
+    'statusSideInset',
+    'statusFontSize',
+    'statusTopOffset',
+  };
+
   Map<String, Object?> toJson() => {
     'enabled': enabled,
     if (onlyLanguage != null) 'onlyLanguage': onlyLanguage,
@@ -86,10 +109,17 @@ class ReaderBookStyle {
     'fontSize': fontSize,
     'lineHeight': lineHeight,
     'typeface': typeface,
+    if (keepScreenOn != null) 'keepScreenOn': keepScreenOn,
     'layout': {
       for (final entry in preferences.toJson().entries)
         if (_layoutKeys.contains(entry.key)) entry.key: entry.value,
     },
+    // Keep the original layout fields readable by older releases.
+    if (hasOwnScreen)
+      'screen': {
+        for (final entry in preferences.toJson().entries)
+          if (_screenKeys.contains(entry.key)) entry.key: entry.value,
+      },
   };
 
   factory ReaderBookStyle.fromJson(Map<String, dynamic> json) {
@@ -102,6 +132,8 @@ class ReaderBookStyle {
     }
 
     final layout = json['layout'];
+    final screen = json['screen'];
+    final keepScreenOn = json['keepScreenOn'];
     final hidden = json['hiddenLanguages'] ?? const <String>[];
     final only = json['onlyLanguage'];
     if (only != null &&
@@ -121,16 +153,23 @@ class ReaderBookStyle {
     if (json['enabled'] is! bool ||
         !validFontChoice(json['typeface'], follow: true) ||
         layout is! Map ||
-        layout.keys.any((key) => !_layoutKeys.contains(key))) {
+        layout.keys.any((key) => !_layoutKeys.contains(key)) ||
+        (screen != null &&
+            (screen is! Map ||
+                screen.keys.any((key) => !_screenKeys.contains(key)))) ||
+        (keepScreenOn != null && keepScreenOn is! bool)) {
       throw const FormatException('本书排版格式有误');
     }
     return ReaderBookStyle(
       enabled: json['enabled'] as bool,
+      hasOwnScreen: screen != null,
+      keepScreenOn: keepScreenOn as bool?,
       hiddenLanguages: hidden.cast<String>().toSet(),
       onlyLanguage: only as String?,
-      preferences: ReaderPreferences.fromJson(
-        Map<String, dynamic>.from(layout),
-      ),
+      preferences: ReaderPreferences.fromJson({
+        ...Map<String, dynamic>.from(layout),
+        ...?screen?.cast<String, dynamic>(),
+      }),
       fontSize: number(
         'fontSize',
         minimumReaderFontSize,
