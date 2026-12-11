@@ -12,6 +12,7 @@ import 'legacy_wenku_repository.dart';
 import 'novalpie_repository.dart';
 import 'novalpie_session.dart';
 import 'novelia_session.dart';
+import 'reader_rich_content.dart';
 import 'tag_catalogue.dart';
 
 enum AutoNovelCatalogue {
@@ -88,6 +89,7 @@ class AutoNovelRepository extends NovelRepository {
   static const _savedBooks = 'autoNovelBookKeys';
   static const _idStart = 0x40000000;
   static const _idEnd = 0x60000000;
+  static const chapterRevision = 'auto-novel-reader-v1';
   static const _legacy = LegacyWenkuRepository();
   static const _providers = 'syosetu,kakuyomu,hameln,novelup,pixiv,alphapolis';
   static const _translators = ['sakura', 'gpt', 'youdao'];
@@ -155,6 +157,7 @@ class AutoNovelRepository extends NovelRepository {
   set catalogue(AutoNovelCatalogue value) => _catalogue.value = value;
   Set<String> blockedTags = const {};
 
+  static bool isBookId(int id) => id >= _idStart && id < _idEnd;
   bool owns(int id) => _keys.containsKey(id);
   String? favoriteFolder(int id) => _text(_metadata[id]?['favored']).isEmpty
       ? null
@@ -627,7 +630,20 @@ class AutoNovelRepository extends NovelRepository {
     if (paragraphs.every((value) => value.isEmpty)) {
       throw const FormatException('机翻机器人暂未提供此章节正文');
     }
-    return paragraphs.join('\n\n');
+    final originalTitle = _text(
+      data['titleJp'],
+    ).replaceAll(RegExp(r'\s+'), ' ');
+    final translatedTitle = _text(
+      data['titleZh'],
+    ).replaceAll(RegExp(r'\s+'), ' ');
+    return ReaderRichBody.withHeadings(
+      paragraphs.join('\n\n').split('\n\n'),
+      headings: {
+        if (originalTitle.isNotEmpty) originalTitle: 'ja',
+        if (translatedTitle.isNotEmpty) translatedTitle: 'zh',
+      },
+      revision: chapterRevision,
+    ).encode();
   }
 
   List<AutoNovelDownload> downloads(Novel novel) {

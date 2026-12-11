@@ -11188,7 +11188,8 @@ class _ReaderPageState extends State<ReaderPage>
                   ),
                   itemBuilder: (context, chapter, data, row) {
                     if (row < 0) {
-                      if (NovalPieRepository.isBookId(widget.novel.id)) {
+                      if (AutoNovelRepository.isBookId(widget.novel.id) ||
+                          NovalPieRepository.isBookId(widget.novel.id)) {
                         return const SizedBox.shrink();
                       }
                       return _scrollHeading(

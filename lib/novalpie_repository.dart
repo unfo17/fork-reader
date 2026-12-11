@@ -1,11 +1,9 @@
-import 'package:flutter/foundation.dart' show compute, listEquals;
 import 'package:flutter/material.dart';
 import 'package:html/parser.dart' as html;
 
 import 'book_search.dart';
 import 'catalog.dart';
 import 'novalpie_session.dart';
-import 'reader_coordinate_map.dart';
 import 'reader_rich_content.dart';
 
 class NovalPieRepository {
@@ -15,7 +13,7 @@ class NovalPieRepository {
   static const _baseId = 0x20000000;
   static const _endId = 0x40000000;
   static const _pageSize = 20;
-  static const _chapterRevision = 'novalpie-reader-v2';
+  static const chapterRevision = 'novalpie-reader-v2';
   final _details = <int, Novel>{};
   final _canExport = <int, bool>{};
   final _favoriteTypes = <int, String>{};
@@ -36,10 +34,6 @@ class NovalPieRepository {
   /// slot empty so existing bookmarks keep their source paragraph indices.
   static String cleanCachedChapter(String text) =>
       text.replaceAllMapped(_oldIllustrationPlaceholder, (match) => match[1]!);
-
-  static bool legacyChapter(String text) =>
-      !text.contains(ReaderRichBody.prefix) ||
-      ReaderRichBody.decode(text).revision != _chapterRevision;
 
   Future<NovelPage> browse(
     int page, {
@@ -152,58 +146,10 @@ class NovalPieRepository {
     );
     if (paragraphs.isEmpty) throw const FormatException('NovalPie 暂未提供本章正文');
     final body = cleanCachedChapter(paragraphs.join('\n\n')).split('\n\n');
-    if (heading != null && body.first != heading) body.insert(0, heading);
-    return ReaderRichBody(
+    return ReaderRichBody.withHeadings(
       body,
-      revision: _chapterRevision,
-      formats: {
-        if (heading != null)
-          0: ReaderRichParagraph(
-            alignment: 'center',
-            emphasis: [ReaderEmphasis(0, heading.length, 1)],
-          ),
-      },
-    ).encode();
-  }
-
-  /// Keep paragraph offsets from the previously cached body when an update
-  /// restores its heading or drops a stale image placeholder.
-  static Future<String> preserveCachedPositions(
-    String previous,
-    String fresh,
-  ) => compute(_withCachedPositions, (previous, fresh));
-
-  static String _withCachedPositions((String, String) source) {
-    final before = ReaderRichBody.decode(source.$1);
-    final after = ReaderRichBody.decode(source.$2);
-    final headingPrefix = '${after.paragraphs.first}\n\n';
-    final ReaderCoordinateMap? coordinates;
-    if (before.revision == after.revision) {
-      coordinates = listEquals(before.paragraphs, after.paragraphs)
-          ? before.coordinateMap
-          : null;
-    } else if (source.$2.startsWith('$headingPrefix${source.$1}\n\n')) {
-      coordinates = ReaderCoordinateMap(
-        [for (final paragraph in before.paragraphs) paragraph.length],
-        [
-          [1, headingPrefix.length],
-          [0, source.$1.length],
-        ],
-        sourceRevision: before.revision,
-      );
-    } else {
-      coordinates = ReaderCoordinateMap.between(
-        before.paragraphs,
-        after.paragraphs,
-        sourceRevision: before.revision,
-      );
-    }
-    if (coordinates == null) return source.$2;
-    return ReaderRichBody(
-      after.paragraphs,
-      formats: after.formats,
-      revision: after.revision,
-      coordinateMap: coordinates,
+      headings: {if (heading != null) heading: ''},
+      revision: chapterRevision,
     ).encode();
   }
 

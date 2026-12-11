@@ -4,6 +4,7 @@ import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'auto_novel_repository.dart';
 import 'catalog.dart';
 import 'book_search.dart';
 import 'offline_cache.dart';
@@ -13,6 +14,7 @@ import 'novalpie_repository.dart';
 import 'legacy_transport.dart';
 import 'reader_content.dart'
     show ReaderContent, readerHasMissingIllustrations, readerIllustrationUrl;
+import 'reader_rich_content.dart';
 import 'ui_notifiers.dart';
 import 'tag_catalogue.dart';
 
@@ -645,6 +647,19 @@ class OfflineNovelRepository extends FrameChangeNotifier
     }
   }
 
+  static String? _chapterRevision(int id) {
+    if (AutoNovelRepository.isBookId(id))
+      return AutoNovelRepository.chapterRevision;
+    if (NovalPieRepository.isBookId(id))
+      return NovalPieRepository.chapterRevision;
+    return null;
+  }
+
+  static bool _needsChapterRefresh(String text, String? revision) =>
+      revision != null &&
+      (!text.contains(ReaderRichBody.prefix) ||
+          ReaderRichBody.decode(text).revision != revision);
+
   Future<String> _fetch(
     int id,
     NovelChapter chapter,
@@ -654,8 +669,8 @@ class OfflineNovelRepository extends FrameChangeNotifier
     if (offline) throw const FormatException('当前无网络连接，这一章尚未缓存');
     final text = await remote.chapterContent(id, chapter);
     if (text.trim().isEmpty) throw const FormatException('章节正文为空');
-    if (saved != null && NovalPieRepository.isBookId(id)) {
-      return NovalPieRepository.preserveCachedPositions(saved, text);
+    if (saved != null && _chapterRevision(id) != null) {
+      return ReaderRichBody.preserveCachedPositions(saved, text);
     }
     return text;
   }();
@@ -673,8 +688,7 @@ class OfflineNovelRepository extends FrameChangeNotifier
       final saved = await cache.readChapter(novelId, chapter.id);
       if (saved != null &&
           (offline ||
-              !NovalPieRepository.isBookId(novelId) ||
-              !NovalPieRepository.legacyChapter(saved))) {
+              !_needsChapterRefresh(saved, _chapterRevision(novelId)))) {
         return saved;
       }
       try {
@@ -783,7 +797,7 @@ class OfflineNovelRepository extends FrameChangeNotifier
       job.phase = DownloadPhase.downloading;
       _jobChanged(job.novel.id);
       final cachedIllustrations = <String>{};
-      final novalPie = NovalPieRepository.isBookId(meta.id);
+      final revision = _chapterRevision(meta.id);
       for (final chapter in selected) {
         if (!_current(job)) return;
         if (job._completedChapters.contains(chapter.id)) continue;
@@ -797,7 +811,7 @@ class OfflineNovelRepository extends FrameChangeNotifier
           var text = saved;
           if (text == null ||
               readerHasMissingIllustrations(text) ||
-              novalPie && NovalPieRepository.legacyChapter(text)) {
+              _needsChapterRefresh(text, revision)) {
             text = await _fetch(meta.id, chapter, request, saved: saved);
             if (saved != null && readerHasMissingIllustrations(text)) {
               job.cachingIllustrations = true;

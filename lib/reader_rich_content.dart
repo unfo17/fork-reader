@@ -1,5 +1,6 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show compute, listEquals, visibleForTesting;
 import 'package:flutter/painting.dart';
 import 'package:characters/characters.dart';
 import 'reader_coordinate_map.dart';
@@ -543,7 +544,7 @@ class ReaderRichParagraph {
   }
 }
 
-/// Optional local EPUB metadata. Body coordinates are always plain UTF-16 text;
+/// Optional chapter metadata. Body coordinates are always plain UTF-16 text;
 /// annotations never become copied text, speech, or an extra paragraph.
 class ReaderRichBody {
   const ReaderRichBody(
@@ -559,6 +560,76 @@ class ReaderRichBody {
   final Map<String, String> notes;
   final String revision;
   final ReaderCoordinateMap? coordinateMap;
+
+  factory ReaderRichBody.withHeadings(
+    List<String> paragraphs, {
+    required Map<String, String> headings,
+    required String revision,
+  }) {
+    if (headings.isEmpty) return ReaderRichBody(paragraphs, revision: revision);
+    return ReaderRichBody(
+      [
+        ...headings.keys,
+        ...paragraphs.skipWhile(
+          (paragraph) =>
+              paragraph.trim().isEmpty ||
+              headings.containsKey(paragraph.trim()),
+        ),
+      ],
+      formats: {
+        for (final (index, heading) in headings.entries.indexed)
+          index: ReaderRichParagraph(
+            alignment: 'center',
+            language: heading.value,
+            emphasis: [ReaderEmphasis(0, heading.key.length, 1)],
+          ),
+      },
+      revision: revision,
+    );
+  }
+
+  /// Keep existing reading positions when replacing a cached chapter body.
+  static Future<String> preserveCachedPositions(
+    String previous,
+    String fresh,
+  ) => compute(_withCachedPositions, (previous, fresh));
+
+  static String _withCachedPositions((String, String) source) {
+    final before = decode(source.$1);
+    final after = decode(source.$2);
+    final ReaderCoordinateMap? coordinates;
+    if (before.revision == after.revision) {
+      coordinates = listEquals(before.paragraphs, after.paragraphs)
+          ? before.coordinateMap
+          : null;
+    } else {
+      final oldText = before.paragraphs.join('\n\n');
+      final newText = after.paragraphs.join('\n\n');
+      coordinates = newText.endsWith('\n\n$oldText')
+          ? ReaderCoordinateMap(
+              [for (final paragraph in before.paragraphs) paragraph.length],
+              [
+                [1, newText.length - oldText.length],
+                [0, oldText.length],
+              ],
+              sourceRevision: before.revision,
+            )
+          : ReaderCoordinateMap.between(
+              before.paragraphs,
+              after.paragraphs,
+              sourceRevision: before.revision,
+            );
+    }
+    if (coordinates == null) return source.$2;
+    return ReaderRichBody(
+      after.paragraphs,
+      formats: after.formats,
+      notes: after.notes,
+      revision: after.revision,
+      coordinateMap: coordinates,
+    ).encode();
+  }
+
   String encode() {
     if (paragraphs.isEmpty) return '';
     final body = paragraphs.join('\n\n');
