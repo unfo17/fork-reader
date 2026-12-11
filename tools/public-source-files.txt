@@ -263,6 +263,7 @@ docs/READING_WIDGETS.md
 docs/RELEASING.md
 docs/SEARCH.md
 docs/SETTINGS_AUDIT.md
+docs/SOURCE_EXTENSIONS.md
 docs/THIRD_PARTY.md
 docs/TOUCH_FINGERPRINT.md
 docs/images/discovery.png
@@ -282,6 +283,12 @@ docs/images/sponsor-en-dark.svg
 docs/images/sponsor-en-light.svg
 docs/images/sponsor-zh-dark.svg
 docs/images/sponsor-zh-light.svg
+docs/source-extension-example/book.json
+docs/source-extension-example/catalog.json
+docs/source-extension-example/chapter-1.json
+docs/source-extension-example/chapter-2.json
+docs/source-extension-example/index.json
+docs/source-extension-example/source.json
 ios/.gitignore
 ios/Flutter/AppFrameworkInfo.plist
 ios/Flutter/Debug.xcconfig
@@ -684,6 +691,9 @@ lib/s3_book_documents.dart
 lib/scroll_edge_blur.dart
 lib/setting_menu.dart
 lib/settings_page.dart
+lib/source_extension_http.dart
+lib/source_extension_page.dart
+lib/source_extensions.dart
 lib/tag_catalogue.dart
 lib/touch_sampling.dart
 lib/ui_notifiers.dart

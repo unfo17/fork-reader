@@ -28,6 +28,7 @@ class MyPage extends StatelessWidget {
     this.showHeader = true,
     this.noveliaSession,
     this.novalPieSession,
+    this.onOpenSourceExtensions,
   });
   final LibraryState state;
   final NovelRepository repository;
@@ -36,6 +37,7 @@ class MyPage extends StatelessWidget {
   final bool showHeader;
   final NoveliaSession? noveliaSession;
   final NovalPieSession? novalPieSession;
+  final void Function(BuildContext)? onOpenSourceExtensions;
 
   Widget buildHeader(BuildContext context) => const Align(
     alignment: Alignment.centerLeft,
@@ -114,6 +116,7 @@ class MyPage extends StatelessWidget {
                       showHeader: false,
                       noveliaSession: noveliaSession,
                       novalPieSession: novalPieSession,
+                      onOpenSourceExtensions: onOpenSourceExtensions,
                     ),
                   ),
                   reduceMotion: state.reduceMotion,

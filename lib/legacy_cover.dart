@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:path_provider/path_provider.dart';
 
 import 'online_component.dart';
+import 'source_extension_http.dart';
 
 /// Bounded cover cache shared by the shelf, details and widget snapshots.
 abstract final class LegacyCover {
@@ -16,29 +17,39 @@ abstract final class LegacyCover {
     directory: () async => Directory(
       '${(await getApplicationSupportDirectory()).path}/online-covers',
     ),
-    request: (uri) async {
-      final bytes = await _publicImage(uri);
-      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-      try {
-        final descriptor = await ui.ImageDescriptor.encoded(buffer);
-        descriptor.dispose();
-      } finally {
-        buffer.dispose();
-      }
-      return bytes;
-    },
+    request: (uri) async => _validateCover(await _publicImage(uri)),
   );
-  static bool isOnline(int aid) => aid >= 0x20000000 && aid < 0x60000000;
+  static final _extensions = OnlineCoverCache(
+    directory: () async => Directory(
+      '${(await getApplicationSupportDirectory()).path}/extension-covers',
+    ),
+    request: (uri) async =>
+        _validateCover(await fetchSourceBytes(uri, 6 * 1024 * 1024)),
+  );
+  static OnlineCoverCache _onlineFor(int aid) =>
+      aid < 0x20000000 ? _extensions : _online;
+  static bool isOnline(int aid) => aid >= 0x10000000 && aid < 0x60000000;
   static Uint8List? peek(int aid, {String? url}) =>
-      (isOnline(aid) ? _online.peek(aid) : null) ?? _cache.peek(aid);
+      (isOnline(aid) ? _onlineFor(aid).peek(aid) : null) ?? _cache.peek(aid);
   static bool hasCached(int aid) =>
-      _cache.contains(aid) || (isOnline(aid) && _online.hasCached(aid));
-  static Stream<Uint8List> changes(int aid) => _online.changes(aid);
+      _cache.contains(aid) || (isOnline(aid) && _onlineFor(aid).hasCached(aid));
+  static Stream<Uint8List> changes(int aid) => _onlineFor(aid).changes(aid);
 
   static Future<Uint8List> bytes(int aid, {String? url}) =>
       isOnline(aid) && !_cache.contains(aid)
-      ? _online.load(aid, url == null ? null : Uri.tryParse(url))
+      ? _onlineFor(aid).load(aid, url == null ? null : Uri.tryParse(url))
       : _cache.load(aid);
+
+  static Future<Uint8List> _validateCover(Uint8List bytes) async {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    try {
+      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      descriptor.dispose();
+    } finally {
+      buffer.dispose();
+    }
+    return bytes;
+  }
 
   static bool _validImageUrl(Uri uri) =>
       uri.scheme == 'https' &&

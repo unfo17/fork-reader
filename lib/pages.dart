@@ -115,6 +115,7 @@ import 'reader_preferences.dart';
 import 'reader_text.dart';
 import 'reading_history.dart';
 import 'auto_novel_repository.dart';
+import 'source_extension_page.dart';
 import 'auto_novel_downloads.dart';
 import 'glass_choices.dart';
 import 'recent_searches.dart';
@@ -287,6 +288,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       repository: repository,
       noveliaSession: _autoNovel?.session,
       novalPieSession: _autoNovel?.novalPieSession,
+      onOpenSourceExtensions: _autoNovel != null ? discovery.openExtensions : null,
       onOpenReadingHistory: (context) =>
           openReadingHistory(context, widget.state, repository),
       cachePageBuilder: repository is OfflineNovelRepository
@@ -364,6 +366,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
 
   void _ensureCatalog() {
     if (_tab != 0 || !_visibleTabs.contains(0)) return;
+    if (_autoNovel case final source? when source.catalogues.isEmpty) return;
     if (!_catalogStarted) {
       _catalogStarted = true;
       _catalog.loadInitial();
@@ -382,8 +385,10 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   void _onlineAccountChanged() {
     final source = _autoNovel;
     if (source == null) return;
-    _catalogStarted = _tab == 0 && _navigation.tabs.contains(0);
-    _searchStarted = _searchOpen && _searchScope == 0;
+    final builtIn = source.catalogues.isNotEmpty;
+    _catalogStarted = builtIn && _tab == 0 && _navigation.tabs.contains(0);
+    _searchStarted = builtIn && _searchOpen && _searchScope == 0;
+    if (!builtIn && _searchOpen && _searchScope == 0) _closeSearch();
     unawaited(_catalog.reloadSource(load: _catalogStarted));
     unawaited(_searchFeed.reloadSource(load: _searchStarted));
   }
@@ -1155,6 +1160,18 @@ class DiscoverPage extends StatelessWidget {
     _ => null,
   };
 
+  void _openExtensionBook(BuildContext context, Novel book) =>
+      openDetail(context, book, state, repository);
+
+  void openExtensions(BuildContext context) {
+    if (_autoNovel case final source?) {
+      openSourceExtensions(
+        context, source.extensions, onOpen: _openExtensionBook,
+        reduceMotion: state.reduceMotion,
+      );
+    }
+  }
+
   Widget buildHeader(BuildContext context) => Row(
     children: [
       Expanded(
@@ -1163,7 +1180,9 @@ class DiscoverPage extends StatelessWidget {
             valueListenable: source.catalogueChanges,
             builder: (context, catalogue, _) => ArchiveMasthead(
               title: appDisplayName,
-              code: catalogue.isNovalPie ? 'NOVALPIE' : 'AUTO NOVEL / 机翻机器人',
+              code: source.catalogues.isEmpty
+                  ? '书源扩展'
+                  : catalogue.isNovalPie ? 'NOVALPIE' : 'AUTO NOVEL / 机翻机器人',
               brand: true,
             ),
           ),
@@ -1174,11 +1193,18 @@ class DiscoverPage extends StatelessWidget {
           ),
         },
       ),
-      GlassIconButton(
-        icon: CupertinoIcons.search,
-        label: '搜索',
-        onPressed: onSearch,
-      ),
+      if (_autoNovel != null)
+        GlassIconButton(
+          icon: CupertinoIcons.square_stack_3d_up,
+          label: '书源扩展',
+          onPressed: () => openExtensions(context),
+        ),
+      if (_autoNovel?.catalogues.isNotEmpty != false)
+        GlassIconButton(
+          icon: CupertinoIcons.search,
+          label: '搜索',
+          onPressed: onSearch,
+        ),
     ],
   );
 
@@ -1197,6 +1223,22 @@ class DiscoverPage extends StatelessWidget {
   );
 
   Widget _buildContent(BuildContext context, List<Novel> books) {
+    if (_autoNovel case final source? when source.catalogues.isEmpty) {
+      return GlassHeaderLayout(
+        showHeader: showHeader,
+        header: buildHeader(context),
+        body: ListView(
+          padding: featurePadding(context),
+          children: [
+            InstalledSourceList(
+              extensions: source.extensions,
+              reduceMotion: state.reduceMotion,
+              onOpen: _openExtensionBook,
+            ),
+          ],
+        ),
+      );
+    }
     final mode = state.discoveryViewMode;
     final grid = mode.isGrid;
     // Discovery deliberately has one source for both the featured shelf and

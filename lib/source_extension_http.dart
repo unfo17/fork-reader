@@ -1,0 +1,104 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+Uri sourceHttps(String value, {Uri? relativeTo}) {
+  final uri = relativeTo?.resolve(value) ?? Uri.tryParse(value);
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      !uri.host.contains('.') ||
+      uri.host.endsWith('.local') ||
+      uri.host.endsWith('.localhost') ||
+      InternetAddress.tryParse(uri.host) != null ||
+      uri.userInfo.isNotEmpty ||
+      uri.port != 443 ||
+      uri.hasFragment) {
+    throw const FormatException('书源地址必须是公开的 HTTPS 地址');
+  }
+  return uri;
+}
+
+Uri sourceRelative(String value, Uri base) {
+  final uri = sourceHttps(value, relativeTo: base);
+  if (uri.origin != base.origin) {
+    throw const FormatException('书源返回的地址超出了声明的站点');
+  }
+  return uri;
+}
+
+bool _publicAddress(InternetAddress address) {
+  final octets = address.rawAddress;
+  if (address.type == InternetAddressType.IPv6) {
+    // Only global unicast. Exclude IPv4-mapped, NAT64, local and transition ranges.
+    return (octets[0] & 0xe0) == 0x20 &&
+        !(octets[0] == 0x20 && (octets[1] == 0x01 || octets[1] == 0x02));
+  }
+  final a = octets[0], b = octets[1];
+  return a > 0 &&
+      a < 224 &&
+      a != 10 &&
+      a != 127 &&
+      !(a == 100 && b >= 64 && b <= 127) &&
+      !(a == 169 && b == 254) &&
+      !(a == 172 && b >= 16 && b <= 31) &&
+      !(a == 192 && (b == 0 || b == 168)) &&
+      !(a == 198 && (b == 18 || b == 19));
+}
+
+Future<Uint8List> fetchSourceBytes(Uri url, int byteLimit) async {
+  sourceHttps(url.toString());
+  const timeout = Duration(seconds: 10);
+  final client = HttpClient()..connectionTimeout = timeout;
+  client.findProxy = (_) => 'DIRECT';
+  client.connectionFactory = (uri, proxyHost, proxyPort) async {
+    if (uri.origin != url.origin || proxyHost != null) {
+      throw const FormatException('书源请求超出了声明的站点');
+    }
+    final addresses = await InternetAddress.lookup(uri.host).timeout(timeout);
+    if (addresses.isEmpty ||
+        addresses.any((address) => !_publicAddress(address))) {
+      throw const FormatException('书源地址未解析到公网');
+    }
+    // Connect to a vetted IP; HttpClient still negotiates TLS for the hostname.
+    final address = addresses.firstWhere(
+      (value) => value.type == InternetAddressType.IPv4,
+      orElse: () => addresses.first,
+    );
+    return Socket.startConnect(address, uri.port);
+  };
+  try {
+    return await (() async {
+      var target = url;
+      for (var redirect = 0; redirect <= 3; redirect++) {
+        final request = await client.getUrl(target);
+        request.followRedirects = false;
+        request.headers.set(
+          HttpHeaders.userAgentHeader,
+          'Reading/SourceExtensions-1',
+        );
+        final response = await request.close();
+        if (response.isRedirect) {
+          final location = response.headers.value(HttpHeaders.locationHeader);
+          if (location == null) throw const FormatException('书源重定向缺少地址');
+          target = sourceRelative(location, target);
+          await response.drain<void>();
+          continue;
+        }
+        if (response.statusCode != HttpStatus.ok) {
+          throw HttpException('书源返回 HTTP ${response.statusCode}');
+        }
+        final data = BytesBuilder(copy: false);
+        await for (final chunk in response) {
+          if (data.length + chunk.length > byteLimit) {
+            throw const FormatException('书源响应超过大小限制');
+          }
+          data.add(chunk);
+        }
+        return data.takeBytes();
+      }
+      throw const FormatException('书源重定向次数过多');
+    })().timeout(const Duration(seconds: 18));
+  } finally {
+    client.close(force: true);
+  }
+}

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'source_extensions.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -70,7 +71,8 @@ class AutoNovelRepository extends NovelRepository {
     NoveliaSession? session,
     this.novalPieSession,
   }) : session = session ?? NoveliaSession(),
-       _endpoint = endpoint ?? Uri.https('n.novelia.cc') {
+       _endpoint = endpoint ?? Uri.https('n.novelia.cc'),
+       extensions = SourceExtensions(_preferences) {
     for (final value
         in _preferences.getStringList(_savedBooks) ?? const <String>[]) {
       final parts = value.split(' ');
@@ -84,6 +86,7 @@ class AutoNovelRepository extends NovelRepository {
     }
     this.session.account.addListener(_updateDiscoveryAccount);
     novalPieSession?.account.addListener(_updateDiscoveryAccount);
+    extensions.addListener(_updateDiscoveryAccount);
     _updateDiscoveryAccount();
   }
 
@@ -100,6 +103,7 @@ class AutoNovelRepository extends NovelRepository {
   final Uri _endpoint;
   final NoveliaSession session;
   final NovalPieSession? novalPieSession;
+  final SourceExtensions extensions;
   late final NovalPieRepository? novalPie = switch (novalPieSession) {
     final value? => NovalPieRepository(value),
     null => null,
@@ -121,7 +125,7 @@ class AutoNovelRepository extends NovelRepository {
       (true, true) => 'novelia+novalpie',
       (true, false) => 'novelia',
       (false, true) => 'novalpie',
-      _ => null,
+      _ => extensions.installed.isEmpty ? null : 'extensions',
     };
   }
 
@@ -667,7 +671,9 @@ class AutoNovelRepository extends NovelRepository {
       (await searchPage(query)).items;
 
   @override
-  Future<Novel?> find(int id) async => novalPie?.owns(id) == true
+  Future<Novel?> find(int id) async => SourceExtensions.owns(id)
+      ? await extensions.sourceForBook(id)?.find(id)
+      : novalPie?.owns(id) == true
       ? novalPie!.detail(id)
       : owns(id)
       ? _load(id)
@@ -682,14 +688,21 @@ class AutoNovelRepository extends NovelRepository {
   }
 
   @override
-  Future<Novel> detail(Novel novel) => novalPie?.owns(novel.id) == true
+  Future<Novel> detail(Novel novel) => SourceExtensions.owns(novel.id)
+      ? _extensionBook(novel.id).detail(novel)
+      : novalPie?.owns(novel.id) == true
       ? novalPie!.detail(novel.id)
       : owns(novel.id)
       ? _load(novel.id)
       : _legacy.detail(novel);
 
+  ExtensionNovelRepository _extensionBook(int id) =>
+      extensions.sourceForBook(id) ??
+      (throw const FormatException('请安装此书对应的书源扩展'));
+
   @override
   Future<List<NovelChapter>> chapters(int id) async {
+    if (SourceExtensions.owns(id)) return _extensionBook(id).chapters(id);
     if (novalPie?.owns(id) == true) return novalPie!.chapters(id);
     if (!owns(id)) return _legacy.chapters(id);
     final data = _metadata[id];
@@ -699,6 +712,9 @@ class AutoNovelRepository extends NovelRepository {
 
   @override
   Future<String> chapterContent(int novelId, NovelChapter chapter) async {
+    if (SourceExtensions.owns(novelId)) {
+      return _extensionBook(novelId).chapterContent(novelId, chapter);
+    }
     if (novalPie?.owns(novelId) == true)
       return novalPie!.chapterContent(novelId, chapter);
     final key = _keys[novelId];

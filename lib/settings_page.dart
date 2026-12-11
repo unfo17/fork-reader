@@ -40,6 +40,7 @@ class SettingsPage extends StatelessWidget {
     this.showHeader = true,
     this.noveliaSession,
     this.novalPieSession,
+    this.onOpenSourceExtensions,
   });
   final LibraryState state;
   final void Function(BuildContext)? onOpenReadingHistory;
@@ -48,6 +49,7 @@ class SettingsPage extends StatelessWidget {
   final bool showHeader;
   final NoveliaSession? noveliaSession;
   final NovalPieSession? novalPieSession;
+  final void Function(BuildContext)? onOpenSourceExtensions;
 
   Widget buildHeader(BuildContext context) => Align(
     alignment: Alignment.centerLeft,
@@ -61,6 +63,14 @@ class SettingsPage extends StatelessWidget {
     ]),
     builder: (context) {
       final entries = <Widget>[
+        if (onOpenSourceExtensions case final open?)
+          FeatureEntry(
+            key: const ValueKey('settings-source-extensions'),
+            title: '书源扩展',
+            subtitle: '添加仓库、安装和管理书源',
+            icon: CupertinoIcons.square_stack_3d_up,
+            onTap: () => open(context),
+          ),
         if (noveliaSession case final session?)
           FeatureEntry(
             key: const ValueKey('settings-novelia-account'),
