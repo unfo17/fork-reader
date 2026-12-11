@@ -1,5 +1,14 @@
 # Wenku8 performance patch
 
+## 2026-12-11 — Rebase application patches on Liquid Glass Easy 5.2.0
+
+The vendored runtime and shaders use the 5.2.0 code, including cached shape
+geometry and the updated shared backdrop paths. The application retains its
+physical menu optics, batch inheritance, controlled form gestures, tint
+coverage fix and unlit rounded-lens specialization. Retained uniform inputs
+include the cached shape and blur parameters so a newly baked shape becomes
+visible on the same draw that supplies its sampler.
+
 ## 2026-12-11 — Lite glass updates from Liquid Glass Easy 5.2.0
 
 Lite glass clips its frost and tint to the same exact outline as its rim.

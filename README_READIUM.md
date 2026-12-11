@@ -54,7 +54,7 @@ APK 由 `.github/workflows/preview-apk.yml` 编译、校验签名，并发布到
 
 原控件的章节跳转、进度拖动、点击区域、音量键、自动滚动/翻页、字号、行距、四边留白、纸色、自选字体、背景图、搜索、书签定位、批注及听书跟随通过适配层驱动 Readium。精确续读与新书签保存 Readium locator；旧段落坐标在有文字索引时转换为文本定位。TXT 与手动合订本保留原阅读路径。Readium 的翻页动画与旧 Flutter 自绘动效不完全相同。
 
-`third_party/flutter_readium` 基于 BSD-3-Clause 的 0.3.3，只增加原应用点击回调、每个正文资源的阅读偏好恢复、批注边框样式，以及窄范围的原生控制接口。Android 使用 Readium Kotlin Toolkit 3.3.0。自选字体与背景只读应用私有文件，通过样式送到 Readium，原 EPUB 文件不被改写。
+`third_party/flutter_readium` 基于 BSD-3-Clause 的 0.3.3，只增加原应用点击回调、每个正文资源的阅读偏好恢复、批注边框样式，以及窄范围的原生控制接口。Android 使用 Readium Kotlin Toolkit 3.4.0，使用 Android API 37 编译。自选字体与背景只读应用私有文件，通过样式送到 Readium，原 EPUB 文件不被改写。
 
 样式样书：`python3 tools/create_readium_style_fixture.py`，包含外部 CSS、颜色、右对齐、边框、表格、不同字号和 ruby 注音。
 

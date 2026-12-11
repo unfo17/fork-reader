@@ -1091,6 +1091,7 @@ third_party/libmobi/tools/mobitool.1.in
 third_party/libmobi/tools/mobitool.c
 third_party/libmobi/tools/win32/getopt.c
 third_party/libmobi/tools/win32/getopt.h
+third_party/liquid_glass_easy/ADAPTIVITY.md
 third_party/liquid_glass_easy/CHANGELOG.md
 third_party/liquid_glass_easy/LICENSE
 third_party/liquid_glass_easy/PATCHES.md
@@ -1101,9 +1102,11 @@ third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_border.glsl
 third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_border_skia.frag
 third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_common.glsl
 third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_desktop.frag
+third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_geometry.frag
 third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_grad_select.glsl
 third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_skia.frag
 third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_unlit.frag
+third_party/liquid_glass_easy/lib/assets/shaders/metaball_geometry.frag
 third_party/liquid_glass_easy/lib/assets/shaders/metaball_glass.frag
 third_party/liquid_glass_easy/lib/assets/shaders/metaball_glass_desktop.frag
 third_party/liquid_glass_easy/lib/assets/shaders/metaball_glass_skia.frag
@@ -1122,6 +1125,7 @@ third_party/liquid_glass_easy/lib/src/widgets/components/bottom_nav_bar/liquid_g
 third_party/liquid_glass_easy/lib/src/widgets/components/bottom_nav_bar/liquid_glass_nav_bar_shell.dart
 third_party/liquid_glass_easy/lib/src/widgets/components/bottom_nav_bar/liquid_glass_nav_bar_style.dart
 third_party/liquid_glass_easy/lib/src/widgets/components/bottom_nav_bar/liquid_glass_tab_bar.dart
+third_party/liquid_glass_easy/lib/src/widgets/components/bottom_nav_bar/liquid_glass_tab_pill_behavior.dart
 third_party/liquid_glass_easy/lib/src/widgets/components/liquid_glass_adaptive_area.dart
 third_party/liquid_glass_easy/lib/src/widgets/components/liquid_glass_adaptive_content.dart
 third_party/liquid_glass_easy/lib/src/widgets/components/liquid_glass_app_bar.dart
@@ -1159,10 +1163,12 @@ third_party/liquid_glass_easy/lib/src/widgets/lens/liquid_glass_group.dart
 third_party/liquid_glass_easy/lib/src/widgets/lens/liquid_glass_lens.dart
 third_party/liquid_glass_easy/lib/src/widgets/lens/liquid_glass_lens_scope.dart
 third_party/liquid_glass_easy/lib/src/widgets/lens/liquid_glass_shaders.dart
+third_party/liquid_glass_easy/lib/src/widgets/lens/liquid_glass_shape_cache.dart
 third_party/liquid_glass_easy/lib/src/widgets/lens/liquid_glass_transform_tracking.dart
 third_party/liquid_glass_easy/lib/src/widgets/lens/render_liquid_glass_lens.dart
 third_party/liquid_glass_easy/lib/src/widgets/liquid_glass.dart
 third_party/liquid_glass_easy/lib/src/widgets/liquid_glass_config.dart
+third_party/liquid_glass_easy/lib/src/widgets/liquid_glass_configuration.dart
 third_party/liquid_glass_easy/lib/src/widgets/liquid_glass_engine.dart
 third_party/liquid_glass_easy/lib/src/widgets/liquid_glass_style.dart
 third_party/liquid_glass_easy/lib/src/widgets/liquid_glass_view.dart

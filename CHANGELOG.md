@@ -1,5 +1,10 @@
 # 版本说明
 
+## 1.0.1-readium-preview.31 · 构建 2427
+
+- 完整升级 Liquid Glass Easy 至 5.2.0，迁移现有配色、菜单形变及滑块和开关手势。
+- Android Readium Kotlin Toolkit 升级至 3.4.0，保留阅读器的 EPUB 样式和翻页控制。
+
 ## 1.0.1-readium-preview.30 · 构建 2426
 
 - 修复进入和退出页面时部分图标遗漏动效的问题，本地图书更多菜单的三个图标同步入场。
