@@ -895,7 +895,7 @@ class _LanguageVoicePickerState extends State<_LanguageVoicePicker> {
                   ),
                   const SizedBox(height: 12),
                   if (snapshot.connectionState != ConnectionState.done)
-                    const InlineSkeleton(width: double.infinity, height: 48),
+                    const InlineLoading(width: double.infinity, height: 48),
                   if (snapshot.hasError) ...[
                     AppText(
                       snapshot.error is SpeechFailure

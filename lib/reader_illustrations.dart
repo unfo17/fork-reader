@@ -677,12 +677,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
                   );
           }
           if (bytes == null) {
-            return frame(
-              const LoadingSkeleton(
-                layout: SkeletonLayout.cover,
-                label: '正在载入插图',
-              ),
-            );
+            return frame(const AppLoadingIndicator(size: 28, label: '正在载入插图'));
           }
           return frame(
             LayoutBuilder(
@@ -815,10 +810,7 @@ class _IllustrationPixelsState extends State<_IllustrationPixels> {
         // Keep gapless pixels while the same image upgrades its decode size.
         return _decoded
             ? child
-            : const LoadingSkeleton(
-                layout: SkeletonLayout.cover,
-                label: '正在解码插图',
-              );
+            : const AppLoadingIndicator(size: 28, label: '正在解码插图');
       },
       errorBuilder: widget.errorBuilder,
     );

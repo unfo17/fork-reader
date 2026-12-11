@@ -164,9 +164,7 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
                         const SizedBox(
                           width: 120,
                           height: 64,
-                          child: LoadingSkeleton(
-                            layout: SkeletonLayout.actions,
-                          ),
+                          child: AppLoadingIndicator(size: 24),
                         ),
                       ],
                     ),

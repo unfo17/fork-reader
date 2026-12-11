@@ -415,7 +415,7 @@ class _ReaderTextRangePickerState extends State<ReaderTextRangePicker> {
                     widget.stableScrollGeometry &&
                         _unit == ReaderTextUnit.word &&
                         !_geometryReady
-              ? const Center(child: CupertinoActivityIndicator())
+              ? const AppLoadingIndicator()
               : document.chunks.isEmpty
               ? const Center(child: AppText('没有可选择的文字'))
               : CustomScrollView(
@@ -543,10 +543,7 @@ class _ReaderTextRangePickerState extends State<ReaderTextRangePicker> {
         child: snapshot.hasError
             ? const AppText('分词未完成，可切换按字选择。')
             : !snapshot.hasData
-            ? const SizedBox(
-                height: 40,
-                child: Center(child: CupertinoActivityIndicator()),
-              )
+            ? const SizedBox(height: 40, child: AppLoadingIndicator())
             : _tokens(snapshot.data!),
       ),
     );

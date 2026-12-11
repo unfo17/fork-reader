@@ -91,11 +91,13 @@ class BookSourceAction extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onPressed,
+    this.loading = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback? onPressed;
+  final bool loading;
 
   @override
   Widget build(BuildContext context) => GlassTextButton(
@@ -104,13 +106,16 @@ class BookSourceAction extends StatelessWidget {
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Builder(
-          builder: (context) => ArchiveIcon(
-            icon,
-            size: 16,
-            color: DefaultTextStyle.of(context).style.color,
+        if (loading)
+          ExcludeSemantics(child: AppLoadingIndicator(size: 16, label: label))
+        else
+          Builder(
+            builder: (context) => ArchiveIcon(
+              icon,
+              size: 16,
+              color: DefaultTextStyle.of(context).style.color,
+            ),
           ),
-        ),
         const SizedBox(width: 6),
         Flexible(child: AppText(label)),
       ],

@@ -271,7 +271,7 @@ class _OfflineVolumeCacheSheetState extends State<OfflineVolumeCacheSheet> {
           );
         }
         if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CupertinoActivityIndicator());
+          return const AppLoadingIndicator();
         }
         return AnimatedBuilder(
           animation: widget.repository.bookChanges(widget.novel.id),
@@ -573,10 +573,16 @@ class OfflineCacheTasksPage extends StatelessWidget {
                   if (progress != null ||
                       job.phase == DownloadPhase.preparing) ...[
                     const SizedBox(height: 10),
-                    LinearProgressIndicator(
-                      value: progress,
-                      semanticsLabel: '缓存进度',
-                    ),
+                    if (progress == null)
+                      const AppLoadingIndicator(size: 24, label: '正在准备缓存')
+                    else
+                      LinearProgressIndicator(
+                        value: progress,
+                        minHeight: 4,
+                        borderRadius: BorderRadius.circular(4),
+                        trackGap: 4,
+                        semanticsLabel: '缓存进度',
+                      ),
                     if (progress != null &&
                         job.phase != DownloadPhase.downloading) ...[
                       const SizedBox(height: 6),
@@ -707,7 +713,7 @@ class _OfflineCachePageState extends State<OfflineCachePage> {
                         ),
                       );
                     }
-                    if (loading) return const BookRowSkeleton(label: '正在读取缓存');
+                    if (loading) return const BookRowLoading(label: '正在读取缓存');
                     final novel = index <= books.length
                         ? books[index - 1].novel
                         : pending[index - books.length - 1].novel;

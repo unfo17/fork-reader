@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+
+import 'loading_ui.dart';
 import 'reader_content.dart';
 import 'reader_rich_content.dart';
 import 'reader_pagination.dart';
@@ -84,10 +86,7 @@ class _ReaderEmbeddedVerticalState extends State<ReaderEmbeddedVertical> {
         builder: (context, snapshot) {
           final pages = snapshot.data?.pages;
           if (pages == null) {
-            return SizedBox(
-              height: height,
-              child: const Center(child: CircularProgressIndicator.adaptive()),
-            );
+            return SizedBox(height: height, child: const AppLoadingIndicator());
           }
           return Column(
             children: [

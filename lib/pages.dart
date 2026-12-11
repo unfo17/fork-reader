@@ -1223,10 +1223,7 @@ class DiscoverPage extends StatelessWidget {
         featuredCount == 0 &&
         feed?.loading == true &&
         feed?.hasLoaded != true) {
-      body = LibrarySkeleton(
-        featured: mode.hasShelf,
-        grid: grid,
-        gridDensity: state.discoveryGridDensity,
+      body = LibraryLoading(
         header: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1382,7 +1379,7 @@ class DiscoverPage extends StatelessWidget {
                                 label: '管理屏蔽标签',
                               ),
                               if (feed!.loading)
-                                const AppText('正在加载…')
+                                const AppLoadingIndicator(size: 24)
                               else if (feed!.hasMore)
                                 GlassTextButton(
                                   key: const ValueKey(
@@ -1398,18 +1395,22 @@ class DiscoverPage extends StatelessWidget {
                         Padding(
                           padding: EdgeInsets.symmetric(vertical: 90),
                           child: Center(
-                            child: AppText(
-                              feed?.loading == true
-                                  ? '正在加载发现书目…'
-                                  : feed?.error != null
-                                  ? feed!.failureMessage
-                                  : _autoNovel?.catalogue.rankProvider != null
-                                  ? '官网暂未返回此榜单的数据，可切换周期重试'
-                                  : _autoNovel?.catalogue.isFavorites == true ||
-                                        _autoNovel?.catalogue == AutoNovelCatalogue.novalPieFavorites
-                                  ? '此收藏夹暂无书籍'
-                                  : '暂无书籍',
-                            ),
+                            child: feed?.loading == true
+                                ? const AppLoadingIndicator(label: '正在加载发现书目')
+                                : AppText(
+                                    feed?.error != null
+                                        ? feed!.failureMessage
+                                        : _autoNovel?.catalogue.rankProvider !=
+                                              null
+                                        ? '官网暂未返回此榜单的数据，可切换周期重试'
+                                        : _autoNovel?.catalogue.isFavorites ==
+                                                  true ||
+                                              _autoNovel?.catalogue ==
+                                                  AutoNovelCatalogue
+                                                      .novalPieFavorites
+                                        ? '此收藏夹暂无书籍'
+                                        : '暂无书籍',
+                                  ),
                           ),
                         ),
                     ],
@@ -1429,8 +1430,8 @@ class DiscoverPage extends StatelessWidget {
                       key: ValueKey(book.id),
                       index: index + rowOffset + 2,
                       placeholder: grid
-                          ? const BookGridSkeleton()
-                          : const BookRowSkeleton(),
+                          ? const BookGridLoading()
+                          : const BookRowLoading(),
                       child: grid
                           ? BookGridTile(
                               book: book,
@@ -1466,11 +1467,7 @@ class DiscoverPage extends StatelessWidget {
                 sliver: SliverToBoxAdapter(
                   child: feed == null || blockedAll
                       ? const SizedBox.shrink()
-                      : FeedFooter(
-                          feed: feed!,
-                          grid: grid,
-                          gridDensity: state.discoveryGridDensity,
-                        ),
+                      : FeedFooter(feed: feed!),
                 ),
               ),
             ],
@@ -1773,31 +1770,26 @@ class FeedRefresh extends StatelessWidget {
               6,
           left: 24,
           right: 24,
-          height: 8,
-          child: IgnorePointer(
-            child: const RefreshProgress(
-              key: ValueKey('feed-refresh-progress'),
-              label: '正在刷新书籍',
-            ),
+          height: 24,
+          child: const AppLoadingIndicator(
+            size: 20,
+            key: ValueKey('feed-refresh-progress'),
+            label: '正在刷新书籍',
           ),
         ),
     ],
   );
 }
 
-/// Keeps pagination placeholders in the same layout as the visible books.
+/// Shows pagination status below the visible books.
 class FeedFooter extends StatelessWidget {
   const FeedFooter({
     super.key,
     required this.feed,
     this.horizontalPadding = 24,
-    this.grid = false,
-    this.gridDensity = const BookGridDensity.auto(),
   });
   final NovelFeedController feed;
   final double horizontalPadding;
-  final bool grid;
-  final BookGridDensity gridDensity;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -1817,12 +1809,7 @@ class FeedFooter extends StatelessWidget {
             ),
             const SizedBox(height: 12),
           ],
-          BookCollectionSkeleton(
-            rows: 2,
-            label: '正在加载更多书籍',
-            grid: grid,
-            gridDensity: gridDensity,
-          ),
+          const BookCollectionLoading(label: '正在加载更多书籍'),
         ] else if (feed.error != null) ...[
           AppText(
             feed.refreshFailed
@@ -2043,11 +2030,7 @@ class _ReaderLoaderPageState extends State<ReaderLoaderPage> {
                           preferences.rightMargin,
                           preferences.marginBottom + 24,
                         ),
-                        child: ReaderSkeleton(
-                          vertical:
-                              _readerPreferences.mode == ReaderMode.vertical,
-                          expand: _readerPreferences.mode.paginated,
-                        ),
+                        child: const ReaderLoadingIndicator(),
                       ),
                     ),
             ),
@@ -2476,7 +2459,7 @@ class _ShelfPageState extends State<ShelfPage>
       initialData: ready ? known : null,
       builder: (context, snapshot) {
         if (!ready && snapshot.connectionState != ConnectionState.done) {
-          return const ArchiveShelfSkeleton();
+          return const ArchiveShelfLoading();
         }
         final books = ready ? known : snapshot.data ?? const <Novel>[];
         if (books.isNotEmpty) return carousel(books);
@@ -2670,11 +2653,7 @@ class _ShelfPageState extends State<ShelfPage>
         body: CompactMainPageControls(
           enabled: widget.compactMainPageControls,
           child: cacheLoading
-              ? LibrarySkeleton(
-                  featured: state.shelfViewMode.hasShelf,
-                  grid: grid,
-                  gridDensity: state.shelfGridDensity,
-                )
+              ? const LibraryLoading()
               : !hasLocalBooks &&
                     _cacheOnly &&
                     _offline?.cache.loaded == false &&
@@ -2824,8 +2803,8 @@ class _ShelfPageState extends State<ShelfPage>
                                 ? LoadedContentItem(
                                     index: rowIndex,
                                     placeholder: grid
-                                        ? const BookGridSkeleton()
-                                        : const BookRowSkeleton(),
+                                        ? const BookGridLoading()
+                                        : const BookRowLoading(),
                                     child: grid
                                         ? _gridRow(context, resolved)
                                         : _row(context, resolved),
@@ -2938,8 +2917,8 @@ class _ShelfPageState extends State<ShelfPage>
   Widget _unresolvedRow(int id, {required bool pending, required bool grid}) {
     if (pending) {
       return grid
-          ? BookGridSkeleton(label: '正在载入书籍 $id')
-          : BookRowSkeleton(label: '正在载入书籍 $id');
+          ? BookGridLoading(label: '正在载入书籍 $id')
+          : BookRowLoading(label: '正在载入书籍 $id');
     }
     void retry() {
       setState(() {
@@ -3445,7 +3424,7 @@ class InlineSearchResults extends StatelessWidget {
                           final hero = CoverHeroTag(group, book.id);
                           return LoadedContentItem(
                             index: index + 1,
-                            placeholder: const BookRowSkeleton(),
+                            placeholder: const BookRowLoading(),
                             child: NovelRow(
                               key: ValueKey((
                                 'search-group-book',
@@ -3518,7 +3497,7 @@ class InlineSearchResults extends StatelessWidget {
           if (feed.loading && !feed.hasLoaded)
             const Padding(
               padding: EdgeInsets.only(top: 24),
-              child: BookCollectionSkeleton(rows: 2),
+              child: BookCollectionLoading(),
             )
           else if (feed.error != null)
             Column(
@@ -3536,7 +3515,7 @@ class InlineSearchResults extends StatelessWidget {
       );
     }
     if (feed.loading && !feed.hasLoaded) {
-      return SearchSkeleton(status: feed.tagProgressLabel);
+      return SearchLoading(status: feed.tagProgressLabel);
     }
     if (feed.error != null) {
       return ContentNotice(
@@ -3562,7 +3541,7 @@ class InlineSearchResults extends StatelessWidget {
                 label: '管理屏蔽标签',
               ),
             if (feed.loading)
-              const AppText('正在加载…')
+              const AppLoadingIndicator(size: 24)
             else if (feed.hasMore)
               GlassTextButton(
                 key: const ValueKey('search-blocked-tags-more'),
@@ -3631,9 +3610,7 @@ class InlineSearchResults extends StatelessWidget {
             if (index == 0) {
               return LoadedContentItem(
                 index: 0,
-                placeholder: const LoadingSkeleton(
-                  layout: SkeletonLayout.actions,
-                ),
+                placeholder: const AppLoadingIndicator(size: 24),
                 child: Padding(
                   padding: const EdgeInsets.only(left: 6, bottom: 7),
                   child: Column(
@@ -3701,7 +3678,7 @@ class InlineSearchResults extends StatelessWidget {
             return LoadedContentItem(
               key: ValueKey(book.id),
               index: index,
-              placeholder: const BookRowSkeleton(),
+              placeholder: const BookRowLoading(),
               child: NovelRow(
                 novel: book,
                 sourceLabel: showSources
@@ -3785,10 +3762,7 @@ class _SearchGroupFooter extends StatelessWidget {
                 ),
               ),
             ),
-          BookCollectionSkeleton(
-            rows: 1,
-            label: '正在搜索${feed.searchField.label}',
-          ),
+          BookCollectionLoading(label: '正在搜索${feed.searchField.label}'),
         ] else if (feed.error != null) ...[
           AppText(
             feed.refreshFailed
@@ -4306,7 +4280,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                 _identity(context),
                                 if (isLoading) ...[
                                   const SizedBox(height: 28),
-                                  const DetailSkeleton(),
+                                  const DetailLoading(),
                                 ] else if (loadError != null) ...[
                                   const SizedBox(height: 28),
                                   _detailFailure(context),
@@ -4326,8 +4300,8 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                     animation: _contentIntro,
                                     start: .27,
                                     end: .76,
-                                    placeholder: const LoadingSkeleton(
-                                      layout: SkeletonLayout.detail,
+                                    placeholder: const AppLoadingIndicator(
+                                      size: 40,
                                     ),
                                     child:
                                         !isLocalBook(novel.id) &&
@@ -4390,8 +4364,8 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                       child: RevealFromTop(
                                         animation: _contentIntro,
                                         start: .34,
-                                        placeholder: const LoadingSkeleton(
-                                          layout: SkeletonLayout.actions,
+                                        placeholder: const AppLoadingIndicator(
+                                          size: 24,
                                         ),
                                         child: BookCommunityActions(
                                           novel: novel,
@@ -4408,8 +4382,8 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                       ),
                                       animation: _contentIntro,
                                       start: .43,
-                                      placeholder: const LoadingSkeleton(
-                                        layout: SkeletonLayout.actions,
+                                      placeholder: const AppLoadingIndicator(
+                                        size: 24,
                                       ),
                                       child: Column(
                                         crossAxisAlignment:
@@ -4444,9 +4418,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                               key: ValueKey('detail-chapter-$index'),
                               animation: _contentIntro,
                               start: .48 + index.clamp(0, 8) * .025,
-                              placeholder: const LoadingSkeleton(
-                                layout: SkeletonLayout.inline,
-                              ),
+                              placeholder: const AppLoadingIndicator(size: 18),
                               end: .78 + index.clamp(0, 8) * .025,
                               child: LibraryReflowPart(
                                 id: directory[index].volume != null
@@ -4565,9 +4537,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
         axis: ArchiveRevealAxis.horizontal,
         animation: _titleUpdated ? _contentIntro : _intro,
         end: .46,
-        placeholder: _titleUpdated
-            ? const LoadingSkeleton(layout: SkeletonLayout.inline)
-            : null,
+        placeholder: _titleUpdated ? const AppLoadingIndicator(size: 18) : null,
         child: AppText(
           novel.title,
           style: TextStyle(
@@ -4586,10 +4556,10 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
         start: .09,
         end: .56,
         placeholder: _authorUpdated && !isLoading
-            ? const LoadingSkeleton(layout: SkeletonLayout.inline)
+            ? const AppLoadingIndicator(size: 18)
             : null,
         child: isLoading && novel.author.trim().isEmpty
-            ? const InlineSkeleton(
+            ? const InlineLoading(
                 key: ValueKey('detail-author-skeleton'),
                 height: 20,
                 label: '正在加载作者信息',
@@ -4649,14 +4619,12 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
         animation: isLoading ? _intro : _contentIntro,
         start: .18,
         end: .64,
-        placeholder: !isLoading
-            ? const LoadingSkeleton(layout: SkeletonLayout.actions)
-            : null,
+        placeholder: !isLoading ? const AppLoadingIndicator(size: 24) : null,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (isLoading)
-              const InlineSkeleton(
+              const InlineLoading(
                 key: ValueKey('detail-meta-skeleton'),
                 label: '正在加载章节信息',
               )
@@ -4692,7 +4660,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       if (repository case final OfflineNovelRepository offline) ...[
         const SizedBox(height: 8),
         if (isLoading && _cacheSkeletonShown)
-          const InlineSkeleton(
+          const InlineLoading(
             key: ValueKey('detail-cache-skeleton'),
             label: '正在加载缓存信息',
           )
@@ -4706,7 +4674,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
             start: .24,
             end: .72,
             placeholder: _cacheSkeletonShown
-                ? const LoadingSkeleton(layout: SkeletonLayout.inline)
+                ? const AppLoadingIndicator(size: 18)
                 : null,
             child: OfflineBookStatus(
               repository: offline,
@@ -8240,10 +8208,7 @@ class _ReaderPageState extends State<ReaderPage>
       return ReaderIllustrationFrame(
         fitPage: fullPage,
         child: _illustrationsRefreshing
-            ? const LoadingSkeleton(
-                layout: SkeletonLayout.cover,
-                label: '正在补全插图',
-              )
+            ? const AppLoadingIndicator(size: 28, label: '正在补全插图')
             : ContentPanel(
                 child: Center(
                   child: Column(
@@ -11164,7 +11129,7 @@ class _ReaderPageState extends State<ReaderPage>
         key: ValueKey('reader-paragraph-reveal-$index'),
         index: row - _chapterRevealFirst,
         animation: _chapterReveal,
-        placeholder: const LoadingSkeleton(layout: SkeletonLayout.reader),
+        placeholder: const AppLoadingIndicator(size: 48),
         child: prose,
       );
     }
@@ -11265,7 +11230,7 @@ class _ReaderPageState extends State<ReaderPage>
                               padding: EdgeInsets.symmetric(
                                 horizontal: prefs.leftMargin,
                               ),
-                              child: const ReaderSkeleton(),
+                              child: const ReaderLoading(),
                             )
                           : _scrollFailure(
                               _chapter,
@@ -11326,8 +11291,8 @@ class _ReaderPageState extends State<ReaderPage>
                         ? const SizedBox(height: 72, child: ReaderLoadingIndicator())
                         : const SizedBox(
                             height: 72,
-                            child: LoadingSkeleton(
-                              layout: SkeletonLayout.inline,
+                            child: AppLoadingIndicator(
+                              size: 18,
                               label: '正在接续章节',
                             ),
                           ),
@@ -11544,12 +11509,10 @@ class _ReaderPageState extends State<ReaderPage>
                       child: online && !ready && !failed
                           ? const ReaderLoadingIndicator()
                           : _paginated && !ready && !failed
-                          ? ReaderPageSkeleton(
+                          ? ReaderPageLoading(
                               title: _chapterLabel(chapterIndex),
                               padding: pagedPadding,
                               style: paragraphStyle,
-                              vertical: prefs.mode == ReaderMode.vertical,
-                              margin: prefs.bindingMargin,
                             )
                           : _paginated && ready
                           ? ReaderPagedView(

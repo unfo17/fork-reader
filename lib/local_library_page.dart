@@ -768,12 +768,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                               ),
                             ],
                             if (organization == null)
-                              BookCollectionSkeleton(
-                                rows: 2,
-                                grid: grid,
-                                gridDensity:
-                                    organization?.gridDensity ??
-                                    const BookGridDensity.auto(),
+                              BookCollectionLoading(
                                 label: _importProgress == null
                                     ? '正在整理本地书库'
                                     : '正在导入 ${_importProgress!.$1} / ${_importProgress!.$2} 本',
@@ -786,8 +781,11 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                                 style: const TextStyle(fontSize: 12),
                               ),
                               const SizedBox(
-                                height: 8,
-                                child: RefreshProgress(label: '正在导入书籍'),
+                                height: 24,
+                                child: AppLoadingIndicator(
+                                  size: 20,
+                                  label: '正在导入书籍',
+                                ),
                               ),
                             ],
                             if ((_error ?? widget.books.seriesError) !=
@@ -913,8 +911,8 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                           key: ValueKey(book.id),
                           index: index,
                           placeholder: grid
-                              ? const BookGridSkeleton()
-                              : const BookRowSkeleton(),
+                              ? const BookGridLoading()
+                              : const BookRowLoading(),
                           child: grid
                               ? BookGridTile(
                                   key: ValueKey('local-grid-book-${book.id}'),

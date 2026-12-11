@@ -528,8 +528,8 @@ class AppUpdatePage extends StatelessWidget {
                       if (service.checking) ...[
                         const SizedBox(height: 12),
                         const SizedBox(
-                          height: 16,
-                          child: RefreshProgress(label: '正在检查版本'),
+                          height: 24,
+                          child: AppLoadingIndicator(size: 20, label: '正在检查版本'),
                         ),
                       ] else if (service.checked && !available) ...[
                         const SizedBox(height: 12),

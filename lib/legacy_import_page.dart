@@ -106,10 +106,7 @@ class _LegacyImportPageState extends State<LegacyImportPage> {
                 padding: EdgeInsets.only(top: 20),
                 child: SizedBox(
                   height: 100,
-                  child: LoadingSkeleton(
-                    layout: SkeletonLayout.actions,
-                    label: '正在处理旧版记录',
-                  ),
+                  child: AppLoadingIndicator(size: 24, label: '正在处理旧版记录'),
                 ),
               ),
             FeatureError(_error),

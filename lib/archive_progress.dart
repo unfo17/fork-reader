@@ -1,9 +1,7 @@
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'app_ui.dart';
 
-/// A transfer occupies its action, never a second panel. The fine open ring
-/// measures real progress; the centre remains the stop target throughout.
+/// A transfer keeps its stop action in place while the indicator is visible.
 class ArchiveTransferButton extends StatefulWidget {
   const ArchiveTransferButton({
     super.key,
@@ -30,16 +28,11 @@ class ArchiveTransferButton extends StatefulWidget {
 class _ArchiveTransferButtonState extends State<ArchiveTransferButton>
     with TickerProviderStateMixin {
   late final _fill = AnimationController(vsync: this);
-  late final _turn = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1400),
-  );
   late final _finish = AnimationController(
     vsync: this,
     value: 1,
     duration: const Duration(milliseconds: 720),
   );
-  late final _paint = Listenable.merge([_fill, _turn, _finish]);
   bool get _still =>
       widget.reduceMotion || MediaQuery.disableAnimationsOf(context);
 
@@ -71,21 +64,12 @@ class _ArchiveTransferButtonState extends State<ArchiveTransferButton>
         curve: Curves.easeOutCubic,
       );
     }
-    // Only an actual unknown-duration operation rotates. Determinate transfers,
-    // queued jobs and completed/failed actions carry no idle animation.
-    if (widget.working && widget.value == null && !_still) {
-      if (!_turn.isAnimating) _turn.repeat();
-    } else {
-      _turn.stop();
-      _turn.value = 0;
-    }
     if (_still) _finish.value = 1;
   }
 
   @override
   void dispose() {
     _fill.dispose();
-    _turn.dispose();
     _finish.dispose();
     super.dispose();
   }
@@ -115,31 +99,61 @@ class _ArchiveTransferButtonState extends State<ArchiveTransferButton>
           child: RepaintBoundary(
             child: SizedBox.square(
               dimension: 30,
-              child: AnimatedBuilder(
-                animation: _finish,
-                builder: (context, icon) => CustomPaint(
-                  key: const ValueKey('archive-transfer-ring'),
-                  painter: _TransferMarkPainter(
-                    fill: _fill,
-                    turn: _turn,
-                    finish: _finish,
-                    repaint: _paint,
-                    ink: ink,
-                    working: widget.working,
-                    indeterminate: value == null,
-                    highContrast: MediaQuery.highContrastOf(context),
-                  ),
-                  child: Opacity(
-                    opacity: widget.working
-                        ? 0
-                        : Curves.easeOut.transform(
+              child: widget.working
+                  ? value == null
+                        ? AppLoadingIndicator(
+                            size: 28,
+                            label: widget.status ?? '正在传输',
+                            color: ink,
+                            reduceMotion: widget.reduceMotion,
+                          )
+                        : Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              SizedBox.square(
+                                dimension: 28,
+                                child: AnimatedBuilder(
+                                  animation: _fill,
+                                  builder: (context, _) =>
+                                      CircularProgressIndicator(
+                                        value: _fill.value,
+                                        color: ink,
+                                        backgroundColor: theme
+                                            .colorScheme
+                                            .surfaceContainerHighest,
+                                        strokeWidth: 2,
+                                        strokeCap: StrokeCap.round,
+                                        trackGap: 2,
+                                      ),
+                                ),
+                              ),
+                              SizedBox.square(
+                                dimension: 7,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: ink,
+                                    borderRadius: BorderRadius.circular(1.2),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          )
+                  : AnimatedBuilder(
+                      animation: _finish,
+                      builder: (context, icon) => CustomPaint(
+                        painter: _TransferCompletionPainter(
+                          finish: _finish,
+                          ink: ink,
+                        ),
+                        child: Opacity(
+                          opacity: Curves.easeOut.transform(
                             ((_finish.value - .65) / .35).clamp(0, 1),
                           ),
-                    child: icon,
-                  ),
-                ),
-                child: ArchiveIcon(widget.icon, size: 21, color: ink),
-              ),
+                          child: icon,
+                        ),
+                      ),
+                      child: ArchiveIcon(widget.icon, size: 21, color: ink),
+                    ),
             ),
           ),
         ),
@@ -148,72 +162,32 @@ class _ArchiveTransferButtonState extends State<ArchiveTransferButton>
   }
 }
 
-class _TransferMarkPainter extends CustomPainter {
-  _TransferMarkPainter({
-    required this.fill,
-    required this.turn,
-    required this.finish,
-    required Listenable repaint,
-    required this.ink,
-    required this.working,
-    required this.indeterminate,
-    required this.highContrast,
-  }) : super(repaint: repaint);
-  final Animation<double> fill, turn, finish;
+class _TransferCompletionPainter extends CustomPainter {
+  _TransferCompletionPainter({required this.finish, required this.ink})
+    : super(repaint: finish);
+  final Animation<double> finish;
   final Color ink;
-  final bool working, indeterminate, highContrast;
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (finish.value >= 1) return;
     final centre = size.center(Offset.zero);
+    final reveal = Curves.easeOut.transform((finish.value / .3).clamp(0, 1));
+    final fade = 1.0 - ((finish.value - .65) / .35).clamp(0, 1);
+    final path = Path()
+      ..moveTo(centre.dx - 5, centre.dy)
+      ..lineTo(centre.dx - 1.2, centre.dy + 3.8)
+      ..lineTo(centre.dx + 6, centre.dy - 4.5);
+    final metric = path.computeMetrics().single;
     final pen = Paint()
-      ..isAntiAlias = true
+      ..color = ink.withValues(alpha: fade)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.65
       ..strokeCap = StrokeCap.round;
-    if (working) {
-      final ring = Rect.fromCircle(center: centre, radius: 12.5);
-      const gap = .22;
-      const start = -math.pi / 2 + gap / 2;
-      const sweep = 2 * math.pi - gap;
-      pen.color = ink.withValues(alpha: highContrast ? .32 : .12);
-      canvas.drawArc(ring, start, sweep, false, pen);
-      pen.color = ink.withValues(alpha: .88);
-      if (indeterminate) {
-        canvas.drawArc(
-          ring,
-          start + turn.value * 2 * math.pi,
-          sweep * .23,
-          false,
-          pen,
-        );
-      } else if (fill.value > 0) {
-        canvas.drawArc(ring, start, sweep * fill.value, false, pen);
-      }
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromCenter(center: centre, width: 7, height: 7),
-          const Radius.circular(1.2),
-        ),
-        Paint()..color = ink.withValues(alpha: .88),
-      );
-    } else if (finish.value < 1) {
-      final reveal = Curves.easeOut.transform((finish.value / .3).clamp(0, 1));
-      final fade = 1.0 - ((finish.value - .65) / .35).clamp(0, 1);
-      final path = Path()
-        ..moveTo(centre.dx - 5, centre.dy)
-        ..lineTo(centre.dx - 1.2, centre.dy + 3.8)
-        ..lineTo(centre.dx + 6, centre.dy - 4.5);
-      final metric = path.computeMetrics().single;
-      pen.color = ink.withValues(alpha: fade);
-      canvas.drawPath(metric.extractPath(0, metric.length * reveal), pen);
-    }
+    canvas.drawPath(metric.extractPath(0, metric.length * reveal), pen);
   }
 
   @override
-  bool shouldRepaint(_TransferMarkPainter old) =>
-      old.ink != ink ||
-      old.working != working ||
-      old.indeterminate != indeterminate ||
-      old.highContrast != highContrast;
+  bool shouldRepaint(_TransferCompletionPainter old) =>
+      old.ink != ink || old.finish != finish;
 }

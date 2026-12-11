@@ -337,9 +337,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                           crossfade: true,
                           start: .2,
                           end: .75,
-                          placeholder: const LoadingSkeleton(
-                            layout: SkeletonLayout.actions,
-                          ),
+                          placeholder: const AppLoadingIndicator(size: 24),
                           child: JellyTapSurface(
                             key: const ValueKey('archive-shelf-open'),
                             // Opening from the cover, caption, or semantics

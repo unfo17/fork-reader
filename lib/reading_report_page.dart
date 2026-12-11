@@ -399,7 +399,7 @@ class _ReadingReportPageState extends State<ReadingReportPage> {
       title: '图片报告',
       code: 'READING / PERSONAL EDITION',
       child: options == null
-          ? const Center(child: CupertinoActivityIndicator())
+          ? const AppLoadingIndicator()
           : Align(
               alignment: Alignment.topCenter,
               child: ConstrainedBox(

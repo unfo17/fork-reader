@@ -388,20 +388,11 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
                         children: [
                           FeatureError(_feed.error),
                           if (_feed.loading)
-                            Column(
-                              children: [
-                                for (
-                                  var item = 0;
-                                  item < (_feed.items.isEmpty ? 3 : 1);
-                                  item++
-                                )
-                                  Padding(
-                                    padding: const EdgeInsets.only(bottom: 12),
-                                    child: ReviewCardSkeleton(
-                                      thread: widget.thread != null,
-                                    ),
-                                  ),
-                              ],
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: ReviewCardLoading(
+                                thread: widget.thread != null,
+                              ),
                             ),
                           if (_feed.error != null)
                             GlassTextButton(
@@ -443,7 +434,7 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
                       index: index,
                       placeholder: Padding(
                         padding: const EdgeInsets.only(bottom: 12),
-                        child: ReviewCardSkeleton(
+                        child: ReviewCardLoading(
                           thread: widget.thread != null,
                         ),
                       ),
@@ -510,8 +501,8 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
   );
 }
 
-class ReviewCardSkeleton extends StatelessWidget {
-  const ReviewCardSkeleton({super.key, this.thread = false});
+class ReviewCardLoading extends StatelessWidget {
+  const ReviewCardLoading({super.key, this.thread = false});
   final bool thread;
 
   @override
@@ -522,8 +513,8 @@ class ReviewCardSkeleton extends StatelessWidget {
             (thread ? 174 : 104) *
             (MediaQuery.textScalerOf(context).scale(14) / 14),
         width: double.infinity,
-        child: LoadingSkeleton(
-          layout: thread ? SkeletonLayout.reviewThread : SkeletonLayout.review,
+        child: AppLoadingIndicator(
+          size: 36,
           label: thread ? '正在读取正文与回复' : '正在读取书评',
         ),
       ),
@@ -721,10 +712,7 @@ class _ReviewComposerPageState extends State<ReviewComposerPage> {
           ),
           const SizedBox(height: 20),
           if (!_loaded)
-            const SizedBox(
-              height: 200,
-              child: LoadingSkeleton(layout: SkeletonLayout.reader),
-            )
+            const SizedBox(height: 200, child: AppLoadingIndicator(size: 48))
           else
             ContentPanel(
               child: Column(
@@ -777,10 +765,7 @@ class _ReviewComposerPageState extends State<ReviewComposerPage> {
                   if (_busy)
                     const SizedBox(
                       height: 64,
-                      child: LoadingSkeleton(
-                        layout: SkeletonLayout.actions,
-                        label: '正在发表',
-                      ),
+                      child: AppLoadingIndicator(size: 24, label: '正在发表'),
                     ),
                 ],
               ),

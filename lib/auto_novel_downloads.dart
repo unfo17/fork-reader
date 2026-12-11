@@ -190,12 +190,14 @@ class AutoNovelDownloadsState extends State<AutoNovelDownloads> {
                         ? CupertinoIcons.bookmark_fill
                         : CupertinoIcons.bookmark,
                     label: saved ? '管理官网收藏' : '官网收藏',
+                    loading: _updatingFavorite,
                     onPressed: _updatingFavorite ? null : _favorite,
                   ),
                 if (!widget.downloadInHeader && files.isNotEmpty)
                   BookSourceAction(
                     icon: CupertinoIcons.arrow_down_to_line,
                     label: _busy ? '正在下载…' : '下载 EPUB',
+                    loading: _busy,
                     onPressed: _busy ? null : openDownloads,
                   ),
                 BookSourceAction(

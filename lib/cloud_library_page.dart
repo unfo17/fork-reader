@@ -455,7 +455,7 @@ class _CloudConnectionPageState extends State<CloudConnectionPage> {
             ],
             const SizedBox(height: 20),
             if (_busy)
-              BookRowSkeleton(
+              BookRowLoading(
                 label: widget.syncConnection ? '正在保存同步连接' : '正在检查目录读取权限',
               ),
             if (_error != null)
@@ -790,7 +790,7 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                     if (_loading &&
                         _entries.isEmpty &&
                         _loadedFolder != _folders.last.id)
-                      const BookRowSkeleton(label: '正在读取网盘目录'),
+                      const BookRowLoading(label: '正在读取网盘目录'),
                     if (!_loading && _error == null && _entries.isEmpty)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 32),
@@ -904,7 +904,7 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (_loading && _entries.isNotEmpty)
-                      const BookRowSkeleton(label: '正在读取更多文件'),
+                      const BookRowLoading(label: '正在读取更多文件'),
                     if (!_loading && _next != null)
                       GlassTextButton(
                         onPressed: _importing ? null : () => _load(more: true),
