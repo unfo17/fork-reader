@@ -31,27 +31,29 @@ Future<void> showLocalBookActions(
   final action = await showGlassMenu<_LocalBookAction>(
     context: anchor,
     reduceMotion: library.reduceMotion,
-    builder: (menu) => Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        GlassMenuItem(
-          label: '移至分类',
-          icon: CupertinoIcons.folder,
-          onPressed: () => Navigator.pop(menu, _LocalBookAction.category),
-        ),
-        GlassMenuItem(
-          order: 1,
-          label: '书籍配置',
-          icon: CupertinoIcons.settings,
-          onPressed: () => Navigator.pop(menu, _LocalBookAction.edit),
-        ),
-        GlassMenuItem(
-          order: 2,
-          label: '删除书籍',
-          icon: CupertinoIcons.trash,
-          onPressed: () => Navigator.pop(menu, _LocalBookAction.delete),
-        ),
-      ],
+    builder: (menu) => ArchiveIconGroup(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GlassMenuItem(
+            label: '移至分类',
+            icon: CupertinoIcons.folder,
+            onPressed: () => Navigator.pop(menu, _LocalBookAction.category),
+          ),
+          GlassMenuItem(
+            order: 1,
+            label: '书籍配置',
+            icon: CupertinoIcons.settings,
+            onPressed: () => Navigator.pop(menu, _LocalBookAction.edit),
+          ),
+          GlassMenuItem(
+            order: 2,
+            label: '删除书籍',
+            icon: CupertinoIcons.trash,
+            onPressed: () => Navigator.pop(menu, _LocalBookAction.delete),
+          ),
+        ],
+      ),
     ),
   );
   if (action == null || !pageContext.mounted) return;

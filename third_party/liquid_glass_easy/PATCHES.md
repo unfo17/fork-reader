@@ -1,5 +1,11 @@
 # Wenku8 performance patch
 
+## 2026-12-11 — Lite glass updates from Liquid Glass Easy 5.2.0
+
+Lite glass clips its frost and tint to the same exact outline as its rim.
+On Impeller, a lite surface also shares the enclosing batch's backdrop when
+available. These upstream changes are backported to the vendored 5.0.0 renderer.
+
 ## 2026-10-26 — Specialize mathematically absent optics
 
 The Impeller lens selects `liquid_glass_unlit.frag` only for circular rounded

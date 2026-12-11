@@ -851,13 +851,8 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                                   ),
                             independent ? _shelfCategory(organization) : null,
                           )),
-                          books: featured
-                              .take(
-                                organization.shelfPreferences.featuredCount(
-                                  featured.length,
-                                ),
-                              )
-                              .toList(),
+                          books: featured,
+                          batchSize: organization.shelfPreferences.maximumBooks,
                           repeatFill: organization.shelfPreferences.repeatFill,
                           library: widget.state,
                           entry: ReadingEntry.local,

@@ -241,6 +241,14 @@ class ArchiveIconContact extends InheritedWidget {
       pressed != oldWidget.pressed || activation != oldWidget.activation;
 }
 
+/// Starts all of a menu's icon gestures once its foreground is fully visible.
+class ArchiveIconGroup extends InheritedWidget {
+  const ArchiveIconGroup({super.key, required super.child});
+
+  @override
+  bool updateShouldNotify(ArchiveIconGroup oldWidget) => false;
+}
+
 class ArchiveIconResponse extends StatefulWidget {
   const ArchiveIconResponse({
     super.key,
@@ -408,9 +416,10 @@ class ArchiveIcon extends Icon {
         .dependOnInheritedWidgetOfExactType<ArchiveIconContact>();
     // Keep the original drawing when a control has no dedicated vector art,
     // but let it respond to the same accepted action as the custom icons.
-    if (glyph == null && (icon == null || contact == null || !animate)) {
+    if (glyph == null && (icon == null || !animate)) {
       return super.build(context);
     }
+    final route = ModalRoute.of(context);
     final theme = IconTheme.of(context);
     final rawSize = size ?? theme.size ?? 24;
     final extent = (applyTextScaling ?? theme.applyTextScaling ?? false)
@@ -441,7 +450,13 @@ class ArchiveIcon extends Icon {
               trigger: (trigger, contact?.activation ?? 0),
               pageAnimation:
                   ArchiveMotionScope.maybeOf(context)?.animation ??
-                  ModalRoute.of(context)?.animation,
+                  route?.animation,
+              routeAnimation: route?.animation,
+              coveringAnimation: route?.secondaryAnimation,
+              grouped:
+                  context
+                      .dependOnInheritedWidgetOfExactType<ArchiveIconGroup>() !=
+                  null,
               visible:
                   TickerMode.valuesOf(context).enabled &&
                   ModalRoute.isCurrentOf(context) != false,
@@ -477,6 +492,9 @@ class _ArchiveGlyph extends StatefulWidget {
     required this.ambient,
     required this.trigger,
     required this.pageAnimation,
+    required this.routeAnimation,
+    required this.coveringAnimation,
+    required this.grouped,
     required this.visible,
     required this.still,
     required this.contrast,
@@ -489,7 +507,8 @@ class _ArchiveGlyph extends StatefulWidget {
   final Color color;
   final bool active, pressed, ambient, visible, still, contrast, mirrored;
   final Object? trigger;
-  final Animation<double>? pageAnimation;
+  final Animation<double>? pageAnimation, routeAnimation, coveringAnimation;
+  final bool grouped;
   final BlendMode blendMode;
   final double size;
   @override
@@ -585,7 +604,9 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
   bool get _still =>
       widget.still ||
       !_foreground ||
-      (!widget.visible && !_finishVisibleGesture);
+      (!widget.visible &&
+          !_finishVisibleGesture &&
+          widget.routeAnimation?.status != AnimationStatus.reverse);
   bool get _ambientAllowed => widget.ambient && widget.visible && !_still;
 
   bool _entryCurrent(int ticket) =>
@@ -604,6 +625,8 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
     _foreground = state == null || state == AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
     _listenToPage(widget.pageAnimation);
+    widget.routeAnimation?.addStatusListener(_routeChanged);
+    widget.coveringAnimation?.addStatusListener(_coveringRouteChanged);
     _queueEntrance(fromMount: true);
   }
 
@@ -617,12 +640,35 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
     _pageStatus = status;
     // The shared header survives tab switches. Only a new page entry resets
     // this clock; ordinary rebuilds and animation frames do not replay icons.
-    if ((previous == AnimationStatus.completed &&
-            (status == AnimationStatus.forward ||
-                status == AnimationStatus.dismissed)) ||
+    if ((status == AnimationStatus.forward && previous != status) ||
         (status == AnimationStatus.completed && _entryAfterTransition)) {
       _queueEntrance();
     }
+  }
+
+  void _routeChanged(AnimationStatus status) {
+    if (status == AnimationStatus.reverse &&
+        !_still &&
+        _visibleBounds() != null) {
+      _entryAfterTransition = false;
+      _finishVisibleGesture = true;
+      _replay();
+    } else if (widget.routeAnimation != widget.pageAnimation &&
+        (status == AnimationStatus.forward ||
+            (status == AnimationStatus.completed && _entryAfterTransition))) {
+      _queueEntrance();
+    }
+  }
+
+  void _coveringRouteChanged(AnimationStatus status) {
+    if (status != AnimationStatus.dismissed) return;
+    // Some route transitions expose a snapshot of the retained page while its
+    // tickers are still muted. Wait until the live page replaces that snapshot.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.visible && !_still && _visibleBounds() != null) {
+        _queueEntrance();
+      }
+    });
   }
 
   Rect? _visibleBounds() {
@@ -654,7 +700,18 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
 
   void _queueEntrance({bool fromMount = false}) {
     _entryAfterTransition = false;
-    if (_still || !widget.visible || widget.fallback != null) return;
+    if (_still || !widget.visible) return;
+    final transitioning =
+        widget.pageAnimation?.status == AnimationStatus.forward ||
+        widget.routeAnimation?.status == AnimationStatus.forward;
+    if (widget.grouped && transitioning) {
+      _entryAfterTransition = true;
+      return;
+    }
+    if (widget.grouped) {
+      _replay();
+      return;
+    }
     // Start at the rest pose in this frame. Layout verifies visibility before
     // any moving frame is painted, while the clock stays aligned with the
     // route/tab animation rather than starting one frame behind it.
@@ -669,10 +726,10 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
         _scrolledPositions[position] = true;
       }
       if (fromMount &&
+          !transitioning &&
           position != null &&
           (position.isScrollingNotifier.value ||
-              (_scrolledPositions[position] == true &&
-                  widget.pageAnimation?.status != AnimationStatus.forward))) {
+              _scrolledPositions[position] == true)) {
         // Lazy rows created by dragging, a wheel or jumpTo are not a page
         // entrance. Existing visible rows still greet when their tab returns.
         setState(_settle);
@@ -682,8 +739,7 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
       if (bounds == null) {
         setState(() {
           _settle();
-          _entryAfterTransition =
-              widget.pageAnimation?.status == AnimationStatus.forward;
+          _entryAfterTransition = transitioning;
         });
         return;
       }
@@ -768,6 +824,14 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
       oldWidget.pageAnimation?.removeStatusListener(_pageChanged);
       _listenToPage(widget.pageAnimation);
     }
+    if (oldWidget.routeAnimation != widget.routeAnimation) {
+      oldWidget.routeAnimation?.removeStatusListener(_routeChanged);
+      widget.routeAnimation?.addStatusListener(_routeChanged);
+    }
+    if (oldWidget.coveringAnimation != widget.coveringAnimation) {
+      oldWidget.coveringAnimation?.removeStatusListener(_coveringRouteChanged);
+      widget.coveringAnimation?.addStatusListener(_coveringRouteChanged);
+    }
     final changed =
         oldWidget.symbol != widget.symbol || oldWidget.active != widget.active;
     if (changed) {
@@ -811,6 +875,8 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
   void dispose() {
     _ambientTimer?.cancel();
     widget.pageAnimation?.removeStatusListener(_pageChanged);
+    widget.routeAnimation?.removeStatusListener(_routeChanged);
+    widget.coveringAnimation?.removeStatusListener(_coveringRouteChanged);
     WidgetsBinding.instance.removeObserver(this);
     _gesture.removeStatusListener(_gestureStatus);
     _change.dispose();

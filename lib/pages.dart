@@ -1339,14 +1339,18 @@ class DiscoverPage extends StatelessWidget {
                           key: ValueKey((
                             'archive-files',
                             mode,
-                            featured
-                                .take(featuredCount)
-                                .map((book) => book.id)
-                                .join(','),
+                            feed,
+                            _autoNovel?.catalogue,
+                            feed?.sort,
+                            feed?.publication,
+                            feed?.tags.join(','),
                           )),
-                          books: featured
-                              .take(featuredCount)
-                              .toList(growable: false),
+                          books: featured,
+                          batchSize:
+                              state.discoveryShelfPreferences.maximumBooks,
+                          loadMore: feed?.hasMore == true && feed?.error == null
+                              ? feed!.loadMore
+                              : null,
                           library: state,
                           repeatFill:
                               state.discoveryShelfPreferences.repeatFill,
@@ -2253,6 +2257,8 @@ class _ShelfPageState extends State<ShelfPage>
   Map<String, String>? _shelfCategoryCache;
   String? _projectionQuery;
   String? _previewKey;
+  Object? _previewScope;
+  int _previewLimit = 0;
   Future<List<Novel>>? _previewRequest;
   final _query = TextEditingController();
   bool _standaloneSearch = false;
@@ -2429,57 +2435,89 @@ class _ShelfPageState extends State<ShelfPage>
   }
 
   Widget _preview(List<int> ids) {
-    Widget carousel(List<Novel> books) => ArchiveFileCarousel(
-      key: ValueKey((
-        'bookshelf-preview',
-        books.map((book) => book.id).join(','),
-        state.shelfContent.followCollection
-            ? (
-                state.shelfSort,
-                state.shelfFilter,
-                state.organization.shelfSelected,
-                _query.text,
-              )
-            : state.shelfContent.record,
-      )),
-      books: books,
-      library: state,
-      entry: ReadingEntry.shelf,
-      reduceMotion: state.reduceMotion,
-      animateEntrance: true,
-      repeatFill: state.shelfPreferences.repeatFill,
-      sourceLabel: state.combinedShelf
-          ? (book) => bookshelfSource(book.id, _offline)
-          : null,
-      onOpen: (book, tag) => openDetail(
-        context,
-        book,
-        state,
-        widget.repository,
-        coverHeroTag: tag,
-        fromCache: _cacheOnly,
-        entry: ReadingEntry.shelf,
-      ),
+    final scope = (
+      _cacheOnly,
+      state.combinedShelf,
+      state.shelfContent.followCollection
+          ? (
+              state.shelfSort,
+              state.shelfFilter,
+              state.shelfSourceFilter,
+              state.organization.shelfSelected,
+              _query.text,
+            )
+          : (state.shelfContent.record, _shelfContentCategory),
     );
-    final known = [for (final id in ids) ?_known(id)];
-    final ready = known.length == ids.length;
-    final key = ids.join(',');
+    final batch = state.shelfPreferences.maximumBooks;
+    if (_previewScope != scope) {
+      _previewScope = scope;
+      _previewLimit = batch;
+      _previewKey = null;
+    }
+    final pending = ids.take(_previewLimit).toList(growable: false);
+    final known = {
+      for (final id in pending)
+        if (_known(id) case final book?) id: book,
+    };
+    final ready = known.length == pending.length;
+    final key = pending.join(',');
     if (!ready && _previewKey != key) {
       _previewKey = key;
-      _previewRequest = _resolvePreview(ids);
+      _previewRequest = _resolvePreview(
+        pending.where((id) => !known.containsKey(id)).toList(),
+      );
     }
     return FutureBuilder<List<Novel>>(
-      // Keep the same parent for resolved and asynchronously resolved books.
-      // Reparenting the carousel on a later rebuild loses its Hero identity.
-      key: const ValueKey('shelf-preview-state'),
+      key: ValueKey(('shelf-preview-state', scope)),
       future: ready ? null : _previewRequest,
-      initialData: ready ? known : null,
       builder: (context, snapshot) {
-        if (!ready && snapshot.connectionState != ConnectionState.done) {
+        final resolved = {
+          for (final book in snapshot.data ?? const <Novel>[]) book.id: book,
+          ...known,
+        };
+        final books = [
+          for (final id in pending)
+            if (resolved[id] case final book?) book,
+        ];
+        final waiting =
+            !ready && snapshot.connectionState != ConnectionState.done;
+        if (books.isNotEmpty) {
+          return ArchiveFileCarousel(
+            key: const ValueKey('bookshelf-preview'),
+            books: books,
+            batchSize: batch,
+            loadMore: pending.length < ids.length || waiting
+                ? () async {
+                    if (waiting) await _previewRequest;
+                    if (pending.length < ids.length &&
+                        mounted &&
+                        _previewScope == scope) {
+                      setState(() => _previewLimit += batch);
+                    }
+                  }
+                : null,
+            library: state,
+            entry: ReadingEntry.shelf,
+            reduceMotion: state.reduceMotion,
+            animateEntrance: true,
+            repeatFill: state.shelfPreferences.repeatFill,
+            sourceLabel: state.combinedShelf
+                ? (book) => bookshelfSource(book.id, _offline)
+                : null,
+            onOpen: (book, tag) => openDetail(
+              context,
+              book,
+              state,
+              widget.repository,
+              coverHeroTag: tag,
+              fromCache: _cacheOnly,
+              entry: ReadingEntry.shelf,
+            ),
+          );
+        }
+        if (waiting) {
           return const ArchiveShelfSkeleton();
         }
-        final books = ready ? known : snapshot.data ?? const <Novel>[];
-        if (books.isNotEmpty) return carousel(books);
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 28),
           child: Column(
@@ -2488,7 +2526,7 @@ class _ShelfPageState extends State<ShelfPage>
               const SizedBox(height: 12),
               GlassTextButton(
                 onPressed: () => setState(() {
-                  for (final id in ids) {
+                  for (final id in pending) {
                     if (_known(id) == null) _requests.remove(id);
                   }
                   _previewKey = null;
