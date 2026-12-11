@@ -411,25 +411,35 @@ class _NovalPieBookActionsState extends State<NovalPieBookActions> {
   @override
   Widget build(BuildContext context) => Wrap(
     spacing: 10,
-    runSpacing: 10,
+    runSpacing: 4,
+    crossAxisAlignment: WrapCrossAlignment.center,
     children: [
-      GlassTextButton(
+      BookSourceAction(
+        icon: _favorite == true
+            ? CupertinoIcons.bookmark_fill
+            : CupertinoIcons.bookmark,
+        label: _favorite == true ? '取消官网收藏' : '官网收藏',
         onPressed: _busy || _favorite == null ? null : _toggle,
-        child: AppText(_favorite == true ? '取消官网收藏' : '加入官网收藏'),
       ),
-      GlassTextButton(onPressed: _site, child: const AppText('官网详情')),
-      GlassTextButton(
+      BookSourceAction(
         key: const ValueKey('novalpie-download-epub'),
+        icon: CupertinoIcons.arrow_down_to_line,
+        label: '下载 EPUB',
         onPressed: widget.source.canExport(widget.bookId)
             ? widget.onDownload
             : null,
-        child: const AppText('下载 EPUB'),
+      ),
+      BookSourceAction(
+        icon: CupertinoIcons.globe,
+        label: '查看官网',
+        onPressed: _site,
       ),
       if (widget.onReviews != null)
-        GlassTextButton(
+        BookSourceAction(
           key: const ValueKey('novalpie-reviews'),
+          icon: CupertinoIcons.text_bubble,
+          label: '评论',
           onPressed: widget.onReviews,
-          child: const AppText('评论'),
         ),
     ],
   );

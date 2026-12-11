@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'app_ui.dart';
 import 'app_interactions.dart';
+import 'archive_feature_ui.dart' show BookSourceAction;
 import 'auto_novel_repository.dart';
 import 'catalog.dart';
 import 'local_books.dart';
@@ -184,7 +185,7 @@ class AutoNovelDownloadsState extends State<AutoNovelDownloads> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 if (account != null)
-                  _SourceAction(
+                  BookSourceAction(
                     icon: saved
                         ? CupertinoIcons.bookmark_fill
                         : CupertinoIcons.bookmark,
@@ -192,18 +193,18 @@ class AutoNovelDownloadsState extends State<AutoNovelDownloads> {
                     onPressed: _updatingFavorite ? null : _favorite,
                   ),
                 if (!widget.downloadInHeader && files.isNotEmpty)
-                  _SourceAction(
+                  BookSourceAction(
                     icon: CupertinoIcons.arrow_down_to_line,
                     label: _busy ? '正在下载…' : '下载 EPUB',
                     onPressed: _busy ? null : openDownloads,
                   ),
-                _SourceAction(
+                BookSourceAction(
                   icon: CupertinoIcons.globe,
                   label: '查看官网',
                   onPressed: _openWebsite,
                 ),
                 if (widget.onReviews != null)
-                  _SourceAction(
+                  BookSourceAction(
                     icon: CupertinoIcons.text_bubble,
                     label: '评论',
                     onPressed: widget.onReviews,
@@ -219,38 +220,6 @@ class AutoNovelDownloadsState extends State<AutoNovelDownloads> {
       ],
     );
   }
-}
-
-class _SourceAction extends StatelessWidget {
-  const _SourceAction({
-    required this.icon,
-    required this.label,
-    required this.onPressed,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) => GlassTextButton(
-    compact: true,
-    onPressed: onPressed,
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Builder(
-          builder: (context) => ArchiveIcon(
-            icon,
-            size: 16,
-            color: DefaultTextStyle.of(context).style.color,
-          ),
-        ),
-        const SizedBox(width: 6),
-        Flexible(child: AppText(label)),
-      ],
-    ),
-  );
 }
 
 class _EpubOptions extends StatefulWidget {
@@ -379,13 +348,13 @@ class _EpubOptionsState extends State<_EpubOptions> {
         spacing: 10,
         runSpacing: 4,
         children: [
-          _SourceAction(
+          BookSourceAction(
             icon: CupertinoIcons.arrow_down_to_line,
             label: '开始下载',
             onPressed: _canConfirm ? () => _confirm(read: false) : null,
           ),
           if (widget.allowRead)
-            _SourceAction(
+            BookSourceAction(
               icon: CupertinoIcons.play_fill,
               label: '下载并阅读',
               onPressed: _canConfirm ? () => _confirm(read: true) : null,
