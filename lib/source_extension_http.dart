@@ -59,12 +59,24 @@ Future<Uint8List> fetchSourceBytes(Uri url, int byteLimit) async {
         addresses.any((address) => !_publicAddress(address))) {
       throw const FormatException('书源地址未解析到公网');
     }
-    // Connect to a vetted IP; HttpClient still negotiates TLS for the hostname.
+    // Connect to a vetted IP and verify TLS against the original hostname.
     final address = addresses.firstWhere(
       (value) => value.type == InternetAddressType.IPv4,
       orElse: () => addresses.first,
     );
-    return Socket.startConnect(address, uri.port);
+    final connection = await Socket.startConnect(address, uri.port);
+    Socket? connected;
+    final secure = connection.socket.then((socket) {
+      connected = socket;
+      return SecureSocket.secure(socket, host: uri.host);
+    });
+    return ConnectionTask.fromSocket(secure, () {
+      if (connected case final socket?) {
+        socket.destroy();
+      } else {
+        connection.cancel();
+      }
+    });
   };
   try {
     return await (() async {
