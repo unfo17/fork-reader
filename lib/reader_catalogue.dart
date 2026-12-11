@@ -47,6 +47,7 @@ class ReaderCatalogue extends StatefulWidget {
     this.initialReversed = false,
     this.onOrderChanged,
     this.reduceMotion = false,
+    this.titleForChapter,
   });
   final Novel novel;
   final int currentChapter;
@@ -58,6 +59,7 @@ class ReaderCatalogue extends StatefulWidget {
   final bool initialReversed;
   final ValueChanged<bool>? onOrderChanged;
   final bool reduceMotion;
+  final String Function(int chapter)? titleForChapter;
 
   @override
   State<ReaderCatalogue> createState() => _ReaderCatalogueState();
@@ -435,7 +437,7 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
                     left: directoryTitleIndent(_layout.depthOf(index)),
                   ),
                   child: AppText(
-                    entry.title,
+                    widget.titleForChapter?.call(entry.chapter) ?? entry.title,
                     style: const TextStyle(fontSize: 14, height: 1.45),
                   ),
                 ),

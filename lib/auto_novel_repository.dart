@@ -14,6 +14,7 @@ import 'novalpie_session.dart';
 import 'novelia_session.dart';
 import 'reader_rich_content.dart';
 import 'tag_catalogue.dart';
+import 'wenku_reviews.dart';
 
 enum AutoNovelCatalogue {
   web('网络小说'),
@@ -90,10 +91,11 @@ class AutoNovelRepository extends NovelRepository {
   static const _idStart = 0x40000000;
   static const _idEnd = 0x60000000;
   static const _bilingualChapterRevision = 'auto-novel-reader-v1';
-  static const chapterRevision = 'auto-novel-reader-v2';
+  static const chapterRevision = 'auto-novel-reader-v3';
   static const _legacy = LegacyWenkuRepository();
   static const _providers = 'syosetu,kakuyomu,hameln,novelup,pixiv,alphapolis';
   static const _translators = ['sakura', 'gpt', 'youdao'];
+  static final _forum = Uri.https('forum.novelia.cc');
   final SharedPreferences _preferences;
   final Uri _endpoint;
   final NoveliaSession session;
@@ -254,8 +256,11 @@ class AutoNovelRepository extends NovelRepository {
     Future<T> Function(HttpClientResponse response) read, {
     String method = 'GET',
     bool authenticated = false,
+    Uri? authority,
+    Map<String, Object>? body,
   }) async {
-    if (uri.origin != _endpoint.origin || uri.userInfo.isNotEmpty) {
+    final origin = (authority ?? _endpoint).origin;
+    if (uri.origin != origin || uri.userInfo.isNotEmpty) {
       throw const FormatException('机翻机器人请求地址无效');
     }
     var token = await session.tokenForRequest();
@@ -272,13 +277,17 @@ class AutoNovelRepository extends NovelRepository {
         if (token != null && uri.path.startsWith('/api/')) {
           request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
         }
+        if (body != null) {
+          request.headers.contentType = ContentType.json;
+          request.write(jsonEncode(body));
+        }
         final response = await request.close().timeout(
           const Duration(seconds: 60),
         );
         final location = response.headers.value(HttpHeaders.locationHeader);
         if (method == 'GET' && response.isRedirect && location != null) {
           final target = uri.resolve(location);
-          if (target.origin != _endpoint.origin || target.userInfo.isNotEmpty) {
+          if (target.origin != origin || target.userInfo.isNotEmpty) {
             throw const FormatException('下载地址已变更，请到官网查看');
           }
           await response.drain<void>().timeout(const Duration(seconds: 15));
@@ -327,6 +336,78 @@ class AutoNovelRepository extends NovelRepository {
         .timeout(const Duration(seconds: 30));
     return jsonDecode(text) as Map<String, dynamic>;
   });
+
+  OnlineReviewSource bookReviews(int bookId) {
+    final key = _keys[bookId]!;
+    final subject = key.provider == 'wenku'
+        ? 'wenku-${key.id}'
+        : 'web-${key.provider}-${key.id}';
+    final path = ['api', 'v1', 'external', 'comment', 'novel', subject];
+    final roots = <int, WenkuReview>{};
+    return OnlineReviewSource(
+      accountName: () => session.account.value,
+      read: (id, page, replies) async {
+        final pageSize = replies ? 20 : 10;
+        final uri = _forum.replace(
+          pathSegments: [
+            ...path,
+            if (replies) ...['$id', 'reply'],
+          ],
+          queryParameters: {'page': '$page', 'page_size': '$pageSize'},
+        );
+        final result = await _request(
+          uri,
+          (response) async => jsonDecode(
+            await utf8.decoder
+                .bind(response)
+                .join()
+                .timeout(const Duration(seconds: 30)),
+          ),
+          authority: _forum,
+        );
+        if (result is! Map ||
+            result['items'] is! List ||
+            result['total'] is! int) {
+          throw const FormatException('机翻机器人未返回评论列表');
+        }
+        final items = [
+          for (final row in (result['items'] as List).whereType<Map>())
+            if (row['id'] is int &&
+                row['authorBlocked'] != true &&
+                row['status'] == 0)
+              WenkuReview(
+                id: row['id'] as int,
+                userId: row['authorId'] as int? ?? 0,
+                user: _text(row['authorUsername']),
+                title: '',
+                content: _text(row['content']),
+                timestamp: _text(row['createdAt']),
+                replies: row['replyCount'] as int? ?? 0,
+              ),
+        ];
+        if (!replies) {
+          for (final item in items) {
+            roots[item.id] = item;
+          }
+        } else if (page == 1) {
+          if (roots[id] case final root?) items.insert(0, root);
+        }
+        return WenkuReviewPage(
+          items,
+          ((result['total'] as int) / pageSize).ceil(),
+        );
+      },
+      publish: (content, replyTo) => _request<void>(
+        _forum.replace(pathSegments: path),
+        (response) =>
+            response.drain<void>().timeout(const Duration(seconds: 15)),
+        authority: _forum,
+        method: 'POST',
+        authenticated: true,
+        body: {'content': content, if (replyTo != null) 'rootId': replyTo},
+      ),
+    );
+  }
 
   static String _text(Object? value) => value is String ? value.trim() : '';
   static String _prefer(Object? translated, Object? original) =>
@@ -613,21 +694,29 @@ class AutoNovelRepository extends NovelRepository {
     final translated = [
       for (final engine in _translators) _array(data['${engine}Paragraphs']),
     ];
-    final count = [
-      original.length,
-      ...translated.map((items) => items.length),
-    ].reduce((a, b) => a > b ? a : b);
-    final paragraphs = [
-      for (var i = 0; i < count; i++)
-        translated
-                .where(
-                  (items) =>
-                      items.length == count && _text(items[i]).isNotEmpty,
-                )
-                .map((items) => _text(items[i]))
-                .firstOrNull ??
-            (i < original.length ? _text(original[i]) : ''),
-    ];
+    final count = original.isNotEmpty
+        ? original.length
+        : translated
+              .map((items) => items.length)
+              .reduce((a, b) => a > b ? a : b);
+    final aligned = translated.where((items) => items.length == count).toList();
+    final paragraphs = <String>[];
+    final formats = <int, ReaderRichParagraph>{};
+    for (var i = 0; i < count; i++) {
+      final chinese = aligned
+          .map((items) => _text(items[i]))
+          .where((text) => text.isNotEmpty)
+          .firstOrNull;
+      final source = i < original.length ? _text(original[i]) : '';
+      for (final text in (chinese ?? source).split('\n\n')) {
+        if (chinese == null && text.isNotEmpty) {
+          formats[paragraphs.length] = const ReaderRichParagraph(
+            language: 'ja',
+          );
+        }
+        paragraphs.add(text);
+      }
+    }
     if (paragraphs.every((value) => value.isEmpty)) {
       throw const FormatException('机翻机器人暂未提供此章节正文');
     }
@@ -638,7 +727,7 @@ class AutoNovelRepository extends NovelRepository {
       data['titleZh'],
     ).replaceAll(RegExp(r'\s+'), ' ');
     return ReaderRichBody.withHeadings(
-      paragraphs.join('\n\n').split('\n\n'),
+      paragraphs,
       headings: {
         if (translatedTitle.isNotEmpty)
           translatedTitle: 'zh'
@@ -646,6 +735,7 @@ class AutoNovelRepository extends NovelRepository {
           originalTitle: 'ja',
       },
       alternateHeading: originalTitle,
+      formats: formats,
       revision: chapterRevision,
     ).encode();
   }

@@ -510,6 +510,31 @@ class NovalPieSession implements NovalPieClient {
   Future<dynamic> get(String path, [Map<String, String>? query]) =>
       _run((browser) => _request(browser, path, query: query));
 
+  Future<void> postComment({
+    required int book,
+    required String content,
+    int? chapter,
+    int? replyTo,
+  }) => _run((browser) async {
+    if (account.value == null) throw const FormatException('请先登录 NovalPie');
+    final result = await _request(
+      browser,
+      replyTo == null ? '/comments' : '/comments/$replyTo/replies',
+      method: 'POST',
+      body: {
+        'content': content,
+        if (replyTo == null) ...{
+          'type': chapter == null ? 'book' : 'chapter',
+          'book_id': book,
+          if (chapter != null) 'chapter_id': chapter,
+        },
+      },
+    );
+    if (result is Map && result['success'] == false) {
+      throw const FormatException('NovalPie 未能发表评论，请稍后重试');
+    }
+  });
+
   @override
   Future<void> favorite(int book, String type, bool selected) =>
       _run((browser) async {

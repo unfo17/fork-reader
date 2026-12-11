@@ -20,6 +20,7 @@ class AutoNovelDownloads extends StatefulWidget {
     required this.downloadInHeader,
     required this.reduceMotion,
     required this.onRead,
+    this.onReviews,
   });
 
   final Novel novel;
@@ -28,6 +29,7 @@ class AutoNovelDownloads extends StatefulWidget {
   final bool downloadInHeader;
   final bool reduceMotion;
   final ValueChanged<Novel> onRead;
+  final VoidCallback? onReviews;
 
   @override
   AutoNovelDownloadsState createState() => AutoNovelDownloadsState();
@@ -200,6 +202,12 @@ class AutoNovelDownloadsState extends State<AutoNovelDownloads> {
                   label: '查看官网',
                   onPressed: _openWebsite,
                 ),
+                if (widget.onReviews != null)
+                  _SourceAction(
+                    icon: CupertinoIcons.text_bubble,
+                    label: '评论',
+                    onPressed: widget.onReviews,
+                  ),
               ],
             );
           },

@@ -5,6 +5,7 @@ import 'book_search.dart';
 import 'catalog.dart';
 import 'novalpie_session.dart';
 import 'reader_rich_content.dart';
+import 'wenku_reviews.dart';
 
 class NovalPieRepository {
   NovalPieRepository(this.client);
@@ -13,8 +14,9 @@ class NovalPieRepository {
   static const _baseId = 0x20000000;
   static const _endId = 0x40000000;
   static const _pageSize = 20;
-  static const chapterRevision = 'novalpie-reader-v2';
+  static const chapterRevision = 'novalpie-reader-v3';
   final _details = <int, Novel>{};
+  final _chapterTranslations = <int, Map<int, String>>{};
   final _canExport = <int, bool>{};
   final _favoriteTypes = <int, String>{};
 
@@ -115,11 +117,25 @@ class NovalPieRepository {
     final book = _book(metadata, expected: numeric);
     if (book == null) throw const FormatException('NovalPie 图书不存在');
     final chapters = <NovelChapter>[];
+    final translations = <int, String>{};
     final seen = <int>{};
     for (final entry in (entries['chapters'] as List).whereType<Map>()) {
       final chapterId = _integer(entry['id'] ?? entry['chapter_id']);
       if (chapterId == null || chapterId <= 0 || !seen.add(chapterId)) continue;
-      final title = _firstText([entry['title'], entry['chapter_title']]);
+      final translated = _firstText([
+        entry['titleZh'],
+        entry['title_zh'],
+        entry['translatedTitle'],
+        entry['translated_title'],
+      ]);
+      if (translated.isNotEmpty) translations[chapterId] = translated;
+      final title = _firstText([
+        translated,
+        entry['title'],
+        entry['chapter_title'],
+        entry['titleJp'],
+        entry['title_jp'],
+      ]);
       chapters.add(
         NovelChapter(
           title.isEmpty
@@ -130,6 +146,7 @@ class NovalPieRepository {
         ),
       );
     }
+    _chapterTranslations[id] = translations;
     _canExport[id] = metadata['allowDownload'] == true;
     final platform = _text(metadata['platform']);
     _favoriteTypes[id] = platform.isEmpty ? 'novel' : platform;
@@ -146,12 +163,84 @@ class NovalPieRepository {
     );
     if (paragraphs.isEmpty) throw const FormatException('NovalPie 暂未提供本章正文');
     final body = cleanCachedChapter(paragraphs.join('\n\n')).split('\n\n');
+    final translated = _chapterTranslations[id]?[chapter.id];
+    final title = translated ?? heading;
     return ReaderRichBody.withHeadings(
       body,
-      headings: {if (heading != null) heading: ''},
+      headings: {if (title != null) title: translated == null ? '' : 'zh'},
+      alternateHeading: heading,
       revision: chapterRevision,
     ).encode();
   }
+
+  OnlineReviewSource reviews(int id, {int? chapterId}) {
+    final book = _siteId(id);
+    final session = client is NovalPieSession
+        ? client as NovalPieSession
+        : null;
+    final rootPages = <int, int>{};
+    return OnlineReviewSource(
+      chapterId: chapterId,
+      accountName: () => session?.account.value,
+      read: (rootId, page, replies) async {
+        final rootPage = replies ? rootPages[rootId] ?? 1 : page;
+        final result = _unwrap(
+          await client.get('/comments', {
+            'type': chapterId == null ? 'book' : 'chapter',
+            'book_id': '$book',
+            if (chapterId != null) 'chapter_id': '$chapterId',
+            'page': '$rootPage',
+            'limit': '10',
+          }),
+        );
+        if (result is! Map || result['comments'] is! List) {
+          throw const FormatException('NovalPie 未返回评论列表');
+        }
+        final rows = (result['comments'] as List).whereType<Map>();
+        if (replies) {
+          final root = rows
+              .where((row) => _integer(row['id']) == rootId)
+              .firstOrNull;
+          if (root == null) throw const FormatException('评论列表已更新，请返回刷新');
+          return WenkuReviewPage([
+            _review(root, rootId),
+            if (root['replies'] case final List children)
+              for (final row in children.whereType<Map>())
+                if (_integer(row['id']) case final int id) _review(row, id),
+          ], 1);
+        }
+        final items = [
+          for (final row in rows)
+            if (_integer(row['id']) case final int id) _review(row, id),
+        ];
+        for (final item in items) {
+          rootPages[item.id] = page;
+        }
+        final pagination = result['pagination'];
+        final pages = pagination is Map ? _integer(pagination['pages']) : null;
+        return WenkuReviewPage(items, pages ?? page);
+      },
+      publish: (content, replyTo) {
+        if (session == null) throw const FormatException('请先登录 NovalPie');
+        return session.postComment(
+          book: book,
+          chapter: chapterId,
+          content: content,
+          replyTo: replyTo,
+        );
+      },
+    );
+  }
+
+  static WenkuReview _review(Map row, int id) => WenkuReview(
+    id: id,
+    userId: _integer(row['authorId']) ?? 0,
+    user: _text(row['authorName']),
+    title: '',
+    content: _text(row['content']),
+    timestamp: _text(row['createdAt']),
+    replies: _integer(row['replyCount']) ?? 0,
+  );
 
   Future<bool> favoriteStatus(int id) async {
     final data = _unwrap(

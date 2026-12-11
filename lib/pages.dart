@@ -123,6 +123,7 @@ import 'route_identity.dart';
 import 'feature_pages.dart';
 import 'wenku_features.dart';
 import 'review_pages.dart';
+import 'wenku_reviews.dart';
 import 'updates/release_notices.dart' show appDisplayName;
 
 export 'app_ui.dart' show sectionHeader;
@@ -4281,6 +4282,9 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                         books: online.books,
                                         downloadInHeader: !_canCacheChapters,
                                         reduceMotion: _reduceMotion,
+                                        onReviews: () => _openBookReviews(
+                                          online.source.bookReviews(novel.id),
+                                        ),
                                         onRead: (book) => unawaited(
                                           pushNovelPage<void>(
                                             context,
@@ -4303,9 +4307,14 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                         source: online.source,
                                         bookId: novel.id,
                                         onDownload: _openNovalPieDownload,
+                                        onReviews: () => _openBookReviews(
+                                          online.source.reviews(novel.id),
+                                        ),
                                       ),
                                     ),
                                   if (!isLocalBook(novel.id) &&
+                                      !AutoNovelRepository.isBookId(novel.id) &&
+                                      !NovalPieRepository.isBookId(novel.id) &&
                                       WenkuFeaturesScope.maybeOf(context) !=
                                           null)
                                     Padding(
@@ -5317,6 +5326,20 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       ],
     );
   }
+
+  void _openBookReviews(OnlineReviewSource source) => unawaited(
+    pushNovelPage<void>(
+      context,
+      WenkuReviewsPage(
+        novel: novel,
+        account: null,
+        state: state,
+        repository: repository,
+        source: source,
+      ),
+      reduceMotion: _reduceMotion,
+    ),
+  );
 
   Future<void> _openNovalPieDownload() async {
     final online = _novalPieBook;
@@ -7446,6 +7469,7 @@ class _ReaderPageState extends State<ReaderPage>
         surfaceWrapper: _readerSurface,
         builder: (context) => ReaderCatalogue(
           novel: _sourceBook,
+          titleForChapter: _usesOnlineChapterTitles ? _chapterLabel : null,
           reduceMotion: widget.state.reduceMotion,
           currentChapter: _chapter,
           position: _currentPosition(),
@@ -9895,6 +9919,52 @@ class _ReaderPageState extends State<ReaderPage>
         books?.isIncompleteBook(widget.novel.id) != true;
   }
 
+  AutoNovelRepository? get _readerOnlineSource => switch (widget.repository) {
+    OfflineNovelRepository(remote: final AutoNovelRepository source) => source,
+    final AutoNovelRepository source => source,
+    _ => null,
+  };
+
+  Widget _readerReviewAction(AutoNovelRepository source) {
+    final book = _sourceBook;
+    final pie = source.novalPie?.owns(book.id) == true ? source.novalPie : null;
+    return ReaderChromeLayer(
+      animation: _chrome,
+      interactionThreshold: 0,
+      slide: const Offset(0, -1),
+      curve: NovelMotion.settle,
+      clip: false,
+      child: Center(
+        child: ControlMaterialScope.chrome(
+          child: GlassTextButton(
+            key: const ValueKey('reader-reviews'),
+            compact: true,
+            onPressed: () {
+              if (pie != null && _sourceBook.chapters.isEmpty) return;
+              final reviews = pie == null
+                  ? source.bookReviews(book.id)
+                  : pie.reviews(book.id, chapterId: _sourceBook.chapters[_chapter].id);
+              _contentTapSurface.commitPreview();
+              unawaited(pushNovelPage<void>(
+                context,
+                WenkuReviewsPage(
+                  novel: book,
+                  account: null,
+                  state: widget.state,
+                  repository: widget.repository,
+                  source: reviews,
+                ),
+                reduceMotion: widget.state.reduceMotion,
+                slot: ('reader-reviews', book.id, reviews.chapterId),
+              ));
+            },
+            child: AppText(pie == null ? '作品评论' : '本章评论'),
+          ),
+        ),
+      ),
+    );
+  }
+
   double _readerHeaderExtent(BuildContext context) =>
       math.max(46, MediaQuery.textScalerOf(context).scale(16) * 1.25);
 
@@ -10411,7 +10481,7 @@ class _ReaderPageState extends State<ReaderPage>
                           chapterLabel: _readium?.chapterTitle ??
                               (_sourceBook.chapters.isEmpty
                                   ? '目录为空'
-                                  : _sourceBook.readingTitleFor(_chapter)),
+                                  : _chapterLabel(_chapter)),
                           position: _paginated || sourceFraction != null
                               ? _currentPosition()
                               : null,
@@ -10545,10 +10615,7 @@ class _ReaderPageState extends State<ReaderPage>
       );
     },
   );
-  Widget _readerScrollInformation(
-    NovelChapter chapter, {
-    bool footer = false,
-  }) => ActiveListenableBuilder(
+  Widget _readerScrollInformation({bool footer = false}) => ActiveListenableBuilder(
     listenable: widget.state.readerSettingsChanges,
     builder: (context) {
       if (_paginated && _readium == null) return const SizedBox.shrink();
@@ -10612,10 +10679,7 @@ class _ReaderPageState extends State<ReaderPage>
                     externalProgress: _readium?.progress,
                     title:
                         _readium?.chapterTitle ??
-                        readerInformationTitle(
-                          chapter.title,
-                          _sourceBook.directoryIndexFor(_chapter) + 1,
-                        ),
+                        _chapterLabel(_chapter, numbered: true),
                     showTitle: preferences.showChapterInfo,
                     showProgress: preferences.showReadingProgress,
                     bookTitle: null,
@@ -10798,8 +10862,14 @@ class _ReaderPageState extends State<ReaderPage>
                 onExitSwipe: LocalPlatform.ios ? _requestExit : null,
               ),
             ),
-          _readerScrollInformation(chapter),
-          _readerScrollInformation(chapter, footer: true),
+          _readerScrollInformation(),
+          if (_usesOnlineChapterTitles && !_paginated)
+            FutureBuilder<Object?>(
+              future: _content,
+              builder: (context, snapshot) => _readerScrollInformation(footer: true),
+            )
+          else
+            _readerScrollInformation(footer: true),
           Positioned(top: 0, left: 0, right: 0, child: _readerHeader(context)),
           if (_canHandoff(context))
             Positioned(
@@ -10807,6 +10877,15 @@ class _ReaderPageState extends State<ReaderPage>
               left: 0,
               right: 0,
               child: _readerHandoff(context),
+            )
+          else if (_readerOnlineSource case final source?
+              when source.owns(widget.novel.id) ||
+                  source.novalPie?.owns(widget.novel.id) == true)
+            Positioned(
+              top: _readerHeaderTop(context) + _readerHeaderExtent(context) + 2,
+              left: 0,
+              right: 0,
+              child: _readerReviewAction(source),
             ),
           Align(
             alignment: Alignment.bottomCenter,
@@ -11188,8 +11267,7 @@ class _ReaderPageState extends State<ReaderPage>
                   ),
                   itemBuilder: (context, chapter, data, row) {
                     if (row < 0) {
-                      if (AutoNovelRepository.isBookId(widget.novel.id) ||
-                          NovalPieRepository.isBookId(widget.novel.id)) {
+                      if (_usesOnlineChapterTitles) {
                         return const SizedBox.shrink();
                       }
                       return _scrollHeading(
@@ -11254,6 +11332,35 @@ class _ReaderPageState extends State<ReaderPage>
     );
   }
 
+  bool get _usesOnlineChapterTitles =>
+      AutoNovelRepository.isBookId(widget.novel.id) ||
+      NovalPieRepository.isBookId(widget.novel.id);
+
+  String _chapterLabel(
+    int index, {
+    ReaderTextAnchor? anchor,
+    bool numbered = false,
+  }) {
+    if (_usesOnlineChapterTitles) {
+      final content = index == _chapter
+          ? _currentContent
+          : _cachedDisplay(index)?.content;
+      if (content != null && content.formats[0]?.alignment == 'center') {
+        return content.paragraphs.first;
+      }
+      return _sourceBook.chapters[index].title;
+    }
+    final paragraph = anchor?.paragraph ?? 0;
+    final offset = anchor?.offset ?? 0;
+    final title = _sourceBook.readingTitleFor(index, paragraph: paragraph, offset: offset);
+    return numbered
+        ? readerInformationTitle(
+            title,
+            _sourceBook.directoryIndexFor(index, paragraph: paragraph, offset: offset) + 1,
+          )
+        : title;
+  }
+
   Widget _article(BuildContext context, NovelChapter chapter) => AnimatedBuilder(
     animation: widget.state.readerSettingsChanges,
     builder: (context, child) =>
@@ -11263,12 +11370,6 @@ class _ReaderPageState extends State<ReaderPage>
             final prefs = _readerPreferences;
             final ink = readerArticleInk(context);
             final chapterIndex = _chapter, sourceBook = _sourceBook;
-            String pageTitle(int index, ReaderTextAnchor anchor) =>
-                sourceBook.readingTitleFor(
-                  index,
-                  paragraph: anchor.paragraph,
-                  offset: anchor.offset,
-                );
             _layoutKey =
                 _currentContent?.layoutKey(prefs.layoutKey) ?? prefs.layoutKey;
             _layoutTextScale =
@@ -11338,12 +11439,9 @@ class _ReaderPageState extends State<ReaderPage>
               return ReaderPagedChapter(
                 key: (widget.novel.id, index),
                 content: display.content,
-                title: readerInformationTitle(
-                  sourceBook.readingTitleFor(index),
-                  index + 1,
-                ),
+                title: _chapterLabel(index, numbered: true),
                 titleForAnchor: (anchor) =>
-                    readerInformationTitle(pageTitle(index, anchor), index + 1),
+                    _chapterLabel(index, anchor: anchor, numbered: true),
                 pageBuilder: (page) => _pagedLeaf(
                   page,
                   paragraphStyle,
@@ -11380,7 +11478,7 @@ class _ReaderPageState extends State<ReaderPage>
                           ? const ReaderLoadingIndicator()
                           : _paginated && !ready && !failed
                           ? ReaderPageSkeleton(
-                              title: chapter.title,
+                              title: _chapterLabel(chapterIndex),
                               padding: pagedPadding,
                               style: paragraphStyle,
                               vertical: prefs.mode == ReaderMode.vertical,
@@ -11404,9 +11502,10 @@ class _ReaderPageState extends State<ReaderPage>
                               bookTitle: _sourceBook.title,
                               chrome: _chrome,
                               titleForAnchor: (anchor) =>
-                                  readerInformationTitle(
-                                    pageTitle(chapterIndex, anchor),
-                                    chapterIndex + 1,
+                                  _chapterLabel(
+                                    chapterIndex,
+                                    anchor: anchor,
+                                    numbered: true,
                                   ),
                               position: _restorePending,
                               preservePositionStart: _restoreAlignStart,

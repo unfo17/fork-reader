@@ -28,6 +28,20 @@ class WenkuReviewPage {
 typedef ReviewPageReader =
     Future<WenkuReviewPage> Function(int id, int page, bool replies);
 
+class OnlineReviewSource {
+  const OnlineReviewSource({
+    required this.read,
+    required this.publish,
+    required this.accountName,
+    this.chapterId,
+  });
+
+  final ReviewPageReader read;
+  final Future<void> Function(String content, int? replyTo) publish;
+  final String? Function() accountName;
+  final int? chapterId;
+}
+
 class WenkuReviewFeed extends ChangeNotifier {
   WenkuReviewFeed({
     required this.id,
@@ -72,6 +86,8 @@ class WenkuReviewFeed extends ChangeNotifier {
       if (_disposed || generation != _generation) return;
       error = failure is OnlineComponentUnavailable
           ? failure.toString()
+          : failure is FormatException
+          ? failure.message
           : '暂时无法读取书评，请稍后重试';
       requiresLogin = failure is OnlineAuthenticationRequired;
       _failedRefresh = refresh;

@@ -565,19 +565,21 @@ class ReaderRichBody {
     List<String> paragraphs, {
     required Map<String, String> headings,
     String? alternateHeading,
+    Map<int, ReaderRichParagraph> formats = const {},
     required String revision,
   }) {
-    if (headings.isEmpty) return ReaderRichBody(paragraphs, revision: revision);
+    if (headings.isEmpty) {
+      return ReaderRichBody(paragraphs, formats: formats, revision: revision);
+    }
+    final body = paragraphs.skipWhile((paragraph) {
+      final text = paragraph.trim();
+      return text.isEmpty ||
+          text == alternateHeading ||
+          headings.containsKey(text);
+    }).toList();
+    final skipped = paragraphs.length - body.length;
     return ReaderRichBody(
-      [
-        ...headings.keys,
-        ...paragraphs.skipWhile((paragraph) {
-          final text = paragraph.trim();
-          return text.isEmpty ||
-              text == alternateHeading ||
-              headings.containsKey(text);
-        }),
-      ],
+      [...headings.keys, ...body],
       formats: {
         for (final (index, heading) in headings.entries.indexed)
           index: ReaderRichParagraph(
@@ -585,6 +587,9 @@ class ReaderRichBody {
             language: heading.value,
             emphasis: [ReaderEmphasis(0, heading.key.length, 1)],
           ),
+        for (final entry in formats.entries)
+          if (entry.key >= skipped)
+            entry.key - skipped + headings.length: entry.value,
       },
       revision: revision,
     );

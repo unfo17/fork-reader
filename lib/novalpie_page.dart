@@ -356,10 +356,12 @@ class NovalPieBookActions extends StatefulWidget {
     required this.source,
     required this.bookId,
     required this.onDownload,
+    this.onReviews,
   });
   final NovalPieRepository source;
   final int bookId;
   final VoidCallback onDownload;
+  final VoidCallback? onReviews;
 
   @override
   State<NovalPieBookActions> createState() => _NovalPieBookActionsState();
@@ -423,6 +425,12 @@ class _NovalPieBookActionsState extends State<NovalPieBookActions> {
             : null,
         child: const AppText('下载 EPUB'),
       ),
+      if (widget.onReviews != null)
+        GlassTextButton(
+          key: const ValueKey('novalpie-reviews'),
+          onPressed: widget.onReviews,
+          child: const AppText('评论'),
+        ),
     ],
   );
 }
