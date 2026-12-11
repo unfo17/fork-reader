@@ -5,6 +5,7 @@ import 'book_search.dart';
 import 'catalog.dart';
 import 'novalpie_session.dart';
 import 'reader_rich_content.dart';
+import 'tag_catalogue.dart';
 import 'wenku_reviews.dart';
 
 class NovalPieRepository {
@@ -13,7 +14,8 @@ class NovalPieRepository {
   final NovalPieClient client;
   static const _baseId = 0x20000000;
   static const _endId = 0x40000000;
-  static const _pageSize = 20;
+  static const _searchPageSize = 60;
+  static const _favoritesPageSize = 20;
   static const chapterRevision = 'novalpie-reader-v3';
   final _details = <int, Novel>{};
   final _chapterTranslations = <int, Map<int, String>>{};
@@ -53,20 +55,26 @@ class NovalPieRepository {
       final book = await detail(_baseId + id);
       return NovelPage(items: [book], page: 1, totalPages: 1);
     }
+    final pageSize = favorites ? _favoritesPageSize : _searchPageSize;
+    final tagOnly =
+        field == BookSearchField.tags ||
+        (field == BookSearchField.all &&
+            RegExp(r'^[#＃]').hasMatch(query.trimLeft()));
+    final tags = tagOnly ? tagSearchTerms(query).join(',') : '';
     final result = await client.get(favorites ? '/favorites' : '/search', {
       'page': '$page',
-      'limit': '$_pageSize',
+      'limit': '$pageSize',
       if (favorites) ...{
         'type': 'novel',
         'sort_field': 'created_at',
         'sort_order': 'desc',
         if (query.isNotEmpty) 'search': query,
       } else ...{
-        if (query.isNotEmpty) 'q': query,
+        if (tags.isNotEmpty) 'tags': tags,
+        if (!tagOnly && query.isNotEmpty) 'q': query,
         'scope': switch (field) {
           BookSearchField.title => 'title',
           BookSearchField.author => 'author',
-          BookSearchField.tags => 'tags',
           _ => 'all',
         },
         'match_type': 'fuzzy_strict',
@@ -94,16 +102,29 @@ class NovalPieRepository {
         books.add(book);
       }
     }
+    final pagination = data is Map && data['pagination'] is Map
+        ? data['pagination'] as Map
+        : const {};
     final total = data is Map
-        ? _integer(data['total'] ?? data['total_count'] ?? data['totalCount'])
+        ? _integer(
+            data['total'] ??
+                data['total_count'] ??
+                data['totalCount'] ??
+                pagination['total'],
+          )
         : null;
+    final pages = _integer(pagination['pages'] ?? pagination['total_pages']);
+    final limit = _integer(pagination['limit']);
     return NovelPage(
       items: books,
       page: page,
       totalItems: total,
-      totalPages: total == null
-          ? (list.length < _pageSize ? page : null)
-          : (total / _pageSize).ceil(),
+      totalPages:
+          pages ??
+          (total == null
+              ? (list.length < (limit ?? pageSize) ? page : null)
+              : (total / (limit != null && limit > 0 ? limit : pageSize))
+                    .ceil()),
     );
   }
 

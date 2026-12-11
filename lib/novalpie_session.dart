@@ -366,11 +366,14 @@ class NovalPieSession implements NovalPieClient {
     }
     await _ensureOrigin(browser);
     final address = Uri(path: '/api$path', queryParameters: query).toString();
+    final search = path == '/search';
     final id = ++_requestId;
     final request = jsonEncode({
       'address': address,
       'method': method,
       'body': body,
+      'timeout': search ? 25000 : 5000,
+      'deadline': search ? 35000 : 13500,
     });
     await browser.runJavaScript('''
       (async () => {
@@ -403,10 +406,11 @@ class NovalPieSession implements NovalPieClient {
             return Number.isFinite(info.exp) && info.exp * 1000 < Date.now() + 90000;
           } catch (_) { return false; }
         };
-        const deadline = Date.now() + 13500;
+        const deadline = Date.now() + request.deadline;
         let token = readToken();
         const call = async (address, method, body) => {
-          const budget = Math.min(deadline - Date.now(), 5000);
+          const budget = Math.min(deadline - Date.now(),
+            address === request.address ? request.timeout : 5000);
           if (budget <= 0) return {status:0};
           const abort = new AbortController();
           const timer = setTimeout(() => abort.abort(), budget);
@@ -483,7 +487,7 @@ class NovalPieSession implements NovalPieClient {
         await _poll(browser, '''
       location.origin === "$origin" && window.__readingNovalPieRequest === $id
         ? (window.__readingNovalPieResponse || false) : false
-    ''')
+    ''', timeout: search ? const Duration(seconds: 38) : const Duration(seconds: 18))
             as Map;
     final status = result['status'] as int;
     if (status == 401 && result['signedOut'] == true) {

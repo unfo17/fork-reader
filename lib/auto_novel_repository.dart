@@ -536,17 +536,16 @@ class AutoNovelRepository extends NovelRepository {
                   if (tag.isNotEmpty && !tag.contains(RegExp(r'[\s$]')))
                     '-$tag\$',
               ].where((value) => value.isNotEmpty).join(' '),
-              'level': web ? '1' : '$wenkuLevel',
+              'level': web
+                  ? '1'
+                  : collection
+                  ? '$wenkuLevel'
+                  : '0',
               if (favorites) 'sort': 'create',
               if (web) ...{
                 'provider': _providers,
                 'type': sort == NovelSort.fullFlag ? '2' : '0',
-                if (!favorites)
-                  'sort': sort == NovelSort.allVisit
-                      ? '1'
-                      : query.isEmpty
-                      ? '0'
-                      : '2',
+                if (!favorites) 'sort': sort == NovelSort.allVisit ? '1' : '0',
               },
             },
     );

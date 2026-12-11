@@ -383,9 +383,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     final source = _autoNovel;
     if (source == null) return;
     _catalogStarted = _tab == 0 && _navigation.tabs.contains(0);
-    _searchStarted = false;
+    _searchStarted = _searchOpen && _searchScope == 0;
     unawaited(_catalog.reloadSource(load: _catalogStarted));
-    unawaited(_searchFeed.reloadSource(load: false));
+    unawaited(_searchFeed.reloadSource(load: _searchStarted));
   }
 
   Future<void> _resumeNovalPie() async {
@@ -519,6 +519,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       _searchOpen = false;
       _searchCovered = false;
     });
+    _ensureCatalog();
     if (_reduceMotion) {
       _searchExpansion.value = 0;
     } else {
@@ -701,6 +702,10 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                                   top: _searchTabsHeight(context),
                                 ),
                                 child: InlineSearchResults(
+                                  key: ValueKey((
+                                    _searchScope,
+                                    _searchScope == 0 ? _autoNovel?.catalogue : null,
+                                  )),
                                   feed: _activeSearch,
                                   state: widget.state,
                                   repository: widget.repository,
@@ -997,6 +1002,17 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
           },
         ),
       ),
+      if (_autoNovel case final source? when _searchScope == 0 && source.hasNovelia)
+        SizedBox(
+          width: 44,
+          height: 44,
+          child: GlassIconButton(
+            key: const ValueKey('online-search-source'),
+            icon: CupertinoIcons.globe,
+            label: '搜索书源 · ${_searchCatalogue(source).label}',
+            onPressed: () => _chooseSearchSource(source),
+          ),
+        ),
       SizedBox(
         width: 46,
         height: 46,
@@ -1041,6 +1057,46 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     final pending = _activeSearch.selectSearchField(field);
     setState(() {});
     await pending;
+  }
+
+  AutoNovelCatalogue _searchCatalogue(AutoNovelRepository source) =>
+      source.catalogue.isNovalPie
+      ? AutoNovelCatalogue.novalPie
+      : source.catalogue.isWeb
+      ? AutoNovelCatalogue.web
+      : AutoNovelCatalogue.wenku;
+
+  Future<void> _chooseSearchSource(AutoNovelRepository source) async {
+    _dismissSearchKeyboard();
+    final selected = await showJellySheet<AutoNovelCatalogue>(
+      context: context,
+      reduceMotion: _reduceMotion,
+      builder: (sheet) => Padding(
+        padding: const EdgeInsets.all(24),
+        child: GlassChoiceGroup<AutoNovelCatalogue>(
+          name: 'online-search-source',
+          label: '搜索书源',
+          value: _searchCatalogue(source),
+          options: {
+            if (source.hasNovelia) ...{
+              AutoNovelCatalogue.web: '机翻机器人 · 网络小说',
+              AutoNovelCatalogue.wenku: '机翻机器人 · 文库小说',
+            },
+            if (source.hasNovalPie) AutoNovelCatalogue.novalPie: 'NovalPie',
+          },
+          onChanged: (catalogue) => Navigator.pop(sheet, catalogue),
+        ),
+      ),
+    );
+    if (!mounted || selected == null || selected == _searchCatalogue(source)) {
+      return;
+    }
+    source.catalogue = selected;
+    _catalogStarted = false;
+    _searchStarted = true;
+    setState(() {});
+    unawaited(_catalog.reloadSource(load: false));
+    await _searchFeed.reloadSource();
   }
 }
 
@@ -3513,6 +3569,14 @@ class InlineSearchResults extends StatelessWidget {
         ),
       );
     }
+    if (feed.hasLoaded && feed.hasMore) {
+      return ContentNotice(
+        icon: CupertinoIcons.search,
+        title: '这一页没有可显示的书籍',
+        message: '书源还有后续结果。',
+        secondaryAction: FeedFooter(feed: feed, horizontalPadding: 0),
+      );
+    }
     return ContentNotice(
       icon: CupertinoIcons.search,
       title: feed.searchNotice == null ? '没有找到相关故事' : '部分搜索暂未完成',
@@ -3579,7 +3643,7 @@ class InlineSearchResults extends StatelessWidget {
                             child: AppText(
                               feed.query.isEmpty
                                   ? emptyQueryTitle
-                                  : feed.hasBlockedTags
+                                  : feed.hasBlockedTags || feed.totalItems == null
                                   ? '已显示 ${books.length} 个结果'
                                   : '找到 ${feed.totalItems ?? books.length} 个结果',
                               style: const TextStyle(
