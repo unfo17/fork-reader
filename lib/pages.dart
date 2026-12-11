@@ -1006,10 +1006,10 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         SizedBox(
           width: 44,
           height: 44,
-          child: GlassIconButton(
+          child: ArchiveIconButton(
             key: const ValueKey('online-search-source'),
-            icon: CupertinoIcons.globe,
-            label: '搜索书源 · ${_searchCatalogue(source).label}',
+            icon: const ArchiveIcon(CupertinoIcons.globe, size: 19),
+            tooltip: '搜索书源 · ${_searchCatalogue(source).label}',
             onPressed: () => _chooseSearchSource(source),
           ),
         ),
@@ -3191,11 +3191,15 @@ class _ShelfPageState extends State<ShelfPage>
   }
 
   Future<void> _bookMenu(BuildContext context, int id, {Novel? book}) async {
-    if (isLocalBook(id) && book != null && _offline?.local != null) {
-      await pushNovelPage<LocalBookEditResult>(
+    final local = isLocalBook(id) ? _offline?.local : null;
+    final localBook = local?.book(id) ?? book;
+    if (local != null && localBook != null) {
+      await showLocalBookActions(
         context,
-        LocalBookEditor(book: book, books: _offline!.local!, library: state),
-        reduceMotion: state.reduceMotion,
+        pageContext: this.context,
+        book: localBook,
+        books: local,
+        library: state,
       );
       return;
     }
