@@ -9992,39 +9992,37 @@ class _ReaderPageState extends State<ReaderPage>
   Widget _readerReviewAction(AutoNovelRepository source) {
     final book = _sourceBook;
     final pie = source.novalPie?.owns(book.id) == true ? source.novalPie : null;
-    return ReaderChromeLayer(
-      animation: _chrome,
-      interactionThreshold: 0,
-      slide: const Offset(0, -1),
-      curve: NovelMotion.settle,
-      clip: false,
-      child: Center(
-        child: ControlMaterialScope.chrome(
-          child: GlassTextButton(
-            key: const ValueKey('reader-reviews'),
-            compact: true,
-            onPressed: () {
-              if (pie != null && _sourceBook.chapters.isEmpty) return;
-              final reviews = pie == null
-                  ? source.bookReviews(book.id)
-                  : pie.reviews(book.id, chapterId: _sourceBook.chapters[_chapter].id);
-              _contentTapSurface.commitPreview();
-              unawaited(pushNovelPage<void>(
-                context,
-                WenkuReviewsPage(
-                  novel: book,
-                  account: null,
-                  state: widget.state,
-                  repository: widget.repository,
-                  source: reviews,
-                ),
-                reduceMotion: widget.state.reduceMotion,
-                slot: ('reader-reviews', book.id, reviews.chapterId),
-              ));
-            },
-            child: AppText(pie == null ? '作品评论' : '本章评论'),
-          ),
-        ),
+    return _readerHeaderAction(
+      context,
+      layerKey: const ValueKey('reader-chrome-reviews'),
+      child: ReaderHeaderActionChip(
+        key: const ValueKey('reader-reviews'),
+        icon: CupertinoIcons.text_bubble,
+        label: pie == null ? '作品评论' : '本章评论',
+        onPressed: () {
+          if (pie != null && _sourceBook.chapters.isEmpty) return;
+          final reviews = pie == null
+              ? source.bookReviews(book.id)
+              : pie.reviews(
+                  book.id,
+                  chapterId: _sourceBook.chapters[_chapter].id,
+                );
+          _contentTapSurface.commitPreview();
+          unawaited(
+            pushNovelPage<void>(
+              context,
+              WenkuReviewsPage(
+                novel: book,
+                account: null,
+                state: widget.state,
+                repository: widget.repository,
+                source: reviews,
+              ),
+              reduceMotion: widget.state.reduceMotion,
+              slot: ('reader-reviews', book.id, reviews.chapterId),
+            ),
+          );
+        },
       ),
     );
   }
@@ -10034,30 +10032,32 @@ class _ReaderPageState extends State<ReaderPage>
 
   // The secondary action floats independently. It must not extend the title
   // row's full-width blur/shade or change its entrance travel distance.
-  Widget _readerHandoff(BuildContext context) => Listener(
-    onPointerDown: (_) => _contentTapSurface.commitPreview(),
-    child: ReaderChromeLayer(
-      key: const ValueKey('reader-chrome-handoff'),
-      animation: _chrome.drive(CurveTween(curve: const Interval(0, .90))),
-      interactionThreshold: 0,
-      slide: const Offset(0, -1),
-      curve: NovelMotion.settle,
-      scaleFrom: .96,
-      clip: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          16 + MediaQuery.viewPaddingOf(context).left,
-          0,
-          16 + MediaQuery.viewPaddingOf(context).right,
-          4,
-        ),
-        child: Center(
-          child: ControlMaterialScope.chrome(
-            child: ReaderHandoffChip(
-              key: const ValueKey('reader-header-handoff'),
-              onPressed: _openHandoff,
-            ),
+  Widget _readerHeaderAction(
+    BuildContext context, {
+    required Key layerKey,
+    required ReaderHeaderActionChip child,
+  }) => Positioned(
+    top: _readerHeaderTop(context) + _readerHeaderExtent(context) + 2,
+    left: 0,
+    right: 0,
+    child: Listener(
+      onPointerDown: (_) => _contentTapSurface.commitPreview(),
+      child: ReaderChromeLayer(
+        key: layerKey,
+        animation: _chrome.drive(CurveTween(curve: const Interval(0, .90))),
+        interactionThreshold: 0,
+        slide: const Offset(0, -1),
+        curve: NovelMotion.settle,
+        scaleFrom: .96,
+        clip: false,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            16 + MediaQuery.viewPaddingOf(context).left,
+            0,
+            16 + MediaQuery.viewPaddingOf(context).right,
+            4,
           ),
+          child: Center(child: ControlMaterialScope.chrome(child: child)),
         ),
       ),
     ),
@@ -10936,21 +10936,20 @@ class _ReaderPageState extends State<ReaderPage>
             _readerScrollInformation(footer: true),
           Positioned(top: 0, left: 0, right: 0, child: _readerHeader(context)),
           if (_canHandoff(context))
-            Positioned(
-              top: _readerHeaderTop(context) + _readerHeaderExtent(context) + 2,
-              left: 0,
-              right: 0,
-              child: _readerHandoff(context),
+            _readerHeaderAction(
+              context,
+              layerKey: const ValueKey('reader-chrome-handoff'),
+              child: ReaderHeaderActionChip(
+                key: const ValueKey('reader-header-handoff'),
+                icon: CupertinoIcons.device_laptop,
+                label: '在其他设备上续读',
+                onPressed: _openHandoff,
+              ),
             )
           else if (_readerOnlineSource case final source?
               when source.owns(widget.novel.id) ||
                   source.novalPie?.owns(widget.novel.id) == true)
-            Positioned(
-              top: _readerHeaderTop(context) + _readerHeaderExtent(context) + 2,
-              left: 0,
-              right: 0,
-              child: _readerReviewAction(source),
-            ),
+            _readerReviewAction(source),
           Align(
             alignment: Alignment.bottomCenter,
             child: Padding(

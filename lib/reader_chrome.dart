@@ -252,8 +252,15 @@ class _ReaderChromeValueBuilderState<T>
 
 /// An independent secondary action using the same glass/press treatment as the
 /// follow control, without enlarging the header's full-width blur and shade.
-class ReaderHandoffChip extends StatelessWidget {
-  const ReaderHandoffChip({super.key, required this.onPressed});
+class ReaderHeaderActionChip extends StatelessWidget {
+  const ReaderHeaderActionChip({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+  final IconData icon;
+  final String label;
   final VoidCallback onPressed;
 
   @override
@@ -261,17 +268,17 @@ class ReaderHandoffChip extends StatelessWidget {
     compact: true,
     compactMainPage: true,
     onPressed: onPressed,
-    child: const Row(
+    child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        ArchiveIcon(CupertinoIcons.device_laptop, size: 17),
-        SizedBox(width: 8),
+        ArchiveIcon(icon, size: 17),
+        const SizedBox(width: 8),
         Flexible(
           child: AppText(
-            '在其他设备上续读',
+            label,
             textAlign: TextAlign.center,
             maxLines: 2,
-            style: TextStyle(
+            style: const TextStyle(
               fontSize: 13,
               height: 1.4,
               fontWeight: FontWeight.w600,
