@@ -9262,7 +9262,7 @@ class _ReaderPageState extends State<ReaderPage>
     }
   }
 
-  Future<void> _applyStyleScope(bool enabled) async {
+  Future<void> _applyAppearanceScope(bool applyToAll) async {
     final position = _currentPosition();
     final before = (
       _readerPreferences.layoutKey,
@@ -9270,7 +9270,10 @@ class _ReaderPageState extends State<ReaderPage>
       _lineHeight,
       _readerFontId,
     );
-    await widget.state.setIndependentReaderStyle(widget.novel.id, enabled);
+    await widget.state.setReaderAppearanceAppliesToAll(
+      widget.novel.id,
+      applyToAll,
+    );
     final after = (
       _readerPreferences.layoutKey,
       _fontSize,
@@ -11783,7 +11786,7 @@ class _ReaderPageState extends State<ReaderPage>
                     },
                   ),
             onPreferencesChanged: _applyReaderPreferences,
-            onStyleScopeChanged: _applyStyleScope,
+            onApplyToAllChanged: _applyAppearanceScope,
             onReaderTypefaceChanged: _applyReaderTypeface,
             languages: _unfilteredContent?.languages ?? const {},
             onHiddenLanguagesChanged: _applyHiddenLanguages,

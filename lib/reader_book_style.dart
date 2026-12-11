@@ -15,6 +15,7 @@ class ReaderBookStyle {
     required this.lineHeight,
     required this.typeface,
     this.enabled = true,
+    this.applyToAll = false,
     this.hasOwnScreen = true,
     this.keepScreenOn,
     this.onlyLanguage,
@@ -25,6 +26,7 @@ class ReaderBookStyle {
   final double fontSize, lineHeight;
   final String typeface;
   final bool enabled;
+  final bool applyToAll;
   final bool hasOwnScreen;
   final bool? keepScreenOn;
   final String? onlyLanguage;
@@ -50,6 +52,7 @@ class ReaderBookStyle {
     double? lineHeight,
     String? typeface,
     bool? enabled,
+    bool? applyToAll,
     bool? hasOwnScreen,
     bool? keepScreenOn,
     Set<String>? hiddenLanguages,
@@ -60,6 +63,7 @@ class ReaderBookStyle {
     lineHeight: lineHeight ?? this.lineHeight,
     typeface: typeface ?? this.typeface,
     enabled: enabled ?? this.enabled,
+    applyToAll: applyToAll ?? this.applyToAll,
     hasOwnScreen: hasOwnScreen ?? this.hasOwnScreen,
     keepScreenOn: keepScreenOn ?? this.keepScreenOn,
     hiddenLanguages: hiddenLanguages ?? this.hiddenLanguages,
@@ -103,6 +107,7 @@ class ReaderBookStyle {
 
   Map<String, Object?> toJson() => {
     'enabled': enabled,
+    if (applyToAll) 'applyToAll': true,
     if (onlyLanguage != null) 'onlyLanguage': onlyLanguage,
     if (hiddenLanguages.isNotEmpty)
       'hiddenLanguages': hiddenLanguages.toList()..sort(),
@@ -134,6 +139,7 @@ class ReaderBookStyle {
     final layout = json['layout'];
     final screen = json['screen'];
     final keepScreenOn = json['keepScreenOn'];
+    final applyToAll = json['applyToAll'];
     final hidden = json['hiddenLanguages'] ?? const <String>[];
     final only = json['onlyLanguage'];
     if (only != null &&
@@ -157,11 +163,14 @@ class ReaderBookStyle {
         (screen != null &&
             (screen is! Map ||
                 screen.keys.any((key) => !_screenKeys.contains(key)))) ||
-        (keepScreenOn != null && keepScreenOn is! bool)) {
+        (keepScreenOn != null && keepScreenOn is! bool) ||
+        (applyToAll != null && applyToAll is! bool) ||
+        (applyToAll == true && json['enabled'] == true)) {
       throw const FormatException('本书排版格式有误');
     }
     return ReaderBookStyle(
       enabled: json['enabled'] as bool,
+      applyToAll: applyToAll == true,
       hasOwnScreen: screen != null,
       keepScreenOn: keepScreenOn as bool?,
       hiddenLanguages: hidden.cast<String>().toSet(),

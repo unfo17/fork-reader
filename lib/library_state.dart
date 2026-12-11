@@ -988,11 +988,30 @@ class LibraryState extends ChangeNotifier {
       _readerStyleFor(bookId)?.keepScreenOn ?? _keepScreenOn;
   bool get forcePortrait => _forcePortrait;
   ReaderPreferences get readerPreferences => _readerPreferences;
-  bool independentReaderStyle(int id) => _bookReaderStyles[id]?.enabled == true;
+  bool readerAppearanceAppliesToAll(int id) =>
+      _bookReaderStyles[id]?.applyToAll == true;
   ReaderBookStyle? _readerStyleFor(int? id) {
     final style = _bookReaderStyles[id];
     return style?.enabled == true ? style : null;
   }
+
+  ReaderBookStyle _newBookAppearance(int id) {
+    final saved = _bookReaderStyles[id];
+    return ReaderBookStyle(
+      preferences: _readerPreferences,
+      fontSize: _fontSize,
+      lineHeight: _lineHeight,
+      typeface: _readerTypeface,
+      keepScreenOn: _keepScreenOn,
+      hiddenLanguages: saved?.hiddenLanguages ?? const {},
+      onlyLanguage: saved?.onlyLanguage,
+    );
+  }
+
+  ReaderBookStyle? _bookAppearanceForEdit(int? id) =>
+      id == null || readerAppearanceAppliesToAll(id)
+      ? null
+      : _readerStyleFor(id) ?? _newBookAppearance(id);
 
   ReaderPreferences readerPreferencesFor(int? id) =>
       _readerStyleFor(id)?.resolve(_readerPreferences) ?? _readerPreferences;
@@ -1375,12 +1394,17 @@ class LibraryState extends ChangeNotifier {
     if (_restoreBarrier case final barrier?) {
       return barrier.future.then((_) => setKeepScreenOn(value, bookId: bookId));
     }
-    if (_readerStyleFor(bookId) case final style?) {
+    if (_bookAppearanceForEdit(bookId) case final style?) {
       return _setBookReaderStyle(bookId!, style.copyWith(keepScreenOn: value));
     }
     await _queuePositionWrite(() async {
-      await writeLibraryPreference(_prefs, 'readerKeepScreenOn', value);
-      if (_keepScreenOn != value) {
+      final synchronized = await _commitReaderAppearance(
+        {'readerKeepScreenOn': value},
+        updateBook: bookId == null
+            ? null
+            : (style) => style.copyWith(keepScreenOn: value),
+      );
+      if (_keepScreenOn != value || synchronized) {
         _keepScreenOn = value;
         if (!_disposed) {
           _readerBehaviorChanges.notifyListeners();
@@ -1509,23 +1533,54 @@ class LibraryState extends ChangeNotifier {
         (_) => setReaderPreferences(value, persist: persist, bookId: bookId),
       );
     }
-    if (_readerStyleFor(bookId) case final style?) {
+    final applyToAll = bookId != null && readerAppearanceAppliesToAll(bookId);
+    if (bookId != null && !applyToAll) {
       final shared = value.withLayoutOf(_readerPreferences);
-      return _setBookReaderStyle(
-        bookId!,
-        style.copyWith(preferences: value, hasOwnScreen: true),
-        persist: persist,
-        shared: shared,
-      );
+      final savedStyle = _readerStyleFor(bookId);
+      if (savedStyle != null ||
+          jsonEncode(value.toJson()) != jsonEncode(shared.toJson())) {
+        return _setBookReaderStyle(
+          bookId,
+          (savedStyle ?? _newBookAppearance(bookId)).copyWith(
+            preferences: value,
+            hasOwnScreen: true,
+          ),
+          persist: persist,
+          shared: shared,
+        );
+      }
     }
-    final record = jsonEncode(value.toJson());
-    ReaderPreferences.fromJson(jsonDecode(record));
+    final settings = value.toJson();
+    final record = jsonEncode(settings);
+    ReaderPreferences.fromJson(settings);
+    var synchronized = false;
     if (persist) {
-      await _queuePositionWrite(
-        () => writeLibraryPreference(_prefs, 'readerPreferences', record),
-      );
+      await _queuePositionWrite(() async {
+        // Diff against the saved settings, since a slider may already have
+        // previewed its new value in the current book.
+        final previous = ReaderPreferences.fromRecord(
+          _prefs.get('readerPreferences'),
+        ).toJson();
+        final patch = {
+          for (final key in {...previous.keys, ...settings.keys})
+            if (previous[key] != settings[key]) key: settings[key],
+        };
+        synchronized = await _commitReaderAppearance(
+          {'readerPreferences': record},
+          updateBook: applyToAll && patch.isNotEmpty
+              ? (style) => style.copyWith(
+                  preferences: ReaderPreferences.fromJson({
+                    ...style.preferences.toJson(),
+                    ...patch,
+                  }),
+                )
+              : null,
+        );
+      });
     }
-    if (jsonEncode(_readerPreferences.toJson()) == record) return;
+    if (!synchronized && jsonEncode(_readerPreferences.toJson()) == record) {
+      return;
+    }
     _readerPreferences = value;
     if (!_disposed) {
       _readerSettings.notifyListeners();
@@ -1534,25 +1589,43 @@ class LibraryState extends ChangeNotifier {
     }
   }
 
-  Future<void> setIndependentReaderStyle(int id, bool enabled) async {
+  Future<void> setReaderAppearanceAppliesToAll(int id, bool value) async {
     if (_restoreBarrier case final barrier?) {
-      return barrier.future.then((_) => setIndependentReaderStyle(id, enabled));
+      return barrier.future.then(
+        (_) => setReaderAppearanceAppliesToAll(id, value),
+      );
     }
     // Snapshot the settings after any accepted slider or choice has committed.
     await _positionWrites.catchError((Object _) {});
-    if (independentReaderStyle(id) == enabled) return;
-    final style =
-        (_bookReaderStyles[id] ??
-                ReaderBookStyle(
-                  preferences: _readerPreferences,
-                  fontSize: _fontSize,
-                  lineHeight: _lineHeight,
-                  typeface: _readerTypeface,
-                  keepScreenOn: _keepScreenOn,
-                ))
-            .copyWith(enabled: enabled);
-    if (enabled) await fonts.ensureLoaded(_readerFontIdForStyle(style));
+    if (readerAppearanceAppliesToAll(id) == value) return;
+    final style = (_bookReaderStyles[id] ?? _newBookAppearance(id)).copyWith(
+      enabled: !value,
+      applyToAll: value,
+    );
+    if (!value) await fonts.ensureLoaded(_readerFontIdForStyle(style));
     await _setBookReaderStyle(id, style);
+  }
+
+  // Called within the preference write queue so shared settings and existing
+  // book overrides are committed together.
+  Future<bool> _commitReaderAppearance(
+    Map<String, Object> changes, {
+    ReaderBookStyle Function(ReaderBookStyle)? updateBook,
+  }) async {
+    final updated = <int, ReaderBookStyle>{};
+    if (updateBook != null) {
+      for (final entry in _bookReaderStyles.entries) {
+        final next = updateBook(entry.value);
+        final record = jsonEncode(next.toJson());
+        if (record != jsonEncode(entry.value.toJson())) {
+          updated[entry.key] = next;
+          changes['$bookReaderStylePrefix${entry.key}'] = record;
+        }
+      }
+    }
+    await _commitLibraryRecords(changes);
+    _bookReaderStyles.addAll(updated);
+    return updated.isNotEmpty;
   }
 
   Set<String> hiddenReaderLanguagesFor(int id) =>
@@ -3080,30 +3153,43 @@ class LibraryState extends ChangeNotifier {
         (_) => setReaderTypeface(choice, bookId: bookId),
       );
     }
-    if (_readerStyleFor(bookId) case final style?) {
+    if (_bookAppearanceForEdit(bookId) case final style?) {
       if (!isReaderFontChoice(choice) && !fonts.available(choice)) {
         throw const FormatException('请先导入这款字体');
       }
       await fonts.ensureLoaded(choice);
       return _setBookReaderStyle(bookId!, style.copyWith(typeface: choice));
     }
-    return _setFont(choice, reader: true);
+    return _setFont(choice, reader: true, applyToAll: bookId != null);
   }
 
-  Future<void> _setFont(String choice, {required bool reader}) async {
+  Future<void> _setFont(
+    String choice, {
+    required bool reader,
+    bool applyToAll = false,
+  }) async {
     if (_restoreBarrier case final barrier?) {
-      return barrier.future.then((_) => _setFont(choice, reader: reader));
+      return barrier.future.then(
+        (_) => _setFont(choice, reader: reader, applyToAll: applyToAll),
+      );
     }
     if (!(reader && isReaderFontChoice(choice)) && !fonts.available(choice)) {
       throw const FormatException('请先导入这款字体');
     }
     await fonts.ensureLoaded(choice);
     await _queuePositionWrite(() async {
-      if ((reader ? _readerTypeface : appFontChoice) == choice) return;
+      if (!applyToAll && (reader ? _readerTypeface : appFontChoice) == choice) {
+        return;
+      }
       final oldReader = readerFontId;
       final oldApp = appFontId;
       if (reader) {
-        await _commitLibraryRecords({'readerTypeface': choice});
+        await _commitReaderAppearance(
+          {'readerTypeface': choice},
+          updateBook: applyToAll
+              ? (style) => style.copyWith(typeface: choice)
+              : null,
+        );
         _readerTypeface = choice;
       } else {
         final builtin = AppTypeface.fromRecord(choice);
@@ -3179,7 +3265,7 @@ class LibraryState extends ChangeNotifier {
         ),
       );
     }
-    if (_readerStyleFor(bookId) case final style?) {
+    if (_bookAppearanceForEdit(bookId) case final style?) {
       return _setBookReaderStyle(
         bookId!,
         style.copyWith(
@@ -3206,12 +3292,23 @@ class LibraryState extends ChangeNotifier {
       _settings.notifyListeners();
     }
     if (persist) {
-      if (fontSize?.isFinite == true) {
-        await writeLibraryPreference(_prefs, 'readerFontSize', font);
-      }
-      if (lineHeight?.isFinite == true) {
-        await writeLibraryPreference(_prefs, 'readerLineHeight', spacing);
-      }
+      final sizeChanged = fontSize?.isFinite == true;
+      final spacingChanged = lineHeight?.isFinite == true;
+      await _queuePositionWrite(() async {
+        final synchronized = await _commitReaderAppearance(
+          {
+            if (sizeChanged) 'readerFontSize': font,
+            if (spacingChanged) 'readerLineHeight': spacing,
+          },
+          updateBook: bookId == null || (!sizeChanged && !spacingChanged)
+              ? null
+              : (style) => style.copyWith(
+                  fontSize: sizeChanged ? font : null,
+                  lineHeight: spacingChanged ? spacing : null,
+                ),
+        );
+        if (synchronized && !_disposed) _readerSettings.notifyListeners();
+      });
     }
   }
 

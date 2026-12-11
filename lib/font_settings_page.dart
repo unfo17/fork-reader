@@ -172,7 +172,7 @@ class _FontSettingsPageState extends State<FontSettingsPage> {
                 AppText(
                   reader
                       ? widget.bookId != null &&
-                                state.independentReaderStyle(widget.bookId!)
+                                !state.readerAppearanceAppliesToAll(widget.bookId!)
                             ? '本书字体'
                             : '阅读器字体'
                       : 'App 字体',

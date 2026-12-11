@@ -354,7 +354,7 @@ class ReaderTools extends StatefulWidget {
     this.onAppearanceCategory,
     this.appearanceCategoryRoute = false,
     this.canHandoff = false,
-    this.onStyleScopeChanged,
+    this.onApplyToAllChanged,
     this.onReaderTypefaceChanged,
     this.languages = const {},
     this.onHiddenLanguagesChanged,
@@ -379,7 +379,7 @@ class ReaderTools extends StatefulWidget {
   final ValueChanged<double>? onFontPreview, onLineHeightPreview;
   final ValueChanged<bool>? onPreviewChanged;
   final void Function(ReaderPreferences, bool persist)? onPreferencesChanged;
-  final Future<void> Function(bool)? onStyleScopeChanged;
+  final Future<void> Function(bool)? onApplyToAllChanged;
   final Future<void> Function(String)? onReaderTypefaceChanged;
   final Set<String> languages;
   final Future<void> Function(Set<String>, {String? onlyLanguage})?
@@ -751,16 +751,10 @@ class _ReaderToolsState extends State<ReaderTools> {
     }
   }
 
-  Future<void> _changeStyleScope(bool book) async {
-    if (widget.state.independentReaderStyle(widget.novel.id) != book) {
-      await _saveAppearance(() {
-        if (widget.onStyleScopeChanged case final change?) {
-          return change(book);
-        }
-        return widget.state.setIndependentReaderStyle(widget.novel.id, book);
-      });
-    }
-  }
+  Future<void> _changeAppearanceScope(bool value) => _saveAppearance(
+    () => widget.onApplyToAllChanged?.call(value) ??
+        widget.state.setReaderAppearanceAppliesToAll(widget.novel.id, value),
+  );
 
   Future<void> _saveAppearance(FutureOr<void> Function() change) async {
     if (_savingAppearance) return;
@@ -774,20 +768,21 @@ class _ReaderToolsState extends State<ReaderTools> {
     }
   }
 
-  Widget _styleScope() => _adjustment(
+  Widget _styleScope(BuildContext context) => _adjustment(
     Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: GlassChoiceGroup<String>(
-        enabled: !_savingAppearance,
-        name: 'reader-style-scope',
-        label: '应用范围',
-        value: widget.state.independentReaderStyle(widget.novel.id)
-            ? 'book'
-            : 'shared',
-        options: const {'shared': '通用', 'book': '本书'},
-        labelSize: 14,
-        optionSize: 12,
-        onChanged: (value) => _changeStyleScope(value == 'book'),
+      child: MergeSemantics(
+        child: Row(
+          children: [
+            const Expanded(child: AppText('应用全部')),
+            AppControls.toggle(
+              context,
+              key: const ValueKey('reader-appearance-apply-all'),
+              value: widget.state.readerAppearanceAppliesToAll(widget.novel.id),
+              onChanged: _savingAppearance ? null : _changeAppearanceScope,
+            ),
+          ],
+        ),
       ),
     ),
   );
@@ -1125,7 +1120,6 @@ class _ReaderToolsState extends State<ReaderTools> {
     };
     return _settingsItems(
       [
-        if (widget.scope == ReaderToolsScope.appearance) _styleScope(),
         LayoutBuilder(
           builder: (context, constraints) {
             final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
@@ -1293,7 +1287,7 @@ class _ReaderToolsState extends State<ReaderTools> {
   }) => _settingsItems([
     if (widget.scope == ReaderToolsScope.appearance ||
         (widget.scope == ReaderToolsScope.all && category == 'page'))
-      _styleScope(),
+      _styleScope(context),
     if (category == 'turn' || category == 'theme')
       _adjustment(
         Column(
