@@ -564,17 +564,19 @@ class ReaderRichBody {
   factory ReaderRichBody.withHeadings(
     List<String> paragraphs, {
     required Map<String, String> headings,
+    String? alternateHeading,
     required String revision,
   }) {
     if (headings.isEmpty) return ReaderRichBody(paragraphs, revision: revision);
     return ReaderRichBody(
       [
         ...headings.keys,
-        ...paragraphs.skipWhile(
-          (paragraph) =>
-              paragraph.trim().isEmpty ||
-              headings.containsKey(paragraph.trim()),
-        ),
+        ...paragraphs.skipWhile((paragraph) {
+          final text = paragraph.trim();
+          return text.isEmpty ||
+              text == alternateHeading ||
+              headings.containsKey(text);
+        }),
       ],
       formats: {
         for (final (index, heading) in headings.entries.indexed)
@@ -605,19 +607,32 @@ class ReaderRichBody {
     } else {
       final oldText = before.paragraphs.join('\n\n');
       final newText = after.paragraphs.join('\n\n');
-      coordinates = newText.endsWith('\n\n$oldText')
-          ? ReaderCoordinateMap(
-              [for (final paragraph in before.paragraphs) paragraph.length],
-              [
-                [1, newText.length - oldText.length],
-                [0, oldText.length],
-              ],
-              sourceRevision: before.revision,
-            )
-          : ReaderCoordinateMap.between(
+      final List<List<int>>? prefixChange;
+      if (newText.endsWith('\n\n$oldText')) {
+        prefixChange = [
+          [1, newText.length - oldText.length],
+          [0, oldText.length],
+        ];
+      } else if (oldText.endsWith('\n\n$newText')) {
+        prefixChange = [
+          [-1, oldText.length - newText.length],
+          [0, newText.length],
+        ];
+      } else {
+        prefixChange = null;
+      }
+      coordinates = prefixChange == null
+          ? ReaderCoordinateMap.between(
               before.paragraphs,
               after.paragraphs,
               sourceRevision: before.revision,
+              previous: before.coordinateMap,
+            )
+          : ReaderCoordinateMap(
+              [for (final paragraph in before.paragraphs) paragraph.length],
+              prefixChange,
+              sourceRevision: before.revision,
+              previous: before.coordinateMap,
             );
     }
     if (coordinates == null) return source.$2;

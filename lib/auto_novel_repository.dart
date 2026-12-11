@@ -89,7 +89,8 @@ class AutoNovelRepository extends NovelRepository {
   static const _savedBooks = 'autoNovelBookKeys';
   static const _idStart = 0x40000000;
   static const _idEnd = 0x60000000;
-  static const chapterRevision = 'auto-novel-reader-v1';
+  static const _bilingualChapterRevision = 'auto-novel-reader-v1';
+  static const chapterRevision = 'auto-novel-reader-v2';
   static const _legacy = LegacyWenkuRepository();
   static const _providers = 'syosetu,kakuyomu,hameln,novelup,pixiv,alphapolis';
   static const _translators = ['sakura', 'gpt', 'youdao'];
@@ -639,11 +640,36 @@ class AutoNovelRepository extends NovelRepository {
     return ReaderRichBody.withHeadings(
       paragraphs.join('\n\n').split('\n\n'),
       headings: {
-        if (originalTitle.isNotEmpty) originalTitle: 'ja',
-        if (translatedTitle.isNotEmpty) translatedTitle: 'zh',
+        if (translatedTitle.isNotEmpty)
+          translatedTitle: 'zh'
+        else if (originalTitle.isNotEmpty)
+          originalTitle: 'ja',
       },
+      alternateHeading: originalTitle,
       revision: chapterRevision,
     ).encode();
+  }
+
+  /// The previous cache already has the source titles, so it can be upgraded
+  /// even when the device is offline.
+  static Future<String> upgradeCachedChapter(String source) async {
+    if (!source.contains(ReaderRichBody.prefix)) return source;
+    final body = ReaderRichBody.decode(source);
+    if (body.revision != _bilingualChapterRevision) return source;
+    final start =
+        body.formats[0]?.language == 'ja' && body.formats[1]?.language == 'zh'
+        ? 1
+        : 0;
+    final updated = ReaderRichBody(
+      body.paragraphs.sublist(start),
+      formats: {
+        for (final entry in body.formats.entries)
+          if (entry.key >= start) entry.key - start: entry.value,
+      },
+      notes: body.notes,
+      revision: chapterRevision,
+    ).encode();
+    return ReaderRichBody.preserveCachedPositions(source, updated);
   }
 
   List<AutoNovelDownload> downloads(Novel novel) {

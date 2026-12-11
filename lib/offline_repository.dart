@@ -648,12 +648,19 @@ class OfflineNovelRepository extends FrameChangeNotifier
   }
 
   static String? _chapterRevision(int id) {
-    if (AutoNovelRepository.isBookId(id))
+    if (AutoNovelRepository.isBookId(id)) {
       return AutoNovelRepository.chapterRevision;
-    if (NovalPieRepository.isBookId(id))
+    }
+    if (NovalPieRepository.isBookId(id)) {
       return NovalPieRepository.chapterRevision;
+    }
     return null;
   }
+
+  static Future<String?> _upgradeChapter(int id, String? cached) async =>
+      cached != null && AutoNovelRepository.isBookId(id)
+      ? AutoNovelRepository.upgradeCachedChapter(cached)
+      : cached;
 
   static bool _needsChapterRefresh(String text, String? revision) =>
       revision != null &&
@@ -685,7 +692,11 @@ class OfflineNovelRepository extends FrameChangeNotifier
     // A concurrent cache miss must not re-fetch a just-completed response.
     final request = _retainRequest(novelId, chapter.id, epoch);
     try {
-      final saved = await cache.readChapter(novelId, chapter.id);
+      final cached = await cache.readChapter(novelId, chapter.id);
+      final saved = await _upgradeChapter(novelId, cached);
+      if (saved != null && saved != cached) {
+        await _saveBody(novelId, chapter.id, saved, epoch);
+      }
       if (saved != null &&
           (offline ||
               !_needsChapterRefresh(saved, _chapterRevision(novelId)))) {
@@ -806,7 +817,8 @@ class OfflineNovelRepository extends FrameChangeNotifier
         _changed(job.novel.id);
         final request = _retainRequest(meta.id, chapter.id, job.epoch);
         try {
-          final saved = await cache.readChapter(meta.id, chapter.id);
+          final cached = await cache.readChapter(meta.id, chapter.id);
+          final saved = await _upgradeChapter(meta.id, cached);
           if (!_current(job)) return;
           var text = saved;
           if (text == null ||
@@ -817,6 +829,8 @@ class OfflineNovelRepository extends FrameChangeNotifier
               job.cachingIllustrations = true;
               throw const FormatException('本章插图地址暂未完整返回，原有正文已保留，请稍后继续缓存');
             }
+          }
+          if (text != cached) {
             // Cancelling stops further calls and suppresses a late body commit.
             if (!_current(job)) return;
             final stored = await cache.saveChapter(
