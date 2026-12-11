@@ -4,7 +4,6 @@ import 'app_ui.dart';
 import 'library_state.dart';
 import 'reader_book_layout.dart';
 import 'reader_content.dart';
-import 'reader_chapter_heading.dart';
 import 'reader_pagination.dart';
 import 'reader_preferences.dart';
 import 'reader_reflow.dart';
@@ -282,6 +281,7 @@ class ReaderPagedView extends StatefulWidget {
     required this.style,
     required this.controller,
     required this.title,
+    this.useReaderLoadingIndicator = false,
     required this.padding,
     required this.pageBuilder,
     required this.onReady,
@@ -304,17 +304,15 @@ class ReaderPagedView extends StatefulWidget {
     this.onChapterTurned,
     this.bookTitle,
     this.chrome,
-    this.showChapterHeading = false,
-    this.useReaderLoadingIndicator = false,
   });
   final ReaderContent content;
   final ReaderPreferences preferences;
   final TextStyle style;
   final ReaderPagedController controller;
   final String title;
+  final bool useReaderLoadingIndicator;
   final String? bookTitle;
   final Animation<double>? chrome;
-  final bool showChapterHeading, useReaderLoadingIndicator;
   final EdgeInsets padding;
   final Widget Function(ReaderLeaf page) pageBuilder;
   final Object? pageBuilderKey;
@@ -469,36 +467,6 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         (_publishedHeadingExtent ?? _headingExtent),
   );
   double get _headingExtent => _headingExtentFor(widget.title);
-  TextStyle get _bodyHeadingStyle => widget.style.copyWith(
-    fontSize: 23,
-    fontWeight: FontWeight.w700,
-    height: 1.25,
-  );
-
-  double _firstPageHeading(
-    String title,
-    ReaderContent content,
-    Size page,
-    TextScaler scaler,
-  ) {
-    final shown = appText(context, title);
-    if (!widget.showChapterHeading ||
-        shown.trim().isEmpty ||
-        readerHasLeadingChapterTitle(content, shown)) {
-      return 0;
-    }
-    final painter = TextPainter(
-      text: TextSpan(text: shown, style: _bodyHeadingStyle),
-      textDirection: Directionality.of(context),
-      textScaler: scaler,
-      maxLines: 2,
-      ellipsis: '…',
-    )..layout(maxWidth: page.width);
-    final height = painter.height + 12;
-    painter.dispose();
-    return height.clamp(0.0, page.height * .4);
-  }
-
   double _headingExtentFor(String title) {
     if (widget.bookTitle != null) return 0;
     final painter = TextPainter(
@@ -809,7 +777,6 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     ReaderBookLayout layout,
     TextScaler scaler,
     ReaderTextAnchor? pageBreak,
-    double firstPageHeading,
   ) => (
     chapter,
     content,
@@ -818,7 +785,6 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     widget.preferences.layoutKey,
     scaler.scale(widget.style.fontSize ?? 19),
     (pageBreak?.paragraph, pageBreak?.offset),
-    firstPageHeading,
   );
 
   void _rememberLayout(
@@ -880,19 +846,12 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
       }
       final heading = _headingExtentFor(chapter.title);
       final layout = _layoutFor(frame, chapter.title);
-      final firstPageHeading = _firstPageHeading(
-        chapter.title,
-        chapter.content,
-        layout.pageSize,
-        scaler,
-      );
       final key = _paginationKey(
         chapter.key,
         chapter.content,
         layout,
         scaler,
         null,
-        firstPageHeading,
       );
       final ready = _adjacentLayouts[direction];
       if (ready?.key == key) {
@@ -947,7 +906,6 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
             scaler: scaler,
             current: current,
             localImageSizes: images,
-            firstPageTopInset: firstPageHeading,
           );
           if (!current() || pages == null) return;
           _rememberLayout(key, pages, 0);
@@ -1007,7 +965,6 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     ReaderBookLayout bookLayout,
     TextScaler scaler,
     Object key,
-    double firstPageHeading,
   ) async {
     final size = bookLayout.pageSize;
     final ticket = ++_generation;
@@ -1019,7 +976,6 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         landed != null &&
         identical(landed.chapter.content, content) &&
         landed.bookLayout.key == bookLayout.key &&
-        landed.pagination.firstPageTopInset == firstPageHeading &&
         _pageBreakAnchor == null;
     final chapterChanged =
         _publishedContent != null &&
@@ -1066,7 +1022,6 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
           pageBreak: pageBreak,
           cache: _textLayout,
           localImageSizes: imageSizes,
-          firstPageTopInset: firstPageHeading,
         );
       }
     } catch (_) {
@@ -1426,25 +1381,6 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
             key: ValueKey('reader-retained-leaf-$index'),
             child: page,
           ),
-          if (index == 0 && pagination.firstPageTopInset > 0)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              height: pagination.firstPageTopInset,
-              child: ClipRect(
-                child: Align(
-                  alignment: Alignment.topLeft,
-                  child: AppText(
-                    adjacent?.chapter.title ?? _publishedTitle ?? widget.title,
-                    key: ValueKey('reader-first-page-heading-$spread'),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: _bodyHeadingStyle,
-                  ),
-                ),
-              ),
-            ),
         ],
       );
       page = ReaderTurnScope(
@@ -1768,23 +1704,16 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
       final size = constraints.biggest;
       final bookLayout = _layoutFor(size, widget.title);
       final scaler = MediaQuery.textScalerOf(context);
-      final firstPageHeading = _firstPageHeading(
-        widget.title,
-        widget.content,
-        bookLayout.pageSize,
-        scaler,
-      );
       final key = _paginationKey(
         widget.chapterKey,
         widget.content,
         bookLayout,
         scaler,
         _pageBreakAnchor,
-        firstPageHeading,
       );
       if (_layoutKey != key) {
         _layoutKey = key;
-        unawaited(_layout(bookLayout, scaler, key, firstPageHeading));
+        unawaited(_layout(bookLayout, scaler, key));
       }
       _scheduleAdjacent(size, scaler);
       final pagination = _pagination;
@@ -1804,7 +1733,9 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         );
       }
       if (pagination == null) {
-        if (widget.useReaderLoadingIndicator) return const ReaderLoadingIndicator();
+        if (widget.useReaderLoadingIndicator) {
+          return const ReaderLoadingIndicator();
+        }
         return Stack(
           fit: StackFit.expand,
           children: [

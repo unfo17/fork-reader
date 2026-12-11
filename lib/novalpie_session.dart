@@ -9,10 +9,12 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import 'book_import_limits.dart';
 
+typedef NovalPieChapterBody = ({String? heading, List<String> paragraphs});
+
 abstract interface class NovalPieClient {
   Future<dynamic> get(String path, [Map<String, String>? query]);
   Future<void> favorite(int book, String type, bool selected);
-  Future<List<String>> chapter(int book, int chapter);
+  Future<NovalPieChapterBody> chapter(int book, int chapter);
 }
 
 class NovalPieSession implements NovalPieClient {
@@ -528,7 +530,7 @@ class NovalPieSession implements NovalPieClient {
       });
 
   @override
-  Future<List<String>> chapter(int book, int chapter) => _run((browser) async {
+  Future<NovalPieChapterBody> chapter(int book, int chapter) => _run((browser) async {
     if (_readerOwner != null) throw const FormatException('请先返回 Reading 阅读器');
     if (_loginOpen) throw const FormatException('请先完成 NovalPie 登录');
     if (account.value == null) throw const FormatException('请在设置中登录 NovalPie');
@@ -554,9 +556,10 @@ class NovalPieSession implements NovalPieClient {
             document.readyState === 'loading') return false;
         const article = document.querySelector('article.reader-content');
         if (!article) return false;
-        const item = article.querySelector('.chapter-item[data-chapter-id="$chapter"]');
-        const blocks = item ? [item.children[1]] :
-          [...article.querySelectorAll('.page-content'), ...article.querySelectorAll(':scope > div:not([class])')];
+        const item = article.querySelector(':scope > .chapter-item[data-chapter-id="$chapter"]');
+        if (!item && article.querySelector(':scope > .chapter-item')) return false;
+        const blocks = item ? [item.querySelector(':scope > .chapter-separator + div:not([class])')] :
+          [...article.querySelectorAll(':scope > .page-container > .page-content, :scope > div:not([class])')];
         for (const block of blocks) {
           if (!block) continue;
           const notice = block.querySelector('.max-w-md > .text-red-600');
@@ -600,13 +603,27 @@ class NovalPieSession implements NovalPieClient {
           visit(block);
           flush();
         }
-        return output.length ? JSON.stringify(output) : false;
+        if (!output.length) return false;
+        const heading = item
+          ? item.querySelector(':scope > .chapter-separator > h2')?.textContent || item.dataset.chapterTitle
+          : document.querySelector('.reader-status-bar .status-chapter, .reader-status-bar-scroll .status-chapter')
+              ?.textContent.trim().match(/^.*?章-"(.*)"(?: \\(\\d+\\/\\d+\\))?\$/)?.[1];
+        return JSON.stringify({
+          heading: heading?.replace(/\\s+/g, ' ').trim() || null,
+          paragraphs: output
+        });
       })()
     ''', timeout: const Duration(seconds: 25));
-    if (contents is Map && contents['error'] is String) {
-      throw FormatException(contents['error'] as String);
+    final result = contents as Map;
+    if (result['error'] case final String error) {
+      throw FormatException(error);
     }
-    return (contents as List).whereType<String>().toList(growable: false);
+    return (
+      heading: result['heading'] as String?,
+      paragraphs: (result['paragraphs'] as List)
+          .whereType<String>()
+          .toList(growable: false),
+    );
   });
 }
 

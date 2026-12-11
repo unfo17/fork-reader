@@ -9,6 +9,7 @@ import 'book_search.dart';
 import 'offline_cache.dart';
 import 'local_books.dart';
 import 'network_status.dart';
+import 'novalpie_repository.dart';
 import 'legacy_transport.dart';
 import 'reader_content.dart'
     show ReaderContent, readerHasMissingIllustrations, readerIllustrationUrl;
@@ -451,7 +452,7 @@ class OfflineNovelRepository extends FrameChangeNotifier
     final request = _retainRequest(id, chapter.id, epoch);
     try {
       final previous = await cache.readChapter(id, chapter.id);
-      final text = await _fetch(id, chapter, request);
+      final text = await _fetch(id, chapter, request, saved: previous);
       if (previous != null &&
           readerHasMissingIllustrations(previous) &&
           !_hasIllustration(text)) {
@@ -494,7 +495,7 @@ class OfflineNovelRepository extends FrameChangeNotifier
       if (!_illustrationRepairs.add(request.key) && request.response == null) {
         return null;
       }
-      final repaired = await _fetch(id, chapter, request);
+      final repaired = await _fetch(id, chapter, request, saved: saved);
       if (!_hasIllustration(repaired)) return null;
       await _saveBody(id, chapter.id, repaired, epoch);
       return repaired;
@@ -647,11 +648,15 @@ class OfflineNovelRepository extends FrameChangeNotifier
   Future<String> _fetch(
     int id,
     NovelChapter chapter,
-    _ChapterRequest request,
-  ) => request.response ??= () async {
+    _ChapterRequest request, {
+    String? saved,
+  }) => request.response ??= () async {
     if (offline) throw const FormatException('当前无网络连接，这一章尚未缓存');
     final text = await remote.chapterContent(id, chapter);
     if (text.trim().isEmpty) throw const FormatException('章节正文为空');
+    if (saved != null && NovalPieRepository.isBookId(id)) {
+      return NovalPieRepository.preserveCachedPositions(saved, text);
+    }
     return text;
   }();
 
@@ -666,13 +671,21 @@ class OfflineNovelRepository extends FrameChangeNotifier
     final request = _retainRequest(novelId, chapter.id, epoch);
     try {
       final saved = await cache.readChapter(novelId, chapter.id);
-      if (saved != null) return saved;
-      if (saved != null && offline) {
-        throw const FormatException('本章旧缓存被插图标记截断，请联网刷新本章；原缓存仍保留');
+      if (saved != null &&
+          (offline ||
+              !NovalPieRepository.isBookId(novelId) ||
+              !NovalPieRepository.legacyChapter(saved))) {
+        return saved;
       }
-      final text = await _fetch(novelId, chapter, request);
-      await _saveBody(novelId, chapter.id, text, epoch);
-      return text;
+      try {
+        final text = await _fetch(novelId, chapter, request, saved: saved);
+        if (saved != null && readerHasMissingIllustrations(text)) return saved;
+        await _saveBody(novelId, chapter.id, text, epoch);
+        return text;
+      } catch (_) {
+        if (saved != null) return saved;
+        rethrow;
+      }
     } finally {
       _releaseRequest(request);
     }
@@ -770,6 +783,7 @@ class OfflineNovelRepository extends FrameChangeNotifier
       job.phase = DownloadPhase.downloading;
       _jobChanged(job.novel.id);
       final cachedIllustrations = <String>{};
+      final novalPie = NovalPieRepository.isBookId(meta.id);
       for (final chapter in selected) {
         if (!_current(job)) return;
         if (job._completedChapters.contains(chapter.id)) continue;
@@ -781,8 +795,10 @@ class OfflineNovelRepository extends FrameChangeNotifier
           final saved = await cache.readChapter(meta.id, chapter.id);
           if (!_current(job)) return;
           var text = saved;
-          if (text == null || readerHasMissingIllustrations(text)) {
-            text = await _fetch(meta.id, chapter, request);
+          if (text == null ||
+              readerHasMissingIllustrations(text) ||
+              novalPie && NovalPieRepository.legacyChapter(text)) {
+            text = await _fetch(meta.id, chapter, request, saved: saved);
             if (saved != null && readerHasMissingIllustrations(text)) {
               job.cachingIllustrations = true;
               throw const FormatException('本章插图地址暂未完整返回，原有正文已保留，请稍后继续缓存');

@@ -8712,19 +8712,15 @@ class _ReaderPageState extends State<ReaderPage>
               page.fragments.first.text,
             )?.startsWith('wenku-local:') !=
             true) {
-      final fragment = page.fragments.first;
       return ReaderTurnPart(
-        bounds: fragment.rect,
-        child: Padding(
-          padding: EdgeInsets.only(top: fragment.rect.top),
-          child: _paragraphContent(
-            content.paragraphs,
-            fragment.paragraph,
-            style,
-            fullPage: true,
-            content: content,
-            sourceChapter: chapterIndex,
-          ),
+        bounds: page.fragments.first.rect,
+        child: _paragraphContent(
+          content.paragraphs,
+          page.fragments.first.paragraph,
+          style,
+          fullPage: true,
+          content: content,
+          sourceChapter: chapterIndex,
         ),
       );
     }
@@ -11192,14 +11188,16 @@ class _ReaderPageState extends State<ReaderPage>
                   ),
                   itemBuilder: (context, chapter, data, row) {
                     if (row < 0) {
+                      if (NovalPieRepository.isBookId(widget.novel.id)) {
+                        return const SizedBox.shrink();
+                      }
                       return _scrollHeading(
                         chapter,
                         prefs,
                         ink,
                         continuation: chapter != _scrollStream.originChapter,
                         showTitle:
-                            !(isLocalBook(widget.novel.id) ||
-                                NovalPieRepository.isBookId(widget.novel.id)) ||
+                            !isLocalBook(widget.novel.id) ||
                             !readerHasLeadingChapterTitle(
                               data.content,
                               appText(
@@ -11339,9 +11337,10 @@ class _ReaderPageState extends State<ReaderPage>
               return ReaderPagedChapter(
                 key: (widget.novel.id, index),
                 content: display.content,
-                title: NovalPieRepository.isBookId(widget.novel.id)
-                    ? sourceBook.readingTitleFor(index)
-                    : readerInformationTitle(sourceBook.readingTitleFor(index), index + 1),
+                title: readerInformationTitle(
+                  sourceBook.readingTitleFor(index),
+                  index + 1,
+                ),
                 titleForAnchor: (anchor) =>
                     readerInformationTitle(pageTitle(index, anchor), index + 1),
                 pageBuilder: (page) => _pagedLeaf(
@@ -11400,7 +11399,6 @@ class _ReaderPageState extends State<ReaderPage>
                               paper: Theme.of(context).colorScheme.surface,
                               style: paragraphStyle,
                               title: chapter.title,
-                              showChapterHeading: NovalPieRepository.isBookId(widget.novel.id),
                               useReaderLoadingIndicator: online,
                               bookTitle: _sourceBook.title,
                               chrome: _chrome,

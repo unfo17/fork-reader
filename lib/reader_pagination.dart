@@ -141,18 +141,10 @@ class ReaderLeaf {
 }
 
 class ReaderPagination {
-  ReaderPagination(this.pages, this.size)
-    : _glyphCache = null,
-      firstPageTopInset = 0;
-  ReaderPagination._measured(
-    this.pages,
-    this.size,
-    this._glyphCache,
-    this.firstPageTopInset,
-  );
+  ReaderPagination(this.pages, this.size) : _glyphCache = null;
+  ReaderPagination._measured(this.pages, this.size, this._glyphCache);
   final List<ReaderLeaf> pages;
   final Size size;
-  final double firstPageTopInset;
   final _ReaderVerticalPageCache? _glyphCache;
   @visibleForTesting
   int get debugGlyphPageBuilds => _glyphCache?.pageBuilds ?? 0;
@@ -330,17 +322,13 @@ Future<ReaderPagination?> paginateReader({
   ReaderTextAnchor? pageBreak,
   ReaderTextLayoutCache? cache,
   Map<String, Size> localImageSizes = const {},
-  double firstPageTopInset = 0,
 }) async {
   final pages = <ReaderLeaf>[];
-  final heading = firstPageTopInset.clamp(0.0, size.height * .4);
-  double pageTop() => pages.isEmpty ? heading : 0;
-  double bodyHeight() => size.height - pageTop();
   var fragments = <ReaderPageFragment>[];
   var columns = <_VerticalColumn>[];
   var pageText = StringBuffer();
   var previousParagraph = -1;
-  var y = heading;
+  var y = 0.0;
   var right = size.width;
   final clock = Stopwatch()..start();
   final painter = TextPainter(
@@ -423,7 +411,7 @@ Future<ReaderPagination?> paginateReader({
         previousFormat,
         font: font,
         lineHeight: style.height ?? 1.72,
-        width: vertical ? bodyHeight() : size.width,
+        width: vertical ? size.height : size.width,
         defaultGap: preferences.paragraphGap,
         overrideGap: preferences.paragraphGapOverride,
       );
@@ -453,7 +441,7 @@ Future<ReaderPagination?> paginateReader({
             end: text.length,
             text: text,
             rect: vertical
-                ? Rect.fromLTWH(right - extent, pageTop(), extent, bodyHeight())
+                ? Rect.fromLTWH(right - extent, 0, extent, size.height)
                 : Rect.fromLTWH(0, y, size.width, extent),
             rule: true,
           ),
@@ -469,11 +457,9 @@ Future<ReaderPagination?> paginateReader({
       if (imageUrl?.startsWith('wenku-local:') == true &&
           localImageSizes.containsKey(imageUrl)) {
         final natural = localImageSizes[imageUrl]!;
-        final imageSize = LocalImageLayout.fromParagraph(text).resolve(
-          natural: natural,
-          available: Size(size.width, bodyHeight()),
-          fontSize: font,
-        );
+        final imageSize = LocalImageLayout.fromParagraph(
+          text,
+        ).resolve(natural: natural, available: size, fontSize: font);
         if (!vertical) {
           if (y + imageSize.height > size.height + .1 && fragments.isNotEmpty) {
             flush();
@@ -512,7 +498,7 @@ Future<ReaderPagination?> paginateReader({
               text: text,
               rect: Rect.fromLTWH(
                 right - width + (width - imageSize.width) / 2,
-                pageTop(),
+                0,
                 imageSize.width,
                 imageSize.height,
               ),
@@ -531,7 +517,7 @@ Future<ReaderPagination?> paginateReader({
             start: 0,
             end: text.length,
             text: text,
-            rect: Rect.fromLTWH(0, pageTop(), size.width, bodyHeight()),
+            rect: Offset.zero & size,
             image: true,
           ),
         );
@@ -748,12 +734,11 @@ Future<ReaderPagination?> paginateReader({
           final indent = first == 0 && preferences.indent && format.allowsIndent
               ? font * 2
               : 0.0;
-          final usableHeight = bodyHeight();
           var height = indent;
           var end = first;
           while (end < clusters.length &&
               (end == first || end != breakCluster) &&
-              (end == first || height + advances[end] <= usableHeight)) {
+              (end == first || height + advances[end] <= size.height)) {
             if (clusters[end] == '\n') {
               end++;
               break;
@@ -796,14 +781,11 @@ Future<ReaderPagination?> paginateReader({
                   end < clusters.length &&
                   end - first > 1 &&
                   clusters[end - 1] != '\n'
-              ? math.max(
-                  0.0,
-                  (usableHeight - indent - used) / (end - first - 1),
-                )
+              ? math.max(0.0, (size.height - indent - used) / (end - first - 1))
               : 0.0;
           final alignmentOffset = switch (format.alignment) {
-            'right' || 'end' => math.max(0.0, usableHeight - indent - used),
-            'center' => math.max(0.0, usableHeight - indent - used) / 2,
+            'right' || 'end' => math.max(0.0, size.height - indent - used),
+            'center' => math.max(0.0, size.height - indent - used) / 2,
             _ => 0.0,
           };
           var glyphY = indent + alignmentOffset;
@@ -821,7 +803,7 @@ Future<ReaderPagination?> paginateReader({
               left:
                   left +
                   (width - font - (format.ruby.isEmpty ? 0 : font * .52)) / 2,
-              indent: pageTop() + indent + alignmentOffset,
+              indent: indent + alignmentOffset,
               font: font,
               extra: extra,
               format: format,
@@ -833,7 +815,7 @@ Future<ReaderPagination?> paginateReader({
               start: sourceStart,
               end: sourceEnd,
               text: text.substring(sourceStart, sourceEnd),
-              rect: Rect.fromLTWH(left, pageTop(), width, glyphY - extra),
+              rect: Rect.fromLTWH(left, 0, width, glyphY - extra),
             ),
           );
           right -= width;
@@ -854,12 +836,7 @@ Future<ReaderPagination?> paginateReader({
     flush();
     if (pages.isEmpty) pages.add(ReaderLeaf(const []));
     return current()
-        ? ReaderPagination._measured(
-            List.unmodifiable(pages),
-            size,
-            glyphCache,
-            heading,
-          )
+        ? ReaderPagination._measured(List.unmodifiable(pages), size, glyphCache)
         : null;
   } finally {
     painter.dispose();
