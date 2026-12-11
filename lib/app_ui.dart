@@ -1672,7 +1672,8 @@ class NovelCover extends StatelessWidget {
         ],
       ),
     );
-    final face = novel.coverUrl == null
+    final online = LegacyCover.isOnline(novel.id);
+    final face = novel.coverUrl == null && !online
         ? fallback
         : Builder(
             builder: (context) {
@@ -1683,6 +1684,49 @@ class NovelCover extends StatelessWidget {
                   label: '正在载入封面',
                 ),
               );
+              Widget image(Uint8List? bytes, bool failed) {
+                if (bytes == null) {
+                  return failed ? fallback : placeholder;
+                }
+                return Image.memory(
+                  bytes,
+                  key: ValueKey((
+                    'book-cover',
+                    novel.id,
+                    online ? null : novel.coverUrl,
+                  )),
+                  cacheWidth: novelCoverDecodeWidth(
+                    width,
+                    MediaQuery.devicePixelRatioOf(context),
+                  ),
+                  fit: BoxFit.cover,
+                  gaplessPlayback: true,
+                  errorBuilder: (context, error, stack) => fallback,
+                  frameBuilder: (context, child, frame, synchronous) =>
+                      CoverArrival(
+                        bytes: bytes,
+                        ready: frame != null,
+                        placeholder: placeholder,
+                        recordArrival: recordArrival,
+                        retainOnReplacement: online,
+                        fade: fadeIn,
+                        // Transparent PNGs keep the same substrate when the
+                        // skeleton leaves; only the decorative bones vanish.
+                        child: ColoredBox(
+                          color: Theme.of(context).colorScheme.surface,
+                          child: child,
+                        ),
+                      ),
+                );
+              }
+
+              if (online) {
+                return _OnlineBookCoverBytes(
+                  key: ValueKey(novel.id),
+                  book: novel,
+                  builder: image,
+                );
+              }
               return FutureBuilder<Uint8List>(
                 key: ValueKey('cover-bytes-${novel.id}'),
                 future: novel.coverUrl?.startsWith('wenku-local:') == true
@@ -1692,35 +1736,7 @@ class NovelCover extends StatelessWidget {
                     LocalBookMedia.peek(novel.coverUrl) ??
                     LegacyCover.peek(novel.id),
                 builder: (context, snapshot) {
-                  final bytes = snapshot.data;
-                  if (bytes == null) {
-                    return snapshot.hasError ? fallback : placeholder;
-                  }
-                  return Image.memory(
-                    bytes,
-                    key: ValueKey(('book-cover', novel.id, novel.coverUrl)),
-                    cacheWidth: novelCoverDecodeWidth(
-                      width,
-                      MediaQuery.devicePixelRatioOf(context),
-                    ),
-                    fit: BoxFit.cover,
-                    gaplessPlayback: true,
-                    errorBuilder: (context, error, stack) => fallback,
-                    frameBuilder: (context, child, frame, synchronous) =>
-                        CoverArrival(
-                          bytes: bytes,
-                          ready: frame != null,
-                          placeholder: placeholder,
-                          recordArrival: recordArrival,
-                          fade: fadeIn,
-                          // Transparent PNGs keep the same substrate when the
-                          // skeleton leaves; only the decorative bones vanish.
-                          child: ColoredBox(
-                            color: Theme.of(context).colorScheme.surface,
-                            child: child,
-                          ),
-                        ),
-                  );
+                  return image(snapshot.data, snapshot.hasError);
                 },
               );
             },
@@ -1742,6 +1758,71 @@ class NovelCover extends StatelessWidget {
             ),
     );
   }
+}
+
+class _OnlineBookCoverBytes extends StatefulWidget {
+  const _OnlineBookCoverBytes({
+    super.key,
+    required this.book,
+    required this.builder,
+  });
+
+  final Novel book;
+  final Widget Function(Uint8List? bytes, bool failed) builder;
+
+  @override
+  State<_OnlineBookCoverBytes> createState() => _OnlineBookCoverBytesState();
+}
+
+class _OnlineBookCoverBytesState extends State<_OnlineBookCoverBytes> {
+  late Uint8List? _bytes = LegacyCover.peek(widget.book.id);
+  late final StreamSubscription<Uint8List> _changes;
+  bool _failed = false;
+  int _request = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _changes = LegacyCover.changes(widget.book.id).listen((bytes) {
+      if (mounted && !identical(_bytes, bytes)) setState(() => _bytes = bytes);
+    });
+    unawaited(_load());
+  }
+
+  @override
+  void didUpdateWidget(_OnlineBookCoverBytes oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.book.coverUrl != widget.book.coverUrl) {
+      _failed = false;
+      unawaited(_load());
+    }
+  }
+
+  Future<void> _load() async {
+    final request = ++_request;
+    try {
+      final bytes = await LegacyCover.bytes(
+        widget.book.id,
+        url: widget.book.coverUrl,
+      );
+      if (mounted && request == _request && _bytes == null) {
+        setState(() => _bytes = bytes);
+      }
+    } catch (_) {
+      if (mounted && request == _request && _bytes == null) {
+        setState(() => _failed = true);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_changes.cancel());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_bytes, _failed);
 }
 
 /// Extends grayscale cover luminance behind floating controls.

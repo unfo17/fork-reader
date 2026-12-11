@@ -1346,14 +1346,16 @@ class DiscoverPage extends StatelessWidget {
                             feed?.tags.join(','),
                           )),
                           books: featured,
-                          batchSize:
+                          maximumBooks:
                               state.discoveryShelfPreferences.maximumBooks,
                           loadMore: feed?.hasMore == true && feed?.error == null
-                              ? feed!.loadMore
+                              ? (_) => feed!.loadMore()
                               : null,
                           library: state,
                           repeatFill:
                               state.discoveryShelfPreferences.repeatFill,
+                          progressiveLoad:
+                              state.discoveryShelfPreferences.progressiveLoad,
                           reduceMotion: state.reduceMotion,
                           animateEntrance: true,
                           onOpen: (book, tag) => openDetail(
@@ -2448,13 +2450,20 @@ class _ShelfPageState extends State<ShelfPage>
             )
           : (state.shelfContent.record, _shelfContentCategory),
     );
-    final batch = state.shelfPreferences.maximumBooks;
+    final preferences = state.shelfPreferences;
+    final limit = preferences.progressiveLoad
+        ? BookShelfPreferences.lookAhead + 1
+        : preferences.maximumBooks;
     if (_previewScope != scope) {
       _previewScope = scope;
-      _previewLimit = batch;
+      _previewLimit = limit;
       _previewKey = null;
     }
-    final pending = ids.take(_previewLimit).toList(growable: false);
+    final pending = ids
+        .take(
+          preferences.progressiveLoad ? math.max(limit, _previewLimit) : limit,
+        )
+        .toList(growable: false);
     final known = {
       for (final id in pending)
         if (_known(id) case final book?) id: book,
@@ -2485,14 +2494,18 @@ class _ShelfPageState extends State<ShelfPage>
           return ArchiveFileCarousel(
             key: const ValueKey('bookshelf-preview'),
             books: books,
-            batchSize: batch,
+            maximumBooks: preferences.maximumBooks,
             loadMore: pending.length < ids.length || waiting
-                ? () async {
+                ? (requiredCount) async {
                     if (waiting) await _previewRequest;
-                    if (pending.length < ids.length &&
+                    final wanted = math.min(
+                      ids.length,
+                      requiredCount + pending.length - books.length,
+                    );
+                    if (wanted > _previewLimit &&
                         mounted &&
                         _previewScope == scope) {
-                      setState(() => _previewLimit += batch);
+                      setState(() => _previewLimit = wanted);
                     }
                   }
                 : null,
@@ -2501,6 +2514,7 @@ class _ShelfPageState extends State<ShelfPage>
             reduceMotion: state.reduceMotion,
             animateEntrance: true,
             repeatFill: state.shelfPreferences.repeatFill,
+            progressiveLoad: preferences.progressiveLoad,
             sourceLabel: state.combinedShelf
                 ? (book) => bookshelfSource(book.id, _offline)
                 : null,
@@ -2826,7 +2840,7 @@ class _ShelfPageState extends State<ShelfPage>
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 24),
                         child: showPreview
-                            ? _preview(featured.take(featuredCount).toList())
+                            ? _preview(featured)
                             : AppText(
                                 featured.isEmpty
                                     ? '立体书架暂无符合条件的书籍'
@@ -5737,8 +5751,11 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   void _syncNativeChrome() {
-    if (mounted && _readium!.controls.value != _chromeTarget)
-      _showChrome(_readium!.controls.value);
+    if (mounted && _readium!.controls.value != _chromeTarget) {
+      // Readium's accessibility action and taps over a retained page can
+      // commit through this notifier instead of the regular content tap.
+      _showChrome(_readium!.controls.value, userInitiated: true);
+    }
   }
 
   ReaderQuoteSelection _nativeQuote(String text, {bool selection = false}) {
@@ -7951,13 +7968,14 @@ class _ReaderPageState extends State<ReaderPage>
     _saveWhenIdle();
   }
 
-  void _showChrome(bool visible) {
+  void _showChrome(bool visible, {bool userInitiated = false}) {
     if (visible) {
       _dismissChromeHint?.call();
       _dismissChromeHint = null;
     }
     final changed = _chromeTarget != visible;
     if (changed) {
+      if (visible && userInitiated) AppHaptics.readerMenuOpened(context);
       unawaited(
         widget.state.setReaderChromeVisible(visible).catchError((Object _) {
           if (mounted) showNovelFeedback(context, '控件显示偏好未保存，请重试');
@@ -8046,8 +8064,8 @@ class _ReaderPageState extends State<ReaderPage>
   void _toggleChrome() {
     if ((_readium?.canShowChrome ?? _ready) &&
         !_toolsOpen && !_catalogueOpen && !_findOpen) {
-      AppHaptics.play(context, HapticCue.action);
-      _showChrome(!_chromeTarget);
+      if (_chromeTarget) AppHaptics.play(context, HapticCue.action);
+      _showChrome(!_chromeTarget, userInitiated: true);
     }
   }
 

@@ -12,6 +12,7 @@ import 'archive_shelf_geometry.dart';
 import 'archive_shelf_loading.dart';
 import 'catalog.dart';
 import 'book_source_badge.dart';
+import 'book_shelf_preferences.dart';
 import 'performance_preferences.dart';
 import 'library_reflow.dart';
 import 'legacy_cover.dart';
@@ -32,9 +33,10 @@ class ArchiveFileCarousel extends StatefulWidget {
     this.library,
     this.entry = ReadingEntry.discovery,
     this.repeatFill = true,
+    this.progressiveLoad = true,
     this.showChrome = true,
     this.initialIndex = 0,
-    this.batchSize,
+    this.maximumBooks,
     this.loadMore,
   });
   final List<Novel> books;
@@ -45,14 +47,15 @@ class ArchiveFileCarousel extends StatefulWidget {
   final LibraryState? library;
   final ReadingEntry entry;
   final bool repeatFill;
+  final bool progressiveLoad;
 
   /// Keeps the physical bank while omitting its browsing labels and actions.
   final bool showChrome;
 
   /// Applied only when this carousel is first mounted, within the book range.
   final int initialIndex;
-  final int? batchSize;
-  final Future<void> Function()? loadMore;
+  final int? maximumBooks;
+  final Future<void> Function(int requiredCount)? loadMore;
 
   @override
   State<ArchiveFileCarousel> createState() => _ArchiveFileCarouselState();
@@ -69,40 +72,40 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   late List<Novel> _books;
   bool _loadScheduled = false;
   bool _loadingPage = false;
-  bool get _repeatFill =>
-      widget.repeatFill &&
-      _books.length == widget.books.length &&
-      widget.loadMore == null;
+  bool get _usesLookAhead =>
+      widget.progressiveLoad &&
+      (widget.maximumBooks != null || widget.loadMore != null);
+  bool get _repeatFill => widget.repeatFill && !_hasMore;
   bool get _hasMore =>
-      _books.length < widget.books.length || widget.loadMore != null;
+      _usesLookAhead &&
+      (_books.length < widget.books.length || widget.loadMore != null);
 
   void _refreshBooks() {
-    _books = widget.batchSize == null
+    final limit = _usesLookAhead ? _limit : widget.maximumBooks;
+    _books = limit == null || limit >= widget.books.length
         ? widget.books
-        : widget.books.take(_limit).toList(growable: false);
+        : widget.books.take(limit).toList(growable: false);
   }
 
   void _requestIfNearEnd(int lane) {
-    if (!_hasMore ||
-        _loadScheduled ||
-        _loadingPage ||
-        lane < _books.length - 4) {
-      return;
-    }
+    if (!_hasMore) return;
+    _limit = math.max(_limit, lane + BookShelfPreferences.lookAhead + 1);
+    if (_limit <= _books.length || _loadScheduled) return;
     _loadScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadScheduled = false;
       if (!mounted || !_hasMore) return;
-      if (_books.length < widget.books.length) {
+      if (_books.length < math.min(_limit, widget.books.length)) {
         setState(() {
           final oldBooks = _books;
-          _limit += widget.batchSize!;
           _refreshBooks();
           _syncBooks(oldBooks);
         });
-      } else if (widget.loadMore case final load?) {
+      }
+      if (widget.loadMore case final load?
+          when !_loadingPage && _limit > widget.books.length) {
         _loadingPage = true;
-        unawaited(load().whenComplete(() => _loadingPage = false));
+        unawaited(load(_limit).whenComplete(() => _loadingPage = false));
       }
     });
     WidgetsBinding.instance.ensureVisualUpdate();
@@ -129,10 +132,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   @override
   void initState() {
     super.initState();
-    _limit = math.max(
-      widget.batchSize ?? widget.books.length,
-      widget.initialIndex + 1,
-    );
+    _limit = widget.initialIndex + BookShelfPreferences.lookAhead + 1;
     _refreshBooks();
     final initialIndex = _books.isEmpty
         ? 0
@@ -146,6 +146,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     _entrance.addListener(_pose.inkChanged);
     _active = ValueNotifier(initialIndex);
     _window.value = _pose.focus ~/ _windowStride;
+    _requestIfNearEnd(initialIndex);
   }
 
   @override
@@ -165,16 +166,18 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   void didUpdateWidget(ArchiveFileCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
     final oldBooks = _books;
-    if (widget.batchSize != oldWidget.batchSize) {
-      _limit = math.max(widget.batchSize ?? widget.books.length, _limit);
-    }
-    if (widget.batchSize case final batch?
-        when oldBooks.length == oldWidget.books.length &&
-            widget.books.length > oldWidget.books.length) {
-      _limit = math.max(_limit, oldBooks.length + batch);
+    if (_usesLookAhead) {
+      _limit = math.max(
+        _limit,
+        _active.value + BookShelfPreferences.lookAhead + 1,
+      );
     }
     _refreshBooks();
     _syncBooks(oldBooks);
+    if (widget.books.length != oldWidget.books.length ||
+        widget.progressiveLoad != oldWidget.progressiveLoad) {
+      _requestIfNearEnd(_active.value);
+    }
     if (widget.reduceMotion) _finishEntrance();
   }
 
@@ -410,8 +413,9 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                               ),
                           ],
                         );
-                        if (widget.batchSize == null)
+                        if (widget.maximumBooks == null && !_usesLookAhead) {
                           return bank(0, _pose.poolCount);
+                        }
                         return ValueListenableBuilder<int>(
                           valueListenable: _window,
                           builder: (context, _, _) {
@@ -862,6 +866,9 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                         // identity survives pool wrapping and viewport resizing.
                         heroTag: CoverHeroTag(this, book.id),
                         reduced: _reduced,
+                        warmAhead: _usesLookAhead
+                            ? BookShelfPreferences.lookAhead
+                            : 2,
                       ),
                     ),
                     if (widget.showChrome) ...[
@@ -1075,6 +1082,7 @@ class _LazyArchiveCover extends StatefulWidget {
     required this.height,
     required this.heroTag,
     required this.reduced,
+    required this.warmAhead,
   });
   final Novel book;
   final _WavePose pose;
@@ -1082,6 +1090,7 @@ class _LazyArchiveCover extends StatefulWidget {
   final double width, height;
   final Object heroTag;
   final bool reduced;
+  final int warmAhead;
   @override
   State<_LazyArchiveCover> createState() => _LazyArchiveCoverState();
 }
@@ -1094,23 +1103,29 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
     if ((focus - widget.index).abs() > widget.pose.edgeSlots) return false;
     if (_coverVisible || (focus.round() - widget.index).abs() <= 1) return true;
     final url = widget.book.coverUrl;
-    if (url == null) return false;
-    return url.startsWith('wenku-local:')
-        ? LocalBookMedia.hasCachedCover(url)
+    return url?.startsWith('wenku-local:') == true
+        ? LocalBookMedia.hasCachedCover(url!)
         : LegacyCover.hasCached(widget.book.id);
   }
 
-  bool get _warm => (widget.pose.focus.round() - widget.index).abs() <= 2;
+  int get _warmBand {
+    final distance = widget.index - widget.pose.focus.round();
+    if (distance.abs() <= 2) return 2;
+    if (distance > 2 && distance <= widget.warmAhead) return 1;
+    return 0;
+  }
+
   bool get _focused => widget.pose.focus.round() == widget.index;
   bool _coverVisible = false;
-  late bool _lastFocused, _lastWarm;
+  late bool _lastFocused;
+  late int _lastWarmBand;
   Object? _warming;
   @override
   void initState() {
     super.initState();
     _coverVisible = _shouldShowCover;
     _lastFocused = _focused;
-    _lastWarm = _warm;
+    _lastWarmBand = _warmBand;
     widget.pose.addListener(_changed);
   }
 
@@ -1122,7 +1137,8 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
 
   void _prewarm() {
     final book = widget.book;
-    if (!_warm ||
+    final band = _warmBand;
+    if (band == 0 ||
         book.coverUrl == null ||
         !TickerMode.valuesOf(context).enabled) {
       return;
@@ -1131,7 +1147,7 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
       widget.width,
       MediaQuery.devicePixelRatioOf(context),
     );
-    final key = (book.id, book.coverUrl, width);
+    final key = (book.id, book.coverUrl, width, band);
     if (_warming == key) return;
     _warming = key;
     unawaited(() async {
@@ -1139,7 +1155,7 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
         final bytes = book.coverUrl!.startsWith('wenku-local:')
             ? await LocalBookMedia.loadCover(book.coverUrl!)
             : await LegacyCover.bytes(book.id, url: book.coverUrl);
-        if (!mounted || !_warm || _warming != key) return;
+        if (!mounted || _warmBand != 2 || _warming != key) return;
         // Decode one detent before the face is mounted, at exactly the same
         // resolution/key as NovelCover. No extra image widgets or tickers.
         await precacheImage(
@@ -1160,20 +1176,20 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
       oldWidget.pose.removeListener(_changed);
       widget.pose.addListener(_changed);
     }
-    if (oldWidget.book.id != widget.book.id ||
-        oldWidget.book.coverUrl != widget.book.coverUrl) {
+    if (oldWidget.book.id != widget.book.id) {
       _coverVisible = false;
     }
     _coverVisible = _shouldShowCover;
     _lastFocused = _focused;
-    _lastWarm = _warm;
+    _lastWarmBand = _warmBand;
     _prewarm();
   }
 
   void _changed() {
-    if (_warm != _lastWarm) {
-      _lastWarm = _warm;
-      if (_warm) {
+    final band = _warmBand;
+    if (band != _lastWarmBand) {
+      _lastWarmBand = band;
+      if (band != 0) {
         _prewarm();
       } else {
         _warming = null;

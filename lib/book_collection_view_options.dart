@@ -148,15 +148,17 @@ class BookCollectionViewOptions extends StatelessWidget {
                     shelfPreferences.copyWith(minimumBooks: value),
                   ),
                 ),
-                const SizedBox(height: 8),
-                _ShelfCountSetting(
-                  key: const ValueKey('shelf-maximum-books'),
-                  label: '每批展示本数',
-                  value: shelfPreferences.maximumBooks,
-                  onChanged: (value) => onShelfPreferencesChanged!(
-                    shelfPreferences.copyWith(maximumBooks: value),
+                if (!shelfPreferences.progressiveLoad) ...[
+                  const SizedBox(height: 8),
+                  _ShelfCountSetting(
+                    key: const ValueKey('shelf-maximum-books'),
+                    label: '最多展示本数',
+                    value: shelfPreferences.maximumBooks,
+                    onChanged: (value) => onShelfPreferencesChanged!(
+                      shelfPreferences.copyWith(maximumBooks: value),
+                    ),
                   ),
-                ),
+                ],
                 const SizedBox(height: 8),
                 _ShelfToggle(
                   key: const ValueKey('shelf-repeat-fill'),
@@ -166,17 +168,17 @@ class BookCollectionViewOptions extends StatelessWidget {
                     shelfPreferences.copyWith(repeatFill: value),
                   ),
                 ),
-                const SizedBox(height: 8),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: AppText(
-                    '翻到末尾前会加载下一批。全部加载后，可选择循环浏览。',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                if (target == BookCollectionViewTarget.all) ...[
+                  const SizedBox(height: 8),
+                  _ShelfToggle(
+                    key: const ValueKey('shelf-progressive-load'),
+                    label: '懒加载',
+                    value: shelfPreferences.progressiveLoad,
+                    onChanged: (value) => onShelfPreferencesChanged!(
+                      shelfPreferences.copyWith(progressiveLoad: value),
                     ),
                   ),
-                ),
+                ],
               ],
             ),
           ),

@@ -18,8 +18,8 @@ const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
   defaultValue: readiumUpdateRepository,
 );
-const currentAppVersion = '1.0.1-readium-preview.31';
-const currentAppBuild = 2427;
+const currentAppVersion = '1.0.1-readium-preview.32';
+const currentAppBuild = 2428;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(
@@ -292,15 +292,10 @@ bool _canRetryUpdateTransport(Object failure) =>
     failure is TlsException ||
     failure is HttpException;
 
-class _DigestSink implements Sink<Digest> {
-  Digest? value;
-  @override
-  void add(Digest data) => value = data;
-  @override
-  void close() {}
-}
-
 class UpdateDownload {
+  UpdateDownload({this.onSwitchRoute});
+
+  final VoidCallback? onSwitchRoute;
   bool cancelled = false;
   HttpClient? _client;
   void cancel() {
@@ -310,6 +305,20 @@ class UpdateDownload {
 
   void check() {
     if (cancelled) throw UpdateCancelled();
+  }
+
+  Future<void> switchRoute(
+    UpdateAsset asset,
+    File file,
+    void Function(int) progress,
+  ) async {
+    check();
+    onSwitchRoute?.call();
+    if (asset.digest == null) {
+      if (await file.exists()) await file.delete();
+      progress(0);
+    }
+    check();
   }
 }
 
@@ -515,10 +524,15 @@ class GithubUpdateSource implements UpdateSource {
       }
     }
     final client = _clientFactory()
-      ..connectionTimeout = Duration(seconds: _mirrored ? 4 : 15);
+      ..connectionTimeout = Duration(seconds: _mirrored ? 4 : 15)
+      ..autoUncompress = false;
     task._client = client;
-    IOSink? sink;
+    RandomAccessFile? output;
     try {
+      var offset = asset.digest != null && await file.exists()
+          ? await file.length()
+          : 0;
+      if (offset >= asset.size) offset = 0;
       var url = _assetTransport(asset);
       HttpClientResponse? response;
       for (var hop = 0; hop < 6; hop++) {
@@ -542,6 +556,10 @@ class GithubUpdateSource implements UpdateSource {
             .timeout(Duration(seconds: _mirrored ? 4 : 15));
         request.followRedirects = false;
         request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+        request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+        if (offset > 0) {
+          request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
+        }
         request.headers.set(
           HttpHeaders.acceptHeader,
           'application/octet-stream',
@@ -558,7 +576,7 @@ class GithubUpdateSource implements UpdateSource {
           final location = candidate.headers.value(HttpHeaders.locationHeader);
           if (location == null) throw const FormatException('下载重定向无效');
           url = url.resolve(location);
-          await candidate.drain<void>();
+          await candidate.drain<void>().timeout(const Duration(seconds: 8));
           continue;
         }
         response = candidate;
@@ -567,42 +585,59 @@ class GithubUpdateSource implements UpdateSource {
       if (response?.statusCode == 409) {
         throw const FormatException('更新文件已变化，请重新检查版本后下载');
       }
-      if (response == null || response.statusCode != 200) {
+      if (response == null ||
+          (response.statusCode != HttpStatus.ok &&
+              response.statusCode != HttpStatus.partialContent)) {
         throw UpdateServiceUnavailable('安装包下载服务 ${response?.statusCode ?? 0}');
       }
       final type = response.headers.contentType?.mimeType;
       if (type == 'text/html' || type == 'application/json') {
         throw const UpdateServiceUnavailable('下载线路未返回安装包');
       }
-      sink = file.openWrite();
-      var count = 0;
-      final digest = _DigestSink();
-      final hashing = asset.digest == null
-          ? null
-          : sha256.startChunkedConversion(digest);
+      if (response.statusCode == HttpStatus.partialContent) {
+        final range = response.headers.value(HttpHeaders.contentRangeHeader);
+        if (offset == 0 ||
+            range != 'bytes $offset-${asset.size - 1}/${asset.size}') {
+          throw const UpdateServiceUnavailable('下载线路返回的续传范围无效');
+        }
+      } else {
+        // Some mirrors ignore Range. Overwrite only after a full response
+        // starts, so a connection error leaves the saved bytes available.
+        offset = 0;
+      }
+      output = await file.open(
+        mode: offset == 0 ? FileMode.write : FileMode.append,
+      );
+      var count = offset;
+      if (count > 0) progress(count);
       await for (final chunk in response.timeout(
         Duration(seconds: _mirrored ? 10 : 15),
       )) {
         task.check();
         count += chunk.length;
         if (count > asset.size) throw const FormatException('安装包大小不匹配');
-        hashing?.add(chunk);
-        sink.add(chunk);
+        await output.writeFrom(chunk);
         progress(count);
       }
-      hashing?.close();
-      await sink.flush();
+      await output.flush();
+      await output.close();
+      output = null;
       task.check();
       if (count < asset.size) {
         throw const UpdateServiceUnavailable('安装包传输未完成');
       }
-      if (asset.digest != null && digest.value.toString() != asset.digest) {
+      if (asset.digest != null &&
+          (await sha256.bind(file.openRead()).first).toString() !=
+              asset.digest) {
         throw const FormatException('安装包校验失败，请重新下载');
       }
     } finally {
-      await sink?.close();
-      client.close(force: true);
-      task._client = null;
+      try {
+        await output?.close();
+      } finally {
+        client.close(force: true);
+        task._client = null;
+      }
     }
   }
 }
@@ -641,10 +676,7 @@ class MirrorFirstUpdateSource implements UpdateSource {
     } catch (failure) {
       task.check();
       if (!_canRetryUpdateTransport(failure)) rethrow;
-      // Never append original-host bytes to a partially downloaded mirror APK.
-      if (await file.exists()) await file.delete();
-      task.check();
-      progress(0);
+      await task.switchRoute(asset, file, progress);
       onRoute?.call(true);
       await original.download(asset, file, task, progress);
     }
@@ -728,8 +760,7 @@ class AdaptiveUpdateSource implements UpdateSource {
         if (!_canRetryUpdateTransport(failure) || route == backupDownload) {
           rethrow;
         }
-        if (await file.exists()) await file.delete();
-        progress(0);
+        await task.switchRoute(asset, file, progress);
       }
     }
   }
@@ -848,6 +879,7 @@ class AppUpdates extends ChangeNotifier {
       installing = false,
       needsPermission = false;
   int bytes = 0;
+  bool switchingDownloadRoute = false;
   bool _disposed = false;
   UpdateDownload? _download;
   Future<InstalledApp>? _loadingInfo;
@@ -980,13 +1012,19 @@ class AppUpdates extends ChangeNotifier {
     if (_disposed || busy || !available || selected == null || target == null) {
       return;
     }
-    final task = UpdateDownload();
+    final task = UpdateDownload(
+      onSwitchRoute: () {
+        switchingDownloadRoute = true;
+        _notify();
+      },
+    );
     _download = task;
     downloading = true;
     _ready = null;
     needsPermission = false;
     error = null;
     bytes = 0;
+    switchingDownloadRoute = false;
     _notify();
     Directory? attempt;
     var retained = false;
@@ -1002,8 +1040,12 @@ class AppUpdates extends ChangeNotifier {
       final part = File('${attempt.path}/pending.apk.part');
       final notificationClock = Stopwatch()..start();
       await source.download(selected, part, task, (count) {
+        final resumed = switchingDownloadRoute && count > 0;
+        if (resumed) switchingDownloadRoute = false;
         bytes = count;
-        if (notificationClock.elapsedMilliseconds >= 100 ||
+        if (resumed ||
+            count == 0 ||
+            notificationClock.elapsedMilliseconds >= 100 ||
             count == selected.size) {
           notificationClock.reset();
           _notify();
@@ -1042,10 +1084,14 @@ class AppUpdates extends ChangeNotifier {
           await attempt.delete(recursive: true);
         }
       } finally {
-        await _networkPriority(false);
-        _download = null;
-        downloading = false;
-        _notify();
+        try {
+          await _networkPriority(false);
+        } finally {
+          _download = null;
+          downloading = false;
+          switchingDownloadRoute = false;
+          _notify();
+        }
       }
     }
   }

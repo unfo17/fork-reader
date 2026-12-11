@@ -681,6 +681,7 @@ class _UpdateTransferAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final downloaded = service.downloaded != null;
     final working = service.downloading;
+    final size = service.asset!.size;
     final retry = !downloaded && service.error != null;
     final label = working
         ? '取消下载'
@@ -704,7 +705,13 @@ class _UpdateTransferAction extends StatelessWidget {
                   children: [
                     AppText(
                       working
-                          ? '正在下载更新'
+                          ? service.switchingDownloadRoute
+                                ? '正在切换下载线路'
+                                : service.bytes == 0
+                                ? '正在连接下载线路'
+                                : service.bytes >= size
+                                ? '正在校验安装包'
+                                : '正在下载更新'
                           : service.installing
                           ? '正在打开安装程序'
                           : label,
@@ -718,8 +725,8 @@ class _UpdateTransferAction extends StatelessWidget {
                       downloaded
                           ? '安装包 ${service.downloadedInfo!.version} · 构建 ${service.downloadedInfo!.build}'
                           : working
-                          ? '${(service.bytes / 1048576).toStringAsFixed(1)} / ${(service.asset!.size / 1048576).toStringAsFixed(1)} MiB'
-                          : '${(service.asset!.size / 1048576).toStringAsFixed(1)} MiB',
+                          ? '${(service.bytes / 1048576).toStringAsFixed(1)} / ${(size / 1048576).toStringAsFixed(1)} MiB'
+                          : '${(size / 1048576).toStringAsFixed(1)} MiB',
                       key: downloaded
                           ? const ValueKey('downloaded-app-version')
                           : null,
@@ -739,8 +746,8 @@ class _UpdateTransferAction extends StatelessWidget {
                 label: label,
                 working: working,
                 completed: downloaded,
-                value: service.asset!.size > 0
-                    ? service.bytes / service.asset!.size
+                value: size > 0 && (service.bytes > 0 || !working)
+                    ? service.bytes / size
                     : null,
                 onPressed: working
                     ? service.cancelDownload
