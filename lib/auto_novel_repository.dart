@@ -268,11 +268,25 @@ class AutoNovelRepository extends NovelRepository {
       throw const FormatException('请先登录机翻机器人');
     }
     var didRefresh = false;
+    var generalAudienceOnly = false;
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15);
     try {
       for (var i = 0; i < 4; i++) {
-        final request = await client.openUrl(method, uri);
+        final webCatalogue = method == 'GET' && uri.path == '/api/novel';
+        final fullCatalogue =
+            webCatalogue &&
+            !generalAudienceOnly &&
+            session.allowsFullWebCatalogue(token);
+        final requestUri = webCatalogue
+            ? uri.replace(
+                queryParameters: {
+                  ...uri.queryParameters,
+                  'level': fullCatalogue ? '0' : '1',
+                },
+              )
+            : uri;
+        final request = await client.openUrl(method, requestUri);
         request.followRedirects = false;
         if (token != null && uri.path.startsWith('/api/')) {
           request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
@@ -286,7 +300,7 @@ class AutoNovelRepository extends NovelRepository {
         );
         final location = response.headers.value(HttpHeaders.locationHeader);
         if (method == 'GET' && response.isRedirect && location != null) {
-          final target = uri.resolve(location);
+          final target = requestUri.resolve(location);
           if (target.origin != origin || target.userInfo.isNotEmpty) {
             throw const FormatException('下载地址已变更，请到官网查看');
           }
@@ -305,6 +319,13 @@ class AutoNovelRepository extends NovelRepository {
           didRefresh = true;
           token = await session.tokenForRequest(force: true);
           if (token == null) throw const FormatException('登录已失效，请重新登录');
+          continue;
+        }
+        if (fullCatalogue &&
+            (response.statusCode == HttpStatus.unauthorized ||
+                response.statusCode == HttpStatus.forbidden)) {
+          await response.drain<void>().timeout(const Duration(seconds: 15));
+          generalAudienceOnly = true;
           continue;
         }
         switch (response.statusCode) {
@@ -536,11 +557,8 @@ class AutoNovelRepository extends NovelRepository {
                   if (tag.isNotEmpty && !tag.contains(RegExp(r'[\s$]')))
                     '-$tag\$',
               ].where((value) => value.isNotEmpty).join(' '),
-              'level': web
-                  ? '1'
-                  : collection
-                  ? '$wenkuLevel'
-                  : '0',
+              if (!web) 'level': collection ? '$wenkuLevel' : '0',
+              if (web && favorites) 'level': '1',
               if (favorites) 'sort': 'create',
               if (web) ...{
                 'provider': _providers,

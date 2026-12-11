@@ -26,9 +26,22 @@ class NoveliaSession {
   final _cookies = <String, String>{};
   String? _token;
   DateTime? _expires;
+  int? _fullWebCatalogueSince;
   Future<String?>? _renewing;
   Timer? _expiryTimer;
   int _generation = 0;
+
+  /// Uses the same account age and role as the site's catalogue selector.
+  /// The server still authorizes the token attached to the request.
+  bool allowsFullWebCatalogue(String? token) {
+    final now = DateTime.now();
+    final since = _fullWebCatalogueSince;
+    return token != null &&
+        token == _token &&
+        _expires?.isAfter(now) == true &&
+        since != null &&
+        now.millisecondsSinceEpoch ~/ Duration.millisecondsPerSecond >= since;
+  }
 
   Future<void> restore() async {
     final generation = _generation;
@@ -158,6 +171,14 @@ class NoveliaSession {
       (payload['exp'] as int) * 1000,
     );
     final remaining = expires.difference(DateTime.now());
+    final created = payload['crat'];
+    final role = payload['role'];
+    _fullWebCatalogueSince =
+        created is int &&
+            created > 0 &&
+            const {'restricted', 'member', 'trusted', 'admin'}.contains(role)
+        ? created + const Duration(days: 30).inSeconds
+        : null;
     _token = token.trim();
     _expires = expires;
     _account.value = remaining.isNegative ? null : payload['sub'] as String;
@@ -189,6 +210,7 @@ class NoveliaSession {
     _expiryTimer?.cancel();
     _token = null;
     _expires = null;
+    _fullWebCatalogueSince = null;
     _cookies.clear();
     _account.value = null;
   }
@@ -235,7 +257,8 @@ class NoveliaSession {
         if (operation == 'refresh') throw const _NoveliaUnauthorized();
         throw const FormatException('机翻机器人拒绝了登录，请核对账号、密码或官网账号状态');
       }
-      if (operation == 'login' && response.statusCode == HttpStatus.badRequest) {
+      if (operation == 'login' &&
+          response.statusCode == HttpStatus.badRequest) {
         throw const FormatException('请核对机翻机器人账号和密码，或在官网确认账号状态');
       }
       if (response.statusCode == HttpStatus.tooManyRequests) {
