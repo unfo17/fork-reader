@@ -667,6 +667,7 @@ class LiquidGlass extends StatefulWidget {
     this.radius = 28,
     this.padding = EdgeInsets.zero,
     this.onTap,
+    this.onLongPress,
     this.haptic = HapticCue.action,
     this.semanticLabel,
     this.elevated = false,
@@ -686,6 +687,7 @@ class LiquidGlass extends StatefulWidget {
   final double radius;
   final EdgeInsetsGeometry padding;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final HapticCue? haptic;
   final String? semanticLabel;
   final bool elevated;
@@ -709,8 +711,17 @@ class _LiquidGlassState extends State<LiquidGlass> {
   bool _cancelledPress = false;
   int _iconActivation = 0;
 
+  VoidCallback? _action(VoidCallback? callback) => callback == null
+      ? null
+      : () {
+          AppHaptics.play(context, widget.haptic);
+          setState(() => _iconActivation++);
+          callback();
+        };
+
   @override
   Widget build(BuildContext context) {
+    final interactive = widget.onTap != null || widget.onLongPress != null;
     final dark = Theme.of(context).brightness == Brightness.dark;
     final media = MediaQuery.of(context);
     final opaque = media.highContrast && !widget.transparent;
@@ -762,21 +773,16 @@ class _LiquidGlassState extends State<LiquidGlass> {
             Material(
               color: Colors.transparent,
               child: Semantics(
-                button: widget.onTap != null,
+                button: interactive,
                 label: widget.semanticLabel,
                 child: InkWell(
                   enableFeedback: false,
-                  onTap: widget.onTap == null
-                      ? null
-                      : () {
-                          AppHaptics.play(context, widget.haptic);
-                          setState(() => _iconActivation++);
-                          widget.onTap!();
-                        },
-                  onTapCancel: widget.onTap == null
+                  onTap: _action(widget.onTap),
+                  onLongPress: _action(widget.onLongPress),
+                  onTapCancel: !interactive
                       ? null
                       : () => _cancelledPress = true,
-                  onHighlightChanged: widget.onTap == null
+                  onHighlightChanged: !interactive
                       ? null
                       : (pressed) => setState(() {
                           _pressed = pressed;
@@ -789,7 +795,7 @@ class _LiquidGlassState extends State<LiquidGlass> {
                   child: Padding(
                     padding: widget.padding,
                     child: ArchiveIconContact(
-                      pressed: _pressed,
+                      pressed: interactive && _pressed,
                       activation: _iconActivation,
                       child: GlassForeground(child: widget.child),
                     ),
@@ -904,16 +910,9 @@ class GlassIconButton extends StatelessWidget {
       ),
     );
     final semanticLabel = appText(context, label);
-    final longPress = onLongPress == null
-        ? null
-        : () {
-            AppHaptics.play(context, haptic);
-            onLongPress!();
-          };
     final action = Semantics(
       button: true,
-      enabled: onPressed != null || longPress != null,
-      onLongPress: longPress,
+      enabled: onPressed != null || onLongPress != null,
       child: Tooltip(
         message: semanticLabel,
         triggerMode: TooltipTriggerMode.manual,
@@ -928,6 +927,7 @@ class GlassIconButton extends StatelessWidget {
                   elevated: false,
                   semanticLabel: semanticLabel,
                   onTap: onPressed,
+                  onLongPress: onLongPress,
                   haptic: haptic,
                   child: content,
                 )
@@ -936,34 +936,28 @@ class GlassIconButton extends StatelessWidget {
                   transparent: transparent,
                   label: semanticLabel,
                   onPressed: onPressed,
+                  onLongPress: onLongPress,
                   haptic: haptic,
                   child: content,
                 ),
         ),
       ),
     );
-    final face = liveGlass ? action : MergeSemantics(child: action);
     return LibraryReflowPart(
       // The label and Material button action must share one boundary instead
       // of lending the label to the enclosing book-open action.
-      child: longPress == null
-          ? face
-          : GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              excludeFromSemantics: true,
-              onLongPress: longPress,
-              child: face,
-            ),
+      child: liveGlass ? action : MergeSemantics(child: action),
     );
   }
 }
 
 /// Retains standard keyboard, focus and gesture-arena handling without adding a
 /// live backdrop pass for every visible content-row action.
-class _PaintedIconAction extends StatefulWidget {
+class _PaintedIconAction extends StatelessWidget {
   const _PaintedIconAction({
     required this.label,
     required this.onPressed,
+    required this.onLongPress,
     required this.haptic,
     required this.child,
     required this.size,
@@ -972,22 +966,16 @@ class _PaintedIconAction extends StatefulWidget {
 
   final String label;
   final VoidCallback? onPressed;
+  final VoidCallback? onLongPress;
   final HapticCue? haptic;
   final Widget child;
   final bool transparent;
   final Size size;
 
   @override
-  State<_PaintedIconAction> createState() => _PaintedIconActionState();
-}
-
-class _PaintedIconActionState extends State<_PaintedIconAction> {
-  int _iconActivation = 0;
-
-  @override
   Widget build(BuildContext context) {
     final appearance = GlassAppearance.of(context);
-    final fill = widget.transparent
+    final fill = transparent
         ? Colors.transparent
         : MediaQuery.highContrastOf(context)
         ? Theme.of(context).colorScheme.surface
@@ -995,63 +983,70 @@ class _PaintedIconActionState extends State<_PaintedIconAction> {
             context,
             opacity: appearance.opacity,
           ).withValues(alpha: appearance.opacity);
-    return Semantics(
-      label: widget.label,
-      child: DecoratedBox(
-        decoration: ShapeDecoration(color: fill, shape: const CircleBorder()),
-        child: Material(
-          type: MaterialType.transparency,
-          child: IconButton(
-            onPressed: widget.onPressed == null
+    return DecoratedBox(
+      decoration: ShapeDecoration(color: fill, shape: const CircleBorder()),
+      child: Material(
+        type: MaterialType.transparency,
+        child: ArchiveIconResponse.builder(
+          haptic: haptic,
+          enabled: onPressed != null || onLongPress != null,
+          builder: (context, activate) {
+            void Function()? respond(VoidCallback? action) => action == null
                 ? null
                 : () {
-                    AppHaptics.play(context, widget.haptic);
-                    setState(() => _iconActivation++);
-                    widget.onPressed!();
-                  },
-            icon: widget.child,
-            iconSize: 21,
-            enableFeedback: false,
-            padding: EdgeInsets.zero,
-            constraints: BoxConstraints.tight(widget.size),
-            visualDensity: VisualDensity.standard,
-            splashColor: Colors.transparent,
-            style:
-                IconButton.styleFrom(
-                  fixedSize: widget.size,
-                  shape: const CircleBorder(),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  animationDuration: MediaQuery.disableAnimationsOf(context)
-                      ? Duration.zero
-                      : NovelMotion.contact,
-                  splashFactory: NoSplash.splashFactory,
-                ).copyWith(
-                  foregroundBuilder: (context, states, child) =>
-                      ArchiveIconContact(
-                        pressed: states.contains(WidgetState.pressed),
-                        activation: _iconActivation,
-                        child: child!,
-                      ),
-                  overlayColor: const WidgetStatePropertyAll(
-                    Colors.transparent,
+                    activate();
+                    action();
+                  };
+            final button = IconButton(
+              onPressed: respond(onPressed),
+              icon: child,
+              iconSize: 21,
+              enableFeedback: false,
+              padding: EdgeInsets.zero,
+              constraints: BoxConstraints.tight(size),
+              visualDensity: VisualDensity.standard,
+              splashColor: Colors.transparent,
+              style:
+                  IconButton.styleFrom(
+                    fixedSize: size,
+                    shape: const CircleBorder(),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    animationDuration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : NovelMotion.contact,
+                    splashFactory: NoSplash.splashFactory,
+                  ).copyWith(
+                    overlayColor: const WidgetStatePropertyAll(
+                      Colors.transparent,
+                    ),
+                    backgroundColor: WidgetStateProperty.resolveWith((states) {
+                      if (states.contains(WidgetState.disabled)) {
+                        return Colors.transparent;
+                      }
+                      final alpha =
+                          states.contains(WidgetState.pressed) ||
+                              states.contains(WidgetState.focused)
+                          ? .08
+                          : states.contains(WidgetState.hovered)
+                          ? .04
+                          : 0.0;
+                      return Theme.of(
+                        context,
+                      ).colorScheme.onSurface.withValues(alpha: alpha);
+                    }),
                   ),
-                  backgroundColor: WidgetStateProperty.resolveWith((states) {
-                    if (states.contains(WidgetState.disabled)) {
-                      return Colors.transparent;
-                    }
-                    final alpha =
-                        states.contains(WidgetState.pressed) ||
-                            states.contains(WidgetState.focused)
-                        ? .08
-                        : states.contains(WidgetState.hovered)
-                        ? .04
-                        : 0.0;
-                    return Theme.of(
-                      context,
-                    ).colorScheme.onSurface.withValues(alpha: alpha);
-                  }),
-                ),
-          ),
+            );
+            return Semantics(
+              label: label,
+              child: onLongPress == null
+                  ? button
+                  : GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onLongPress: respond(onLongPress),
+                      child: button,
+                    ),
+            );
+          },
         ),
       ),
     );

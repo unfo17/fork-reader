@@ -12,12 +12,14 @@ import '../legacy_transport.dart';
 const officialUpdateRepository = 'mikufoxxx/Wenku8_Flutter';
 const readiumUpdateRepository = 'unfo17/fork-reader';
 const updateMirrorOrigin = 'https://git.3952039.xyz';
+const readiumUpdateProxy = 'https://gh-proxy.com';
+const readiumDownloadProxy = 'https://ghfast.top';
 const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
   defaultValue: readiumUpdateRepository,
 );
-const currentAppVersion = '1.0.1-readium-preview.26';
-const currentAppBuild = 2422;
+const currentAppVersion = '1.0.1-readium-preview.27';
+const currentAppBuild = 2423;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(
@@ -284,6 +286,12 @@ class UpdateServiceUnavailable extends HttpException {
   const UpdateServiceUnavailable(super.message);
 }
 
+bool _canRetryUpdateTransport(Object failure) =>
+    failure is SocketException ||
+    failure is TimeoutException ||
+    failure is TlsException ||
+    failure is HttpException;
+
 class _DigestSink implements Sink<Digest> {
   Digest? value;
   @override
@@ -319,15 +327,21 @@ class GithubUpdateSource implements UpdateSource {
   GithubUpdateSource({
     this.repository = updateRepository,
     this.gateway,
+    this.proxy,
     this.assetExtension,
     HttpClient Function()? clientFactory,
-  }) : _clientFactory = clientFactory ?? HttpClient.new;
+  }) : assert(gateway == null || proxy == null),
+       _clientFactory = clientFactory ?? HttpClient.new;
   final String repository;
   final String? assetExtension;
 
   /// Canonical release identity stays on GitHub; only transport is mirrored.
   final Uri? gateway;
+  final Uri? proxy;
   final HttpClient Function() _clientFactory;
+  bool get _mirrored => gateway != null || proxy != null;
+
+  Uri _proxyUrl(Uri url) => Uri.parse('${proxy!.origin}/$url');
   Uri _gateway() {
     final uri = gateway!;
     if (uri.scheme != 'https' ||
@@ -343,7 +357,7 @@ class GithubUpdateSource implements UpdateSource {
   }
 
   Uri _assetTransport(UpdateAsset asset) {
-    if (gateway == null) {
+    if (!_mirrored) {
       // The API binds the download to the revalidated immutable asset ID and
       // avoids the GitHub HTML endpoint used by browser_download_url.
       return asset.id == null
@@ -368,6 +382,7 @@ class GithubUpdateSource implements UpdateSource {
         parts[5] != asset.name) {
       throw const FormatException('安装包下载地址无效');
     }
+    if (proxy != null) return _proxyUrl(url);
     return _gateway().replace(
       pathSegments: parts,
       queryParameters: asset.id == null ? null : {'asset': '${asset.id}'},
@@ -384,33 +399,34 @@ class GithubUpdateSource implements UpdateSource {
     if (!RegExp(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$').hasMatch(repository)) {
       throw const FormatException('更新仓库格式错误');
     }
+    task?.check();
     final client = _clientFactory()
-      ..connectionTimeout = Duration(seconds: gateway == null ? 12 : 4);
+      ..connectionTimeout = Duration(seconds: _mirrored ? 4 : 12);
     if (task != null) {
-      task.check();
       task._client = client;
     }
     try {
+      final list = _listsReleases && suffix == 'latest' && gateway == null;
+      final github = Uri.https(
+        'api.github.com',
+        list
+            ? '/repos/$repository/releases'
+            : '/repos/$repository/releases/$suffix',
+        list ? {'per_page': '100'} : null,
+      );
+      final url = gateway != null
+          ? _gateway().resolve(
+              assetExtension == null
+                  ? '/api/releases/latest'
+                  : '/api/releases/${assetExtension == '.ipa' ? 'ios' : 'harmony'}',
+            )
+          : proxy == null
+          ? github
+          : _proxyUrl(github);
       final request = await client
-          .getUrl(
-            gateway == null
-                ? Uri.https(
-                    'api.github.com',
-                    _listsReleases && suffix == 'latest'
-                        ? '/repos/$repository/releases'
-                        : '/repos/$repository/releases/$suffix',
-                    _listsReleases && suffix == 'latest'
-                        ? {'per_page': '100'}
-                        : null,
-                  )
-                : _gateway().resolve(
-                    assetExtension == null
-                        ? '/api/releases/latest'
-                        : '/api/releases/${assetExtension == '.ipa' ? 'ios' : 'harmony'}',
-                  ),
-          )
-          .timeout(Duration(seconds: gateway == null ? 12 : 4));
-      if (gateway != null) request.followRedirects = false;
+          .getUrl(url)
+          .timeout(Duration(seconds: _mirrored ? 4 : 12));
+      if (_mirrored) request.followRedirects = false;
       request.headers.set(
         HttpHeaders.acceptHeader,
         'application/vnd.github+json',
@@ -419,7 +435,7 @@ class GithubUpdateSource implements UpdateSource {
       request.headers.set('X-GitHub-Api-Version', '2022-11-28');
       request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
       final response = await request.close().timeout(
-        Duration(seconds: gateway == null ? 20 : 8),
+        Duration(seconds: _mirrored ? 8 : 20),
       );
       if (response.statusCode == 404) return null;
       if (response.statusCode != 200) {
@@ -427,7 +443,7 @@ class GithubUpdateSource implements UpdateSource {
       }
       final data = <int>[];
       await for (final chunk in response.timeout(
-        Duration(seconds: gateway == null ? 20 : 6),
+        Duration(seconds: _mirrored ? 6 : 20),
       )) {
         data.addAll(chunk);
         if (data.length > (_listsReleases ? 4 : 1) * 1024 * 1024) {
@@ -437,7 +453,7 @@ class GithubUpdateSource implements UpdateSource {
       Map<String, dynamic> metadata;
       try {
         final value = jsonDecode(utf8.decode(data));
-        if (_listsReleases && gateway == null && suffix == 'latest') {
+        if (list) {
           if (value is! List) throw const FormatException('版本列表格式错误');
           final candidates =
               value
@@ -446,7 +462,9 @@ class GithubUpdateSource implements UpdateSource {
                   .whereType<AppRelease>()
                   .where(
                     (item) => item.assets.any(
-                      (asset) => asset.name.endsWith(assetExtension ?? '.apk'),
+                      (asset) =>
+                          asset.name.endsWith(assetExtension ?? '.apk') &&
+                          (proxy == null || asset.digest != null),
                     ),
                   )
                   .toList()
@@ -458,7 +476,7 @@ class GithubUpdateSource implements UpdateSource {
         }
         metadata = value;
       } on FormatException {
-        if (gateway != null) {
+        if (_mirrored) {
           throw const UpdateServiceUnavailable('更新镜像返回无效响应');
         }
         rethrow;
@@ -478,7 +496,10 @@ class GithubUpdateSource implements UpdateSource {
     void Function(int bytes) progress,
   ) async {
     task.check();
-    if (gateway == null && asset.id != null) {
+    if (proxy != null && asset.digest == null) {
+      throw const UpdateServiceUnavailable('该安装包没有镜像下载所需的校验摘要');
+    }
+    if (!_mirrored && asset.id != null) {
       final parts = asset.url.pathSegments;
       if (parts.length != 6 ||
           !listEquals(parts.take(2).toList(), repository.split('/')) ||
@@ -494,7 +515,7 @@ class GithubUpdateSource implements UpdateSource {
       }
     }
     final client = _clientFactory()
-      ..connectionTimeout = Duration(seconds: gateway == null ? 15 : 4);
+      ..connectionTimeout = Duration(seconds: _mirrored ? 4 : 15);
     task._client = client;
     IOSink? sink;
     try {
@@ -505,8 +526,8 @@ class GithubUpdateSource implements UpdateSource {
         if (url.scheme != 'https' ||
             url.userInfo.isNotEmpty ||
             url.port != 443 ||
-            !(gateway != null
-                    ? {gateway!.host}
+            !(_mirrored
+                    ? {(gateway ?? proxy)!.host}
                     : const {
                         'github.com',
                         'api.github.com',
@@ -518,7 +539,7 @@ class GithubUpdateSource implements UpdateSource {
         }
         final request = await client
             .getUrl(url)
-            .timeout(Duration(seconds: gateway == null ? 15 : 4));
+            .timeout(Duration(seconds: _mirrored ? 4 : 15));
         request.followRedirects = false;
         request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
         request.headers.set(
@@ -528,10 +549,10 @@ class GithubUpdateSource implements UpdateSource {
         request.headers.set(HttpHeaders.userAgentHeader, 'Wenku8-Flutter');
         request.headers.set('X-GitHub-Api-Version', '2022-11-28');
         final candidate = await request.close().timeout(
-          Duration(seconds: gateway == null ? 30 : 8),
+          Duration(seconds: gateway != null ? 8 : 15),
         );
         if (const [301, 302, 303, 307, 308].contains(candidate.statusCode)) {
-          if (gateway != null) {
+          if (_mirrored) {
             throw const UpdateServiceUnavailable('更新镜像暂不可用');
           }
           final location = candidate.headers.value(HttpHeaders.locationHeader);
@@ -549,6 +570,10 @@ class GithubUpdateSource implements UpdateSource {
       if (response == null || response.statusCode != 200) {
         throw UpdateServiceUnavailable('安装包下载服务 ${response?.statusCode ?? 0}');
       }
+      final type = response.headers.contentType?.mimeType;
+      if (type == 'text/html' || type == 'application/json') {
+        throw const UpdateServiceUnavailable('下载线路未返回安装包');
+      }
       sink = file.openWrite();
       var count = 0;
       final digest = _DigestSink();
@@ -556,7 +581,7 @@ class GithubUpdateSource implements UpdateSource {
           ? null
           : sha256.startChunkedConversion(digest);
       await for (final chunk in response.timeout(
-        Duration(seconds: gateway == null ? 30 : 10),
+        Duration(seconds: _mirrored ? 10 : 15),
       )) {
         task.check();
         count += chunk.length;
@@ -591,19 +616,13 @@ class MirrorFirstUpdateSource implements UpdateSource {
   final UpdateSource mirror, original;
   final void Function(bool original)? onRoute;
 
-  static bool _canRetry(Object failure) =>
-      failure is SocketException ||
-      failure is TimeoutException ||
-      failure is TlsException ||
-      failure is HttpException;
-
   @override
   Future<AppRelease?> latest() async {
     onRoute?.call(false);
     try {
       return await mirror.latest();
     } catch (failure) {
-      if (!_canRetry(failure)) rethrow;
+      if (!_canRetryUpdateTransport(failure)) rethrow;
       onRoute?.call(true);
       return original.latest();
     }
@@ -621,13 +640,97 @@ class MirrorFirstUpdateSource implements UpdateSource {
       await mirror.download(asset, file, task, progress);
     } catch (failure) {
       task.check();
-      if (!_canRetry(failure)) rethrow;
+      if (!_canRetryUpdateTransport(failure)) rethrow;
       // Never append original-host bytes to a partially downloaded mirror APK.
       if (await file.exists()) await file.delete();
       task.check();
       progress(0);
       onRoute?.call(true);
       await original.download(asset, file, task, progress);
+    }
+  }
+}
+
+class AdaptiveUpdateSource implements UpdateSource {
+  AdaptiveUpdateSource({
+    required this.original,
+    required this.mirror,
+    required this.backupDownload,
+    this.mirrorDelay = const Duration(milliseconds: 900),
+  }) : _preferred = original;
+
+  final UpdateSource original, mirror, backupDownload;
+  final Duration mirrorDelay;
+  UpdateSource _preferred;
+
+  @override
+  Future<AppRelease?> latest() {
+    final result = Completer<AppRelease?>();
+    var remaining = 2;
+    var emptyResponse = false;
+    var mirrorStarted = false;
+    Timer? timer;
+
+    void finishWithoutRelease([Object? failure, StackTrace? stack]) {
+      emptyResponse |= failure == null;
+      if (--remaining != 0 || result.isCompleted) return;
+      if (emptyResponse) {
+        result.complete(null);
+      } else {
+        result.completeError(failure!, stack);
+      }
+    }
+
+    Future<void> check(UpdateSource route) async {
+      try {
+        final release = await route.latest();
+        if (result.isCompleted) return;
+        if (release != null) {
+          timer?.cancel();
+          _preferred = route;
+          result.complete(release);
+        } else {
+          finishWithoutRelease();
+        }
+      } catch (failure, stack) {
+        finishWithoutRelease(failure, stack);
+      } finally {
+        if (route == original && !result.isCompleted && !mirrorStarted) {
+          timer?.cancel();
+          mirrorStarted = true;
+          unawaited(check(mirror));
+        }
+      }
+    }
+
+    timer = Timer(mirrorDelay, () {
+      mirrorStarted = true;
+      unawaited(check(mirror));
+    });
+    unawaited(check(original));
+    return result.future;
+  }
+
+  @override
+  Future<void> download(
+    UpdateAsset asset,
+    File file,
+    UpdateDownload task,
+    void Function(int bytes) progress,
+  ) async {
+    for (final route in {_preferred, original, mirror, backupDownload}) {
+      task.check();
+      try {
+        await route.download(asset, file, task, progress);
+        return;
+      } catch (failure) {
+        task.check();
+        if (!_canRetryUpdateTransport(failure) || route == backupDownload) {
+          rethrow;
+        }
+        if (await file.exists()) await file.delete();
+        progress(0);
+      }
     }
   }
 }
@@ -681,6 +784,14 @@ class AppUpdates extends ChangeNotifier {
     mirror: _mirrorSource,
     original: _githubSource,
   );
+  late final _adaptiveSource = AdaptiveUpdateSource(
+    original: _githubSource,
+    mirror: GithubUpdateSource(
+      proxy: Uri.parse(readiumUpdateProxy),
+      assetExtension: notificationAssetExtension,
+    ),
+    backupDownload: GithubUpdateSource(proxy: Uri.parse(readiumDownloadProxy)),
+  );
   bool get _usesMirror => updateRepository == officialUpdateRepository;
   Uri get projectPage => _usesMirror
       ? Uri.parse(updateMirrorOrigin)
@@ -690,7 +801,12 @@ class AppUpdates extends ChangeNotifier {
       : release?.page ??
             Uri.https('github.com', '/$updateRepository/releases/');
   UpdateSource get source =>
-      _source ?? (_usesMirror ? _mirrorFirstSource : _githubSource);
+      _source ??
+      switch (updateRepository) {
+        readiumUpdateRepository => _adaptiveSource,
+        officialUpdateRepository => _mirrorFirstSource,
+        _ => _githubSource,
+      };
 
   Future<void> openProjectPage({bool showRelease = false}) async {
     var page = showRelease ? releasePage : projectPage;

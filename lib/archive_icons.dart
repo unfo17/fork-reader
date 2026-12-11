@@ -272,9 +272,18 @@ class _ArchiveIconResponseState extends State<ArchiveIconResponse> {
   }
 
   void _release(PointerEvent event) {
-    if (event.pointer != _pointer) return;
+    if (!mounted || event.pointer != _pointer) return;
     _pointer = null;
     if (_pressed) setState(() => _pressed = false);
+  }
+
+  @override
+  void didUpdateWidget(ArchiveIconResponse oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled) {
+      _pointer = null;
+      _pressed = false;
+    }
   }
 
   @override
@@ -282,7 +291,7 @@ class _ArchiveIconResponseState extends State<ArchiveIconResponse> {
     onPointerDown: !widget.enabled
         ? null
         : (event) {
-            if (_pointer != null) return;
+            if (!mounted || _pointer != null) return;
             _pointer = event.pointer;
             setState(() => _pressed = true);
           },
@@ -395,7 +404,13 @@ class ArchiveIcon extends Icon {
   @override
   Widget build(BuildContext context) {
     final glyph = symbol ?? ArchiveIconSymbols.resolve(icon);
-    if (glyph == null) return super.build(context);
+    final contact = context
+        .dependOnInheritedWidgetOfExactType<ArchiveIconContact>();
+    // Keep the original drawing when a control has no dedicated vector art,
+    // but let it respond to the same accepted action as the custom icons.
+    if (glyph == null && (icon == null || contact == null || !animate)) {
+      return super.build(context);
+    }
     final theme = IconTheme.of(context);
     final rawSize = size ?? theme.size ?? 24;
     final extent = (applyTextScaling ?? theme.applyTextScaling ?? false)
@@ -405,7 +420,8 @@ class ArchiveIcon extends Icon {
     final opacity = theme.opacity ?? 1;
     final rtl =
         (textDirection ?? Directionality.of(context)) == TextDirection.rtl;
-    final directional = icon?.matchTextDirection ?? _directional(glyph);
+    final directional =
+        glyph != null && (icon?.matchTextDirection ?? _directional(glyph));
     return Semantics(
       label: semanticLabel,
       child: ExcludeSemantics(
@@ -414,12 +430,15 @@ class ArchiveIcon extends Icon {
           child: Center(
             child: _ArchiveGlyph(
               symbol: glyph,
+              fallback: glyph == null ? super.build(context) : null,
               color: tint.withValues(alpha: tint.a * opacity),
-              active: active || icon == CupertinoIcons.book_fill ||
+              active:
+                  active ||
+                  icon == CupertinoIcons.book_fill ||
                   icon == CupertinoIcons.sort_up,
-              pressed: ArchiveIconContact.of(context),
+              pressed: contact?.pressed ?? false,
               ambient: ambient,
-              trigger: (trigger, ArchiveIconContact.activationOf(context)),
+              trigger: (trigger, contact?.activation ?? 0),
               pageAnimation:
                   ArchiveMotionScope.maybeOf(context)?.animation ??
                   ModalRoute.of(context)?.animation,
@@ -451,6 +470,7 @@ class ArchiveIcon extends Icon {
 class _ArchiveGlyph extends StatefulWidget {
   const _ArchiveGlyph({
     required this.symbol,
+    required this.fallback,
     required this.color,
     required this.active,
     required this.pressed,
@@ -464,7 +484,8 @@ class _ArchiveGlyph extends StatefulWidget {
     required this.blendMode,
     required this.size,
   });
-  final ArchiveSymbol symbol;
+  final ArchiveSymbol? symbol;
+  final Widget? fallback;
   final Color color;
   final bool active, pressed, ambient, visible, still, contrast, mirrored;
   final Object? trigger;
@@ -554,8 +575,12 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
   );
   late final _paint = Listenable.merge([_change, _contact, _gesture]);
   ArchiveIconGesture _origin = ArchiveIconGesture.rest;
-  late _IconPose _from = _IconPose.of(widget.symbol, widget.active);
-  late _IconPose _to = _from;
+  late _IconPose? _from = _pose;
+  late _IconPose? _to = _from;
+
+  _IconPose? get _pose => widget.symbol == null
+      ? null
+      : _IconPose.of(widget.symbol!, widget.active);
 
   bool get _still =>
       widget.still ||
@@ -629,7 +654,7 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
 
   void _queueEntrance({bool fromMount = false}) {
     _entryAfterTransition = false;
-    if (_still || !widget.visible) return;
+    if (_still || !widget.visible || widget.fallback != null) return;
     // Start at the rest pose in this frame. Layout verifies visibility before
     // any moving frame is painted, while the clock stays aligned with the
     // route/tab animation rather than starting one frame behind it.
@@ -743,17 +768,18 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
       oldWidget.pageAnimation?.removeStatusListener(_pageChanged);
       _listenToPage(widget.pageAnimation);
     }
-    final next = _IconPose.of(widget.symbol, widget.active);
     final changed =
         oldWidget.symbol != widget.symbol || oldWidget.active != widget.active;
-    if (oldWidget.symbol != widget.symbol ||
-        oldWidget.active != widget.active) {
-      _from = _IconPose.lerp(
-        _from,
-        _to,
-        ArchiveIconMotion.stateCurve.transform(_change.value),
-      );
-      _to = next;
+    if (changed) {
+      final from = _from, to = _to;
+      _to = _pose;
+      _from = from == null || to == null
+          ? _to
+          : _IconPose.lerp(
+              from,
+              to,
+              ArchiveIconMotion.stateCurve.transform(_change.value),
+            );
       if (_still || !widget.visible) {
         _change.value = 1;
       } else {
@@ -795,11 +821,30 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.fallback case final icon?) {
+      if (widget.still) return icon;
+      return RepaintBoundary(
+        child: AnimatedBuilder(
+          animation: _paint,
+          child: icon,
+          builder: (context, child) {
+            final gesture = _sampleGesture(
+              _gesturePhase(_gesture.value, _gestureStart, _gestureSpan),
+              _origin,
+            );
+            return Transform.scale(
+              scale: 1 + .14 * gesture.lead - .09 * _contact.value,
+              child: child,
+            );
+          },
+        ),
+      );
+    }
     final painting = CustomPaint(
       size: Size.square(widget.size),
       painter: _ArchiveGlyphPainter(
-        from: _from,
-        to: _to,
+        from: _from!,
+        to: _to!,
         change: _change,
         contact: _contact,
         gesture: _gesture,
