@@ -312,7 +312,9 @@ class OfflineCacheStore extends ChangeNotifier {
           (NovalPieRepository.isBookId(id) && trimmed == '提示：')) {
         return null;
       }
-      return text;
+      return NovalPieRepository.isBookId(id)
+          ? NovalPieRepository.cleanCachedChapter(text)
+          : text;
     } on FileSystemException {
       return null;
     } on FormatException {

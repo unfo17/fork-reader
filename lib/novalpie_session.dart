@@ -577,7 +577,7 @@ class NovalPieSession implements NovalPieClient {
             return;
           }
           if (node.nodeType !== Node.ELEMENT_NODE ||
-              node.matches('script, style, template, [hidden], [aria-hidden="true"], .error-placeholder')) return;
+              node.matches('script, style, template, [hidden], [aria-hidden="true"], .loading-placeholder, .error-placeholder')) return;
           if (node.tagName === 'IMG') {
             const src = node.currentSrc || node.src;
             if (src.startsWith('https://') && !src.includes('<!--image-->')) {

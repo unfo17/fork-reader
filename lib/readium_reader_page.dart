@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'catalog.dart';
 import 'frame_rate_settings.dart';
+import 'loading_ui.dart';
 import 'local_books.dart';
 import 'reader_preferences.dart';
 import 'readium_page_turn.dart';
@@ -1898,7 +1899,7 @@ body > .center:has(> .tilh > img) + .textbox:has(> .p-author):has(> .p-illust) >
     if (_suspended) return const SizedBox.expand();
     if (publication == null) {
       if (error case final message?) return Center(child: Text(message));
-      return const ReadiumLoadingIndicator();
+      return const ReaderLoadingIndicator();
     }
     return ReadiumPageSurface(
       controller: turns,
@@ -1984,7 +1985,7 @@ body > .center:has(> .tilh > img) + .textbox:has(> .p-author):has(> .p-illust) >
             ),
           ),
           if (!_styleReady && !coverInitialEntry)
-            const ReadiumLoadingIndicator(),
+            const ReaderLoadingIndicator(),
         ],
       ),
     );

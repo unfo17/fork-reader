@@ -24,6 +24,15 @@ class NovalPieRepository {
       NovalPieSession.page('/book/${_siteId(id)}/$chapter');
   bool canExport(int id) => _canExport[id] == true;
 
+  static final _oldIllustrationPlaceholder = RegExp(
+    r'(^|\n\n)(?:图片加载中|正在加载图片)[ .…．]*(?=\n\n<!--image-->)',
+  );
+
+  /// Older bodies may contain the site's loader as a paragraph. Leave its
+  /// slot empty so existing bookmarks keep their source paragraph indices.
+  static String cleanCachedChapter(String text) =>
+      text.replaceAllMapped(_oldIllustrationPlaceholder, (match) => match[1]!);
+
   Future<NovelPage> browse(
     int page, {
     String query = '',
@@ -108,7 +117,7 @@ class NovalPieRepository {
     for (final entry in (entries['chapters'] as List).whereType<Map>()) {
       final chapterId = _integer(entry['id'] ?? entry['chapter_id']);
       if (chapterId == null || chapterId <= 0 || !seen.add(chapterId)) continue;
-      final title = _text(entry['title']);
+      final title = _firstText([entry['title'], entry['chapter_title']]);
       chapters.add(
         NovelChapter(
           title.isEmpty
@@ -131,7 +140,7 @@ class NovalPieRepository {
   Future<String> chapterContent(int id, NovelChapter chapter) async {
     final content = await client.chapter(_siteId(id), chapter.id);
     if (content.isEmpty) throw const FormatException('NovalPie 暂未提供本章正文');
-    return content.join('\n\n');
+    return cleanCachedChapter(content.join('\n\n'));
   }
 
   Future<bool> favoriteStatus(int id) async {

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
 
 import 'archive_design.dart';
 import 'app_language.dart' show AppText;
@@ -11,6 +12,20 @@ import 'archive_shelf_loading.dart';
 import 'book_collection_layout.dart';
 import 'book_grid_density.dart';
 import 'performance_preferences.dart';
+
+class ReaderLoadingIndicator extends StatelessWidget {
+  const ReaderLoadingIndicator({super.key});
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: RepaintBoundary(
+      child: TickerMode(
+        enabled: !MediaQuery.disableAnimationsOf(context),
+        child: const ExpressiveLoadingIndicator(semanticsLabel: '正在加载阅读页面'),
+      ),
+    ),
+  );
+}
 
 enum SkeletonLayout {
   library,

@@ -5,24 +5,10 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart' show VelocityTracker, kLongPressTimeout, kPrimaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
+import 'loading_ui.dart';
 import 'reader_preferences.dart';
 import 'reader_sheet_motion.dart';
 import 'reader_turn_motion.dart';
-
-class ReadiumLoadingIndicator extends StatelessWidget {
-  const ReadiumLoadingIndicator({super.key});
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: RepaintBoundary(
-      child: TickerMode(
-        enabled: !MediaQuery.disableAnimationsOf(context),
-        child: const ExpressiveLoadingIndicator(semanticsLabel: '正在加载阅读页面'),
-      ),
-    ),
-  );
-}
 
 /// A retained image of Readium's rendered page, never re-typeset Flutter text.
 class ReadiumPageFrame {
@@ -2058,7 +2044,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
             child: ColoredBox(
               color: widget.paper,
               key: const ValueKey('readium-entry-cover'),
-              child: const ReadiumLoadingIndicator(),
+              child: const ReaderLoadingIndicator(),
             ),
           ),
         ),

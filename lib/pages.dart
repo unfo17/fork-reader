@@ -1970,6 +1970,8 @@ class _ReaderLoaderPageState extends State<ReaderLoaderPage> {
                           : '请检查网络或本机缓存后重试',
                       onRetry: () => setState(() => _book = _load()),
                     )
+                  : !isLocalBook(widget.novel.id)
+                  ? const ReaderLoadingIndicator()
                   : SafeArea(
                       top:
                           !(preferences.hideSystemStatus &&
@@ -6275,7 +6277,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   int _chapterSwitchTicket = 0;
   int _chapterTurnDirection = 0;
-  int? _pendingChapter;
+  final _pendingChapter = ValueNotifier<int?>(null);
   bool _boundaryQueued = false;
   ListeningController? _listening;
   (int, int, int, int)? _listeningTarget;
@@ -6781,6 +6783,7 @@ class _ReaderPageState extends State<ReaderPage>
     WidgetsBinding.instance.removeObserver(this);
     _scroll.dispose();
     _chapterReveal.dispose();
+    _pendingChapter.dispose();
     _chrome.dispose();
     _autoScroll.dispose();
     _autoPageTimer?.cancel();
@@ -7265,7 +7268,7 @@ class _ReaderPageState extends State<ReaderPage>
         prepared == null &&
         (!_readerPreferences.chapterEntrance || turnDirection != 0) &&
         _currentContent != null) {
-      if (_pendingChapter == index) return;
+      if (_pendingChapter.value == index) return;
       unawaited(
         _stageChapter(
           index,
@@ -7279,7 +7282,7 @@ class _ReaderPageState extends State<ReaderPage>
       return;
     }
     _chapterSwitchTicket++;
-    _pendingChapter = null;
+    _pendingChapter.value = null;
     _selection.clear();
     if (!listeningFollow) _suspendListeningFollow();
     _clearBookmarkLanding();
@@ -7334,12 +7337,14 @@ class _ReaderPageState extends State<ReaderPage>
     int turnDirection = 0,
   }) async {
     final ticket = ++_chapterSwitchTicket, generation = _contentGeneration;
-    _pendingChapter = index;
-    final hint = Timer(const Duration(milliseconds: 500), () {
-      if (mounted && ticket == _chapterSwitchTicket) {
-        showNovelFeedback(context, '正在准备章节，当前正文仍可阅读');
-      }
-    });
+    _pendingChapter.value = index;
+    final hint = isLocalBook(widget.novel.id)
+        ? Timer(const Duration(milliseconds: 500), () {
+            if (mounted && ticket == _chapterSwitchTicket) {
+              showNovelFeedback(context, '正在准备章节，当前正文仍可阅读');
+            }
+          })
+        : null;
     try {
       final prepared = await _prepareDisplayContent(index);
       if (!mounted ||
@@ -7361,8 +7366,8 @@ class _ReaderPageState extends State<ReaderPage>
       _showChrome(true);
       showNovelFeedback(context, '章节未能载入，当前正文已保留，请重试');
     } finally {
-      hint.cancel();
-      if (ticket == _chapterSwitchTicket) _pendingChapter = null;
+      hint?.cancel();
+      if (mounted && ticket == _chapterSwitchTicket) _pendingChapter.value = null;
     }
   }
 
@@ -7797,7 +7802,7 @@ class _ReaderPageState extends State<ReaderPage>
     if (!mounted || _chapter == index || _restoring) return;
     _idleSave?.cancel();
     _chapterSwitchTicket++;
-    _pendingChapter = null;
+    _pendingChapter.value = null;
     _paragraphWidgets.removeWhere((key, _) => (key.$1 - index).abs() > 1);
     _clearBookmarkLanding();
     _highlightTimer?.cancel();
@@ -7946,9 +7951,9 @@ class _ReaderPageState extends State<ReaderPage>
       }
       return;
     }
-    if (_pendingChapter != null && _pendingChapter != _chapter + direction) {
+    if (_pendingChapter.value != null && _pendingChapter.value != _chapter + direction) {
       _chapterSwitchTicket++;
-      _pendingChapter = null;
+      _pendingChapter.value = null;
     }
     _cancelExitRequest();
     if (!_ready || _toolsOpen || _catalogueOpen || _findOpen || _noteOpen) {
@@ -8707,15 +8712,19 @@ class _ReaderPageState extends State<ReaderPage>
               page.fragments.first.text,
             )?.startsWith('wenku-local:') !=
             true) {
+      final fragment = page.fragments.first;
       return ReaderTurnPart(
-        bounds: page.fragments.first.rect,
-        child: _paragraphContent(
-          content.paragraphs,
-          page.fragments.first.paragraph,
-          style,
-          fullPage: true,
-          content: content,
-          sourceChapter: chapterIndex,
+        bounds: fragment.rect,
+        child: Padding(
+          padding: EdgeInsets.only(top: fragment.rect.top),
+          child: _paragraphContent(
+            content.paragraphs,
+            fragment.paragraph,
+            style,
+            fullPage: true,
+            content: content,
+            sourceChapter: chapterIndex,
+          ),
         ),
       );
     }
@@ -11171,6 +11180,8 @@ class _ReaderPageState extends State<ReaderPage>
                     ),
                     child: error != null
                         ? _scrollFailure(chapter, error, retry)
+                        : !isLocalBook(widget.novel.id)
+                        ? const SizedBox(height: 72, child: ReaderLoadingIndicator())
                         : const SizedBox(
                             height: 72,
                             child: LoadingSkeleton(
@@ -11187,7 +11198,8 @@ class _ReaderPageState extends State<ReaderPage>
                         ink,
                         continuation: chapter != _scrollStream.originChapter,
                         showTitle:
-                            !isLocalBook(widget.novel.id) ||
+                            !(isLocalBook(widget.novel.id) ||
+                                NovalPieRepository.isBookId(widget.novel.id)) ||
                             !readerHasLeadingChapterTitle(
                               data.content,
                               appText(
@@ -11267,6 +11279,7 @@ class _ReaderPageState extends State<ReaderPage>
             _readingInset = _scrollReadingInset(prefs);
             final content = _currentContent;
             final ready = content != null;
+            final online = !isLocalBook(widget.novel.id);
             final failed =
                 snapshot.connectionState == ConnectionState.done &&
                 (snapshot.hasError || snapshot.data?.error != null);
@@ -11326,10 +11339,9 @@ class _ReaderPageState extends State<ReaderPage>
               return ReaderPagedChapter(
                 key: (widget.novel.id, index),
                 content: display.content,
-                title: readerInformationTitle(
-                  sourceBook.readingTitleFor(index),
-                  index + 1,
-                ),
+                title: NovalPieRepository.isBookId(widget.novel.id)
+                    ? sourceBook.readingTitleFor(index)
+                    : readerInformationTitle(sourceBook.readingTitleFor(index), index + 1),
                 titleForAnchor: (anchor) =>
                     readerInformationTitle(pageTitle(index, anchor), index + 1),
                 pageBuilder: (page) => _pagedLeaf(
@@ -11364,7 +11376,9 @@ class _ReaderPageState extends State<ReaderPage>
                   children: [
                     DefaultTextStyle.merge(
                       style: TextStyle(color: ink),
-                      child: _paginated && !ready && !failed
+                      child: online && !ready && !failed
+                          ? const ReaderLoadingIndicator()
+                          : _paginated && !ready && !failed
                           ? ReaderPageSkeleton(
                               title: chapter.title,
                               padding: pagedPadding,
@@ -11386,6 +11400,8 @@ class _ReaderPageState extends State<ReaderPage>
                               paper: Theme.of(context).colorScheme.surface,
                               style: paragraphStyle,
                               title: chapter.title,
+                              showChapterHeading: NovalPieRepository.isBookId(widget.novel.id),
+                              useReaderLoadingIndicator: online,
                               bookTitle: _sourceBook.title,
                               chrome: _chrome,
                               titleForAnchor: (anchor) =>
@@ -11402,7 +11418,7 @@ class _ReaderPageState extends State<ReaderPage>
                               onUserScroll: () {
                                 _armPageAdvance();
                                 _chapterSwitchTicket++;
-                                _pendingChapter = null;
+                                _pendingChapter.value = null;
                                 _cancelExitRequest();
                                 _stopAutoScroll();
                                 _suspendListeningFollow(userDrag: true);
@@ -11432,6 +11448,21 @@ class _ReaderPageState extends State<ReaderPage>
                               snapshot.data?.error ?? snapshot.error,
                             ),
                     ),
+                    if (online && ready)
+                      ValueListenableBuilder<int?>(
+                        valueListenable: _pendingChapter,
+                        builder: (context, pending, _) => pending == null
+                            ? const SizedBox.shrink()
+                            : const IgnorePointer(
+                                child: Align(
+                                  alignment: Alignment(0, .7),
+                                  child: SizedBox.square(
+                                    dimension: 60,
+                                    child: ReaderLoadingIndicator(),
+                                  ),
+                                ),
+                              ),
+                      ),
                   ],
                 ),
               ),
@@ -11718,7 +11749,7 @@ class _ReaderPageState extends State<ReaderPage>
     _suspendListeningFollow();
     if (_readium == null) {
       _chapterSwitchTicket++;
-      _pendingChapter = null;
+      _pendingChapter.value = null;
     }
     _findOpen = true;
     final generation = _contentGeneration;
