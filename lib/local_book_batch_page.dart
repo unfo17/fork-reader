@@ -468,10 +468,7 @@ class _MaintenanceState extends State<_Maintenance> {
                     const SizedBox(height: 12),
                   ],
                   if (_running)
-                    AppLoadingIndicator(
-                      size: 20,
-                      label: '正在整理 $_completed / $_total 项',
-                    ),
+                    RefreshProgress(label: '正在整理 $_completed / $_total 项'),
                   FeatureEntry(
                     title: _running ? (_stop ? '正在停止…' : '完成当前操作后停止') : '开始整理',
                     icon: CupertinoIcons.wand_stars,

@@ -267,7 +267,7 @@ class _SystemSpeechEnginesPanelState extends State<SystemSpeechEnginesPanel>
                     if (_busy)
                       const Padding(
                         padding: EdgeInsets.all(20),
-                        child: AppLoadingIndicator(),
+                        child: Center(child: CupertinoActivityIndicator()),
                       ),
                     FeatureError(_error),
                     if (_engine == null &&

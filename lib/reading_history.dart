@@ -132,15 +132,17 @@ class _ReadingHistoryPageState extends State<ReadingHistoryPage> {
                             padding: EdgeInsets.only(bottom: 12),
                             child: SizedBox(
                               height: 108,
-                              child: AppLoadingIndicator(
-                                size: 28,
+                              child: LoadingSkeleton(
+                                layout: SkeletonLayout.history,
                                 label: '正在载入阅读历史',
                               ),
                             ),
                           )
                         : LoadedContentItem(
                             index: index - 1,
-                            placeholder: const AppLoadingIndicator(size: 28),
+                            placeholder: const LoadingSkeleton(
+                              layout: SkeletonLayout.history,
+                            ),
                             child: _row(context, id, known ?? snapshot.data),
                           ),
                   ),

@@ -242,8 +242,7 @@ class _LocalImportPageState extends State<LocalImportPage> {
                     ),
                     if (widget.isBusy()) ...[
                       const SizedBox(height: 12),
-                      AppLoadingIndicator(
-                        size: 20,
+                      RefreshProgress(
                         label: progress == null
                             ? '正在导入书籍'
                             : '正在导入 ${progress.$1} / ${progress.$2} 本',

@@ -1220,8 +1220,8 @@ class GlassPillButton extends StatelessWidget {
                           width: 128,
                           height: 18,
                           child: ExcludeSemantics(
-                            child: AppLoadingIndicator(
-                              size: 18,
+                            child: LoadingSkeleton(
+                              layout: SkeletonLayout.button,
                               label: '正在加载阅读进度',
                             ),
                           ),
@@ -1678,7 +1678,10 @@ class NovelCover extends StatelessWidget {
             builder: (context) {
               final placeholder = ColoredBox(
                 color: Theme.of(context).colorScheme.surface,
-                child: const AppLoadingIndicator(size: 28, label: '正在载入封面'),
+                child: const LoadingSkeleton(
+                  layout: SkeletonLayout.cover,
+                  label: '正在载入封面',
+                ),
               );
               return FutureBuilder<Uint8List>(
                 key: ValueKey('cover-bytes-${novel.id}'),

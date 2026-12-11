@@ -222,7 +222,7 @@ class _AuthorWorksPageState extends State<AuthorWorksPage> {
                     const SliverPadding(
                       padding: EdgeInsets.symmetric(horizontal: 24),
                       sliver: SliverToBoxAdapter(
-                        child: BookCollectionLoading(),
+                        child: BookCollectionSkeleton(rows: 5),
                       ),
                     ),
                   if (_feed.items.isEmpty && !_feed.loading)
@@ -267,7 +267,7 @@ class _AuthorWorksPageState extends State<AuthorWorksPage> {
                         return LoadedContentItem(
                           key: ValueKey(book.id),
                           index: i + 1,
-                          placeholder: const BookRowLoading(),
+                          placeholder: const BookRowSkeleton(),
                           child: NovelRow(
                             novel: book,
                             coverHeroTag: tag,

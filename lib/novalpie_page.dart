@@ -134,7 +134,7 @@ class _NovalPieLoginState extends State<_NovalPieLogin> {
               ),
             );
           }
-          return const AppLoadingIndicator();
+          return const Center(child: CircularProgressIndicator());
         },
       ),
     ),
@@ -189,7 +189,7 @@ class _NovalPieChapterPageState extends State<NovalPieChapterPage> {
           if (snapshot.hasError) {
             return const Center(child: AppText('暂时无法打开 NovalPie 章节'));
           }
-          return const AppLoadingIndicator();
+          return const Center(child: CircularProgressIndicator());
         },
       ),
     ),
@@ -337,7 +337,7 @@ class _NovalPieQuoteSheetState extends State<_NovalPieQuoteSheet> {
                     : '暂时无法获取官网积分与下载费用',
               )
             else
-              const AppLoadingIndicator(),
+              const Center(child: CupertinoActivityIndicator()),
             const SizedBox(height: 8),
             GlassTextButton(
               onPressed: _closing ? null : () => Navigator.pop(context),
@@ -419,7 +419,6 @@ class _NovalPieBookActionsState extends State<NovalPieBookActions> {
             ? CupertinoIcons.bookmark_fill
             : CupertinoIcons.bookmark,
         label: _favorite == true ? '取消官网收藏' : '官网收藏',
-        loading: _busy,
         onPressed: _busy || _favorite == null ? null : _toggle,
       ),
       BookSourceAction(

@@ -1,7 +1,7 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-/// The arriving content owns layout. Its loading placeholder remains below the
+/// The arriving content owns layout. Its static skeleton remains below the
 /// unrevealed portion, so a delayed cut-in never exposes an empty page.
 class LoadingHandoff extends StatefulWidget {
   const LoadingHandoff({
@@ -73,22 +73,19 @@ class _LoadingHandoffState extends State<LoadingHandoff> {
           Positioned.fill(
             child: IgnorePointer(
               child: ExcludeSemantics(
-                child: TickerMode(
-                  enabled: false,
-                  child: widget.crossfade
-                      ? FadeTransition(
-                          opacity: ReverseAnimation(opacity),
-                          child: RepaintBoundary(child: widget.placeholder),
-                        )
-                      : _PlaceholderRemainder(
-                          animation: widget.animation,
-                          start: widget.start,
-                          end: widget.end,
-                          axis: widget.axis,
-                          travel: widget.travel,
-                          child: RepaintBoundary(child: widget.placeholder),
-                        ),
-                ),
+                child: widget.crossfade
+                    ? FadeTransition(
+                        opacity: ReverseAnimation(opacity),
+                        child: RepaintBoundary(child: widget.placeholder),
+                      )
+                    : _SkeletonRemainder(
+                        animation: widget.animation,
+                        start: widget.start,
+                        end: widget.end,
+                        axis: widget.axis,
+                        travel: widget.travel,
+                        child: RepaintBoundary(child: widget.placeholder),
+                      ),
               ),
             ),
           ),
@@ -100,8 +97,8 @@ class _LoadingHandoffState extends State<LoadingHandoff> {
   }
 }
 
-class _PlaceholderRemainder extends SingleChildRenderObjectWidget {
-  const _PlaceholderRemainder({
+class _SkeletonRemainder extends SingleChildRenderObjectWidget {
+  const _SkeletonRemainder({
     required this.animation,
     required this.start,
     required this.end,
@@ -114,17 +111,17 @@ class _PlaceholderRemainder extends SingleChildRenderObjectWidget {
   final Axis axis;
   final Offset travel;
   @override
-  _PlaceholderRemainderRender createRenderObject(BuildContext context) =>
-      _PlaceholderRemainderRender(animation, start, end, axis, travel);
+  _SkeletonRemainderRender createRenderObject(BuildContext context) =>
+      _SkeletonRemainderRender(animation, start, end, axis, travel);
   @override
   void updateRenderObject(
     BuildContext context,
-    _PlaceholderRemainderRender render,
+    _SkeletonRemainderRender render,
   ) => render.update(animation, start, end, axis, travel);
 }
 
-class _PlaceholderRemainderRender extends RenderProxyBox {
-  _PlaceholderRemainderRender(
+class _SkeletonRemainderRender extends RenderProxyBox {
+  _SkeletonRemainderRender(
     this.animation,
     this.start,
     this.end,

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../loading_ui.dart';
 import '../local_platform.dart';
 import '../reader_tools.dart' show ReaderValueSlider;
 import 'models.dart';
@@ -99,7 +98,10 @@ class _ListeningSpeedControlState extends State<ListeningSpeedControl> {
               );
             }
             if (snapshot.connectionState != ConnectionState.done) {
-              return const SizedBox(height: 56, child: AppLoadingIndicator());
+              return const SizedBox(
+                height: 56,
+                child: Center(child: CircularProgressIndicator()),
+              );
             }
             return _slider(snapshot.data);
           },

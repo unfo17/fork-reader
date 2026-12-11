@@ -101,7 +101,7 @@ class _DiscoveryFiltersState extends State<DiscoveryFilters> {
     if (_loadingPublications) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 32),
-        child: AppLoadingIndicator(),
+        child: Center(child: CupertinoActivityIndicator()),
       );
     }
     if (_publicationError case final error?) {

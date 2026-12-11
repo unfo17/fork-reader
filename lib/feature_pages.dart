@@ -210,7 +210,9 @@ class _WenkuAccountPageState extends State<WenkuAccountPage> {
                           if (profile == null && account.busy)
                             const SizedBox(
                               height: 72,
-                              child: AppLoadingIndicator(size: 24),
+                              child: LoadingSkeleton(
+                                layout: SkeletonLayout.actions,
+                              ),
                             )
                           else ...[
                             ArchiveCode(
@@ -283,7 +285,7 @@ class _WenkuAccountPageState extends State<WenkuAccountPage> {
                 ],
                 if (account.busy) ...[
                   const SizedBox(height: 20),
-                  const InlineLoading(label: '正在处理账号操作'),
+                  const InlineSkeleton(label: '正在处理账号操作'),
                   const SizedBox(height: 10),
                   AppText(account.operation ?? ''),
                 ],
@@ -483,7 +485,7 @@ class _CloudBookshelfPageState extends State<CloudBookshelfPage> {
                     if (busy)
                       const SizedBox(
                         height: 72,
-                        child: AppLoadingIndicator(size: 24),
+                        child: LoadingSkeleton(layout: SkeletonLayout.actions),
                       ),
                     if (books?.isEmpty == true)
                       const Padding(
@@ -704,7 +706,7 @@ class _PublicationLibraryPageState extends State<PublicationLibraryPage> {
         account.busy &&
         (_accountRevision != account.sessionRevision ||
             _authenticated != account.authenticated)) {
-      return const LibraryLoading();
+      return const LibrarySkeleton();
     }
     final failure = _feed?.error;
     if (failure is PublicationConnectionRequired && widget.account != null) {
@@ -775,7 +777,7 @@ class _PublicationLibraryPageState extends State<PublicationLibraryPage> {
                   message: _error!,
                   onRetry: _load,
                 )
-              : const LibraryLoading())
+              : const LibrarySkeleton())
         : AnimatedBuilder(
             animation: _feed!,
             builder: (context, _) => _catalogBody(context),

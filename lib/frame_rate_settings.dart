@@ -310,7 +310,7 @@ class _FrameRateOptionsState extends State<FrameRateOptions>
             ] else if (settings.busy)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 16),
-                child: InlineLoading(width: 160, height: 16, label: '正在读取刷新率'),
+                child: InlineSkeleton(width: 160, height: 16, label: '正在读取刷新率'),
               ),
             const SizedBox(height: 10),
             AppText(

@@ -1279,7 +1279,7 @@ class LoadedContentItem extends StatelessWidget {
     required this.index,
     required this.child,
     this.animation,
-    this.placeholder = const AppLoadingIndicator(size: 24),
+    this.placeholder = const LoadingSkeleton(layout: SkeletonLayout.actions),
   });
   final int index;
   final Widget child;

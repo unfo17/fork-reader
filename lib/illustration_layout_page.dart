@@ -186,7 +186,7 @@ class _IllustrationLayoutPageState extends State<IllustrationLayoutPage> {
                     if (snapshot.connectionState != ConnectionState.done)
                       const SizedBox(
                         height: 220,
-                        child: AppLoadingIndicator(size: 40),
+                        child: LoadingSkeleton(layout: SkeletonLayout.library),
                       )
                     else if (snapshot.hasError) ...[
                       const AppText('本卷插图暂未读取成功，正文和已保存的位置不受影响。'),

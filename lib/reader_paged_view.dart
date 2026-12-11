@@ -215,17 +215,20 @@ class _AdjacentLayout {
   final bodies = <int, Widget>{};
 }
 
-class ReaderPageLoading extends StatelessWidget {
-  const ReaderPageLoading({
+class ReaderPageSkeleton extends StatelessWidget {
+  const ReaderPageSkeleton({
     super.key,
     required this.title,
     required this.padding,
     required this.style,
+    required this.vertical,
+    this.margin = 26,
   });
   final String title;
   final EdgeInsets padding;
   final TextStyle style;
-
+  final bool vertical;
+  final double margin;
   @override
   Widget build(BuildContext context) => Padding(
     padding: padding,
@@ -238,7 +241,33 @@ class ReaderPageLoading extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: _chapterHeadingStyle(style),
         ),
-        const Expanded(child: ReaderLoadingIndicator()),
+        const SizedBox(height: 8),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final layout = ReaderBookLayout.resolve(
+                viewport: constraints.biggest,
+                margin: margin,
+                features: MediaQuery.displayFeaturesOf(context),
+                origin: _bodyOrigin(
+                  context,
+                  title,
+                  style,
+                  padding,
+                  constraints.maxWidth,
+                ),
+              );
+              return ReaderBookSpread(
+                layout: layout,
+                rightToLeft: vertical,
+                pages: [
+                  for (var i = 0; i < layout.count; i++)
+                    ReaderSkeleton(vertical: vertical, expand: true),
+                ],
+              );
+            },
+          ),
+        ),
       ],
     ),
   );
@@ -1315,10 +1344,44 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
               spread == _swipeOrigin &&
               spread != _turnSpread &&
               _turnSpread != null);
-      // Retain the article across the loading-to-content handoff.
-      page = KeyedSubtree(
-        key: ValueKey('reader-retained-leaf-$index'),
-        child: page,
+      final showPlaceholder =
+          turn && _initialArrival && spread == _spreadFor(_page);
+      final skeleton = <Widget>[];
+      if (showPlaceholder) {
+        final leaf = pagination.pages[index];
+        final vertical = widget.preferences.mode == ReaderMode.vertical;
+        final divisions = vertical
+            ? (leaf.glyphs
+                  .map((g) => pagination.size.width - g.rect.right)
+                  .toSet()
+                  .toList()
+                ..sort())
+            : leaf.fragments.map((f) => f.rect.top).toList();
+        skeleton.add(
+          Positioned.fill(
+            child: IgnorePointer(
+              child: ExcludeSemantics(
+                child: ReaderTurnPlaceholder(
+                  divisions: divisions,
+                  vertical: vertical,
+                  child: ReaderSkeleton(vertical: vertical, expand: true),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+      // Keep the retained article under the same parent when its skeleton
+      // finishes; selection/render caches must not remount at the handoff.
+      page = Stack(
+        fit: StackFit.expand,
+        children: [
+          ...skeleton,
+          KeyedSubtree(
+            key: ValueKey('reader-retained-leaf-$index'),
+            child: page,
+          ),
+        ],
       );
       page = ReaderTurnScope(
         animation: entering ? _arrival : _turn,
@@ -1676,10 +1739,12 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         return Stack(
           fit: StackFit.expand,
           children: [
-            ReaderPageLoading(
+            ReaderPageSkeleton(
               title: widget.title,
               padding: widget.padding,
               style: widget.style,
+              vertical: widget.preferences.mode == ReaderMode.vertical,
+              margin: widget.preferences.bindingMargin,
             ),
             if (widget.status != null)
               Positioned(left: 0, right: 0, top: 0, child: widget.status!),

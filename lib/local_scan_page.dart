@@ -243,8 +243,7 @@ class _LocalScanPageState extends State<LocalScanPage> {
                 ],
                 if (busy) ...[
                   const SizedBox(height: 14),
-                  AppLoadingIndicator(
-                    size: 20,
+                  RefreshProgress(
                     label: switch (widget.progress()) {
                       (final done, final total) => '正在导入 $done / $total 本',
                       _ => '正在准备扫描',

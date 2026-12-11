@@ -306,7 +306,7 @@ class _BookOpenMonitorState extends State<BookOpenMonitor>
                   const SizedBox(
                     width: 18,
                     height: 18,
-                    child: AppLoadingIndicator(),
+                    child: CircularProgressIndicator(strokeWidth: 2),
                   ),
                   const SizedBox(width: 12),
                   Expanded(

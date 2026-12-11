@@ -905,7 +905,7 @@ class _QuoteCardPageState extends State<QuoteCardPage> {
                       child: _artwork == null
                           ? Center(
                               child: _artworkError == null
-                                  ? const AppLoadingIndicator()
+                                  ? const CupertinoActivityIndicator()
                                   : GlassTextButton(
                                       key: const ValueKey(
                                         'quote-artwork-retry',

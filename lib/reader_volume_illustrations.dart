@@ -212,7 +212,7 @@ class _ReaderVolumeIllustrationsPageState
                   ? 4
                   : images.length,
               itemBuilder: (context, index) => images.isEmpty
-                  ? const AppLoadingIndicator(size: 28)
+                  ? const LoadingSkeleton(layout: SkeletonLayout.cover)
                   : ContentPanel(
                       key: ValueKey('volume-image-${images[index]}'),
                       onTap: () => _open(images[index]),

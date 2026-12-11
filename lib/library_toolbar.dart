@@ -44,7 +44,7 @@ class LibraryToolbar extends StatelessWidget {
     final textScaler = MediaQuery.textScalerOf(context);
     final compact = CompactMainPageControls.of(context);
     final countLabel = loading
-        ? const InlineLoading(width: 38, height: 18)
+        ? const InlineSkeleton(width: 38, height: 18)
         : AppText(
             '${activeFilters == 0 ? '' : '筛选 · '}$count 本',
             style: TextStyle(

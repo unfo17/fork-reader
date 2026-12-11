@@ -313,7 +313,7 @@ class _DictionaryLookupSheetState extends State<DictionaryLookupSheet> {
           const SizedBox(height: 4),
         Expanded(
           child: _initializing
-              ? const AppLoadingIndicator()
+              ? const Center(child: CupertinoActivityIndicator())
               : _picking
               ? ReaderTextRangePicker(
                   key: ValueKey(('dictionary-text-picker', _pickerGeneration)),
@@ -331,7 +331,7 @@ class _DictionaryLookupSheetState extends State<DictionaryLookupSheet> {
     ),
   );
   Widget _content(BuildContext context) {
-    if (_busy) return const AppLoadingIndicator();
+    if (_busy) return const Center(child: CupertinoActivityIndicator());
     if (_error != null) {
       return _DictionaryEmpty(
         message: _error!,
@@ -617,7 +617,7 @@ class _DictionaryManagementSheetState extends State<DictionaryManagementSheet> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 if (_busy)
-                  const AppLoadingIndicator(size: 18, label: '正在导入词典')
+                  const CupertinoActivityIndicator()
                 else
                   const ArchiveIcon(CupertinoIcons.plus, size: 18),
                 const SizedBox(width: 10),
