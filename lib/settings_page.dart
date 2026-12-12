@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'app_interactions.dart';
 import 'app_ui.dart';
 import 'archive_feature_ui.dart';
+import 'auto_novel_repository.dart';
 import 'backup_page.dart';
 import 'book_collection_mode.dart';
 import 'dictionary_sheet.dart';
@@ -24,6 +25,7 @@ import 'reading_moments_settings_page.dart';
 import 'reading_widget_controller.dart' show ReadingWidgetBridge;
 import 'reading_widget_settings_page.dart';
 import 'setting_menu.dart';
+import 'source_account_page.dart';
 import 'ui_notifiers.dart';
 
 class SettingsPage extends StatelessWidget {
@@ -32,12 +34,18 @@ class SettingsPage extends StatelessWidget {
     required this.state,
     this.onOpenReadingHistory,
     this.cachePageBuilder,
+    this.cacheTasksPageBuilder,
     this.showHeader = true,
+    this.online,
+    this.onOpenSourceExtensions,
   });
   final LibraryState state;
   final void Function(BuildContext)? onOpenReadingHistory;
   final WidgetBuilder? cachePageBuilder;
+  final WidgetBuilder? cacheTasksPageBuilder;
   final bool showHeader;
+  final AutoNovelRepository? online;
+  final void Function(BuildContext)? onOpenSourceExtensions;
 
   Widget buildHeader(BuildContext context) => Align(
     alignment: Alignment.centerLeft,
@@ -46,9 +54,37 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ActiveListenableBuilder(
-    listenable: state.settingsChanges,
+    listenable: Listenable.merge([state.settingsChanges, online?.extensions]),
     builder: (context) {
+      final sourceUpdates = online?.extensions.updateCount ?? 0;
       final entries = <Widget>[
+        if (onOpenSourceExtensions case final open?)
+          FeatureEntry(
+            key: const ValueKey('settings-source-extensions'),
+            title: '书源扩展',
+            subtitle: sourceUpdates == 0
+                ? '添加仓库、安装和管理书源'
+                : '$sourceUpdates 个书源可更新',
+            icon: CupertinoIcons.square_stack_3d_up,
+            onTap: () => open(context),
+          ),
+        if (online case final repository?)
+          FeatureEntry(
+            key: const ValueKey('settings-accounts'),
+            title: '账户管理',
+            subtitle: '登录和管理书源账户',
+            icon: CupertinoIcons.person_crop_circle,
+            onTap: () => pushNovelPage<void>(
+              context,
+              SourceAccountPage(
+                repository: repository,
+                reduceMotion: state.reduceMotion,
+                onOpenExtensions: onOpenSourceExtensions,
+              ),
+              reduceMotion: state.reduceMotion,
+              slot: ('settings', 'accounts'),
+            ),
+          ),
         _sectionEntry(
           context,
           id: 'usage',
@@ -184,13 +220,18 @@ class SettingsPage extends StatelessWidget {
   );
 
   List<Widget> _usageOptions(BuildContext context) {
-    const scopes = {ReadingEntry.shelf, ReadingEntry.local};
+    final onlineAvailable =
+        online?.extensions.installed.isNotEmpty == true && !state.localReaderMode;
+    final scopes = {
+      if (onlineAvailable) ReadingEntry.discovery,
+      ReadingEntry.shelf,
+      ReadingEntry.local,
+    };
     final direct = scopes.any(state.directReadingOn);
-    final startup = state.combinedShelf
-        ? AppStartPage.shelf
-        : state.localReaderMode
-        ? AppStartPage.local
-        : state.startPage == AppStartPage.discovery
+    final startup = state.localReaderMode
+        ? (state.combinedShelf ? AppStartPage.shelf : AppStartPage.local)
+        : (state.combinedShelf && state.startPage == AppStartPage.local) ||
+              (!onlineAvailable && state.startPage == AppStartPage.discovery)
         ? AppStartPage.shelf
         : state.startPage;
     return [
@@ -256,6 +297,7 @@ class SettingsPage extends StatelessWidget {
               label: '启动页面',
               value: startup,
               options: {
+                if (onlineAvailable) AppStartPage.discovery: '发现',
                 if (!state.localReaderMode || state.combinedShelf)
                   AppStartPage.shelf: '书架',
                 if (!state.combinedShelf) AppStartPage.local: '本地',
@@ -560,6 +602,27 @@ class SettingsPage extends StatelessWidget {
           ],
         ),
       ),
+      if (cacheTasksPageBuilder case final buildTasks?) ...[
+        const SizedBox(height: 14),
+        ContentPanel(
+          key: const ValueKey('settings-cache-tasks'),
+          onTap: () => pushNovelPage<void>(
+            context,
+            buildTasks(context),
+            reduceMotion: state.reduceMotion,
+          ),
+          child: const Row(
+            children: [
+              ArchiveIcon(CupertinoIcons.list_bullet, size: 21),
+              SizedBox(width: 12),
+              Expanded(
+                child: AppText('缓存任务', style: TextStyle(fontWeight: FontWeight.w600)),
+              ),
+              ArchiveIcon(CupertinoIcons.chevron_right, size: 14),
+            ],
+          ),
+        ),
+      ],
       const SizedBox(height: 24),
     ],
     sectionHeader(context, '备份与清理', ''),

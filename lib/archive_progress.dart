@@ -29,7 +29,10 @@ class ArchiveTransferButton extends StatefulWidget {
 
 class _ArchiveTransferButtonState extends State<ArchiveTransferButton>
     with TickerProviderStateMixin {
-  late final _fill = AnimationController(vsync: this);
+  late final _fill = AnimationController(
+    vsync: this,
+    value: widget.value?.clamp(0.0, 1.0) ?? 0,
+  );
   late final _turn = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1400),

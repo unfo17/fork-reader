@@ -84,6 +84,7 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
   Timer? _debounce;
   int _generation = 0;
   bool _searching = false;
+  String? _term = '';
   ReaderFindResult _result = const ReaderFindResult([]);
 
   @override
@@ -93,24 +94,35 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
   }
 
   void _edited() {
+    final value = _query.value;
+    final term = value.composing.isCollapsed ? value.text.trim() : null;
+    if (_term == term) return;
+    setState(() => _resetSearch(term));
+  }
+
+  void _resetSearch(String? term) {
+    _term = term;
     _debounce?.cancel();
     _generation++;
-    if (!_query.value.composing.isCollapsed) return;
-    if (_query.text.trim().isEmpty) {
-      setState(() {
-        _searching = false;
-        _result = const ReaderFindResult([]);
-      });
-      return;
+    _result = const ReaderFindResult([]);
+    _searching = term != null && term.isNotEmpty && term.length <= 120;
+    if (_searching) {
+      _debounce = Timer(const Duration(milliseconds: 180), _search);
     }
-    setState(() => _searching = true);
-    _debounce = Timer(const Duration(milliseconds: 180), _search);
+  }
+
+  @override
+  void didUpdateWidget(covariant ReaderFindPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.content, oldWidget.content)) _resetSearch(_term);
   }
 
   Future<void> _search() async {
+    final term = _term;
+    if (term == null || term.isEmpty || term.length > 120) return;
     _debounce?.cancel();
     final generation = ++_generation;
-    final result = await findInReader(widget.content, _query.text);
+    final result = await findInReader(widget.content, term);
     if (mounted && generation == _generation) {
       setState(() {
         _result = result;
@@ -123,8 +135,20 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
   void dispose() {
     _generation++;
     _debounce?.cancel();
+    _query.removeListener(_edited);
     _query.dispose();
     super.dispose();
+  }
+
+  String get _status {
+    final term = _term;
+    if (term == null) return '输入完成后开始查找';
+    if (_searching) return '正在查找…';
+    if (term.isEmpty) return '仅查找已加载的本章正文，点按结果跳到原文。';
+    if (term.length > 120) return '查找文字请控制在 120 字以内';
+    if (_result.matches.isEmpty) return '本章没有匹配文字';
+    if (_result.truncated) return '显示前 500 处匹配，请缩短查找范围';
+    return '${_result.matches.length} 处匹配';
   }
 
   @override
@@ -173,18 +197,8 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
                   onSubmitted: (_) => _search(),
                 ),
                 const SizedBox(height: 12),
-                Text(
-                  _searching
-                      ? '正在查找…'
-                      : _query.text.trim().isEmpty
-                      ? '仅查找已加载的本章正文，点按结果跳到原文。'
-                      : _query.text.trim().length > 120
-                      ? '查找文字请控制在 120 字以内'
-                      : _result.matches.isEmpty
-                      ? '本章没有匹配文字'
-                      : _result.truncated
-                      ? '显示前 500 处匹配，请缩短查找范围'
-                      : '${_result.matches.length} 处匹配',
+                AppText(
+                  _status,
                   style: TextStyle(
                     fontSize: 12,
                     color: Theme.of(context).colorScheme.onSurfaceVariant,

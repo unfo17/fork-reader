@@ -667,6 +667,7 @@ class LiquidGlass extends StatefulWidget {
     this.radius = 28,
     this.padding = EdgeInsets.zero,
     this.onTap,
+    this.onLongPress,
     this.haptic = HapticCue.action,
     this.semanticLabel,
     this.elevated = false,
@@ -686,6 +687,7 @@ class LiquidGlass extends StatefulWidget {
   final double radius;
   final EdgeInsetsGeometry padding;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final HapticCue? haptic;
   final String? semanticLabel;
   final bool elevated;
@@ -709,8 +711,17 @@ class _LiquidGlassState extends State<LiquidGlass> {
   bool _cancelledPress = false;
   int _iconActivation = 0;
 
+  VoidCallback? _action(VoidCallback? callback) => callback == null
+      ? null
+      : () {
+          AppHaptics.play(context, widget.haptic);
+          setState(() => _iconActivation++);
+          callback();
+        };
+
   @override
   Widget build(BuildContext context) {
+    final interactive = widget.onTap != null || widget.onLongPress != null;
     final dark = Theme.of(context).brightness == Brightness.dark;
     final media = MediaQuery.of(context);
     final opaque = media.highContrast && !widget.transparent;
@@ -762,21 +773,16 @@ class _LiquidGlassState extends State<LiquidGlass> {
             Material(
               color: Colors.transparent,
               child: Semantics(
-                button: widget.onTap != null,
+                button: interactive,
                 label: widget.semanticLabel,
                 child: InkWell(
                   enableFeedback: false,
-                  onTap: widget.onTap == null
-                      ? null
-                      : () {
-                          AppHaptics.play(context, widget.haptic);
-                          setState(() => _iconActivation++);
-                          widget.onTap!();
-                        },
-                  onTapCancel: widget.onTap == null
+                  onTap: _action(widget.onTap),
+                  onLongPress: _action(widget.onLongPress),
+                  onTapCancel: !interactive
                       ? null
                       : () => _cancelledPress = true,
-                  onHighlightChanged: widget.onTap == null
+                  onHighlightChanged: !interactive
                       ? null
                       : (pressed) => setState(() {
                           _pressed = pressed;
@@ -789,7 +795,7 @@ class _LiquidGlassState extends State<LiquidGlass> {
                   child: Padding(
                     padding: widget.padding,
                     child: ArchiveIconContact(
-                      pressed: _pressed,
+                      pressed: interactive && _pressed,
                       activation: _iconActivation,
                       child: GlassForeground(child: widget.child),
                     ),
@@ -837,6 +843,7 @@ class GlassIconButton extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onPressed,
+    this.onLongPress,
     this.color,
     this.haptic = HapticCue.action,
     this.liveGlass = true,
@@ -851,6 +858,7 @@ class GlassIconButton extends StatelessWidget {
     required this.child,
     required this.label,
     required this.onPressed,
+    this.onLongPress,
     this.haptic = HapticCue.action,
     this.liveGlass = true,
     this.transparent = false,
@@ -863,6 +871,7 @@ class GlassIconButton extends StatelessWidget {
   final Widget? child;
   final String label;
   final VoidCallback? onPressed;
+  final VoidCallback? onLongPress;
   final Color? color;
   final HapticCue? haptic;
 
@@ -894,14 +903,16 @@ class GlassIconButton extends StatelessWidget {
               size: compact ? 20 : 21,
               color:
                   color ??
-                  (onPressed == null ? Theme.of(context).disabledColor : null),
+                  (onPressed == null && onLongPress == null
+                      ? Theme.of(context).disabledColor
+                      : null),
             ),
       ),
     );
     final semanticLabel = appText(context, label);
     final action = Semantics(
       button: true,
-      enabled: onPressed != null,
+      enabled: onPressed != null || onLongPress != null,
       child: Tooltip(
         message: semanticLabel,
         triggerMode: TooltipTriggerMode.manual,
@@ -916,6 +927,7 @@ class GlassIconButton extends StatelessWidget {
                   elevated: false,
                   semanticLabel: semanticLabel,
                   onTap: onPressed,
+                  onLongPress: onLongPress,
                   haptic: haptic,
                   child: content,
                 )
@@ -924,6 +936,7 @@ class GlassIconButton extends StatelessWidget {
                   transparent: transparent,
                   label: semanticLabel,
                   onPressed: onPressed,
+                  onLongPress: onLongPress,
                   haptic: haptic,
                   child: content,
                 ),
@@ -940,10 +953,11 @@ class GlassIconButton extends StatelessWidget {
 
 /// Retains standard keyboard, focus and gesture-arena handling without adding a
 /// live backdrop pass for every visible content-row action.
-class _PaintedIconAction extends StatefulWidget {
+class _PaintedIconAction extends StatelessWidget {
   const _PaintedIconAction({
     required this.label,
     required this.onPressed,
+    required this.onLongPress,
     required this.haptic,
     required this.child,
     required this.size,
@@ -952,22 +966,16 @@ class _PaintedIconAction extends StatefulWidget {
 
   final String label;
   final VoidCallback? onPressed;
+  final VoidCallback? onLongPress;
   final HapticCue? haptic;
   final Widget child;
   final bool transparent;
   final Size size;
 
   @override
-  State<_PaintedIconAction> createState() => _PaintedIconActionState();
-}
-
-class _PaintedIconActionState extends State<_PaintedIconAction> {
-  int _iconActivation = 0;
-
-  @override
   Widget build(BuildContext context) {
     final appearance = GlassAppearance.of(context);
-    final fill = widget.transparent
+    final fill = transparent
         ? Colors.transparent
         : MediaQuery.highContrastOf(context)
         ? Theme.of(context).colorScheme.surface
@@ -975,74 +983,81 @@ class _PaintedIconActionState extends State<_PaintedIconAction> {
             context,
             opacity: appearance.opacity,
           ).withValues(alpha: appearance.opacity);
-    return Semantics(
-      label: widget.label,
-      child: DecoratedBox(
-        decoration: ShapeDecoration(color: fill, shape: const CircleBorder()),
-        child: Material(
-          type: MaterialType.transparency,
-          child: IconButton(
-            onPressed: widget.onPressed == null
+    return DecoratedBox(
+      decoration: ShapeDecoration(color: fill, shape: const CircleBorder()),
+      child: Material(
+        type: MaterialType.transparency,
+        child: ArchiveIconResponse.builder(
+          haptic: haptic,
+          enabled: onPressed != null || onLongPress != null,
+          builder: (context, activate) {
+            void Function()? respond(VoidCallback? action) => action == null
                 ? null
                 : () {
-                    AppHaptics.play(context, widget.haptic);
-                    setState(() => _iconActivation++);
-                    widget.onPressed!();
-                  },
-            icon: widget.child,
-            iconSize: 21,
-            enableFeedback: false,
-            padding: EdgeInsets.zero,
-            constraints: BoxConstraints.tight(widget.size),
-            visualDensity: VisualDensity.standard,
-            splashColor: Colors.transparent,
-            style:
-                IconButton.styleFrom(
-                  fixedSize: widget.size,
-                  shape: const CircleBorder(),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  animationDuration: MediaQuery.disableAnimationsOf(context)
-                      ? Duration.zero
-                      : NovelMotion.contact,
-                  splashFactory: NoSplash.splashFactory,
-                ).copyWith(
-                  foregroundBuilder: (context, states, child) =>
-                      ArchiveIconContact(
-                        pressed: states.contains(WidgetState.pressed),
-                        activation: _iconActivation,
-                        child: child!,
-                      ),
-                  overlayColor: const WidgetStatePropertyAll(
-                    Colors.transparent,
+                    activate();
+                    action();
+                  };
+            final button = IconButton(
+              onPressed: respond(onPressed),
+              icon: child,
+              iconSize: 21,
+              enableFeedback: false,
+              padding: EdgeInsets.zero,
+              constraints: BoxConstraints.tight(size),
+              visualDensity: VisualDensity.standard,
+              splashColor: Colors.transparent,
+              style:
+                  IconButton.styleFrom(
+                    fixedSize: size,
+                    shape: const CircleBorder(),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    animationDuration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : NovelMotion.contact,
+                    splashFactory: NoSplash.splashFactory,
+                  ).copyWith(
+                    overlayColor: const WidgetStatePropertyAll(
+                      Colors.transparent,
+                    ),
+                    backgroundColor: WidgetStateProperty.resolveWith((states) {
+                      if (states.contains(WidgetState.disabled)) {
+                        return Colors.transparent;
+                      }
+                      final alpha =
+                          states.contains(WidgetState.pressed) ||
+                              states.contains(WidgetState.focused)
+                          ? .08
+                          : states.contains(WidgetState.hovered)
+                          ? .04
+                          : 0.0;
+                      return Theme.of(
+                        context,
+                      ).colorScheme.onSurface.withValues(alpha: alpha);
+                    }),
                   ),
-                  backgroundColor: WidgetStateProperty.resolveWith((states) {
-                    if (states.contains(WidgetState.disabled)) {
-                      return Colors.transparent;
-                    }
-                    final alpha =
-                        states.contains(WidgetState.pressed) ||
-                            states.contains(WidgetState.focused)
-                        ? .08
-                        : states.contains(WidgetState.hovered)
-                        ? .04
-                        : 0.0;
-                    return Theme.of(
-                      context,
-                    ).colorScheme.onSurface.withValues(alpha: alpha);
-                  }),
-                ),
-          ),
+            );
+            return Semantics(
+              label: label,
+              child: onLongPress == null
+                  ? button
+                  : GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onLongPress: respond(onLongPress),
+                      child: button,
+                    ),
+            );
+          },
         ),
       ),
     );
   }
 }
 
-/// Shared sizing for the detail and batch-action pair, including large text.
+/// Shared sizing for the detail and batch-action dock, including large text.
 ({bool stacked, double height, double extent}) glassActionDockGeometry(
   BuildContext context, {
   required String primary,
-  required String secondary,
+  required String? secondary,
 }) {
   final media = MediaQuery.of(context);
   final width = math.min(
@@ -1076,13 +1091,14 @@ class _PaintedIconActionState extends State<_PaintedIconAction> {
     return result;
   }
 
-  final first = actionSize(primary), second = actionSize(secondary);
+  final first = actionSize(primary);
+  final second = secondary == null ? null : actionSize(secondary);
   final rowWidth = math.max(0.0, width - DockLayout.actionGap);
-  final stacked =
-      second.width > rowWidth * 5 / 12 || first.width > rowWidth * 7 / 12;
+  final stacked = second != null &&
+      (second.width > rowWidth * 5 / 12 || first.width > rowWidth * 7 / 12);
   final actionHeight = math.max(
     DockLayout.heightOf(context),
-    math.max(first.height, second.height),
+    math.max(first.height, second?.height ?? 0),
   );
   final height = stacked
       ? actionHeight * 2 + DockLayout.actionGap
@@ -1656,7 +1672,8 @@ class NovelCover extends StatelessWidget {
         ],
       ),
     );
-    final face = novel.coverUrl == null
+    final online = LegacyCover.isOnline(novel.id);
+    final face = novel.coverUrl == null && !online
         ? fallback
         : Builder(
             builder: (context) {
@@ -1667,6 +1684,49 @@ class NovelCover extends StatelessWidget {
                   label: '正在载入封面',
                 ),
               );
+              Widget image(Uint8List? bytes, bool failed) {
+                if (bytes == null) {
+                  return failed ? fallback : placeholder;
+                }
+                return Image.memory(
+                  bytes,
+                  key: ValueKey((
+                    'book-cover',
+                    novel.id,
+                    online ? null : novel.coverUrl,
+                  )),
+                  cacheWidth: novelCoverDecodeWidth(
+                    width,
+                    MediaQuery.devicePixelRatioOf(context),
+                  ),
+                  fit: BoxFit.cover,
+                  gaplessPlayback: true,
+                  errorBuilder: (context, error, stack) => fallback,
+                  frameBuilder: (context, child, frame, synchronous) =>
+                      CoverArrival(
+                        bytes: bytes,
+                        ready: frame != null,
+                        placeholder: placeholder,
+                        recordArrival: recordArrival,
+                        retainOnReplacement: online,
+                        fade: fadeIn,
+                        // Transparent PNGs keep the same substrate when the
+                        // skeleton leaves; only the decorative bones vanish.
+                        child: ColoredBox(
+                          color: Theme.of(context).colorScheme.surface,
+                          child: child,
+                        ),
+                      ),
+                );
+              }
+
+              if (online) {
+                return _OnlineBookCoverBytes(
+                  key: ValueKey(novel.id),
+                  book: novel,
+                  builder: image,
+                );
+              }
               return FutureBuilder<Uint8List>(
                 key: ValueKey('cover-bytes-${novel.id}'),
                 future: novel.coverUrl?.startsWith('wenku-local:') == true
@@ -1676,35 +1736,7 @@ class NovelCover extends StatelessWidget {
                     LocalBookMedia.peek(novel.coverUrl) ??
                     LegacyCover.peek(novel.id),
                 builder: (context, snapshot) {
-                  final bytes = snapshot.data;
-                  if (bytes == null) {
-                    return snapshot.hasError ? fallback : placeholder;
-                  }
-                  return Image.memory(
-                    bytes,
-                    key: ValueKey(('book-cover', novel.id, novel.coverUrl)),
-                    cacheWidth: novelCoverDecodeWidth(
-                      width,
-                      MediaQuery.devicePixelRatioOf(context),
-                    ),
-                    fit: BoxFit.cover,
-                    gaplessPlayback: true,
-                    errorBuilder: (context, error, stack) => fallback,
-                    frameBuilder: (context, child, frame, synchronous) =>
-                        CoverArrival(
-                          bytes: bytes,
-                          ready: frame != null,
-                          placeholder: placeholder,
-                          recordArrival: recordArrival,
-                          fade: fadeIn,
-                          // Transparent PNGs keep the same substrate when the
-                          // skeleton leaves; only the decorative bones vanish.
-                          child: ColoredBox(
-                            color: Theme.of(context).colorScheme.surface,
-                            child: child,
-                          ),
-                        ),
-                  );
+                  return image(snapshot.data, snapshot.hasError);
                 },
               );
             },
@@ -1726,6 +1758,71 @@ class NovelCover extends StatelessWidget {
             ),
     );
   }
+}
+
+class _OnlineBookCoverBytes extends StatefulWidget {
+  const _OnlineBookCoverBytes({
+    super.key,
+    required this.book,
+    required this.builder,
+  });
+
+  final Novel book;
+  final Widget Function(Uint8List? bytes, bool failed) builder;
+
+  @override
+  State<_OnlineBookCoverBytes> createState() => _OnlineBookCoverBytesState();
+}
+
+class _OnlineBookCoverBytesState extends State<_OnlineBookCoverBytes> {
+  late Uint8List? _bytes = LegacyCover.peek(widget.book.id);
+  late final StreamSubscription<Uint8List> _changes;
+  bool _failed = false;
+  int _request = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _changes = LegacyCover.changes(widget.book.id).listen((bytes) {
+      if (mounted && !identical(_bytes, bytes)) setState(() => _bytes = bytes);
+    });
+    unawaited(_load());
+  }
+
+  @override
+  void didUpdateWidget(_OnlineBookCoverBytes oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.book.coverUrl != widget.book.coverUrl) {
+      _failed = false;
+      unawaited(_load());
+    }
+  }
+
+  Future<void> _load() async {
+    final request = ++_request;
+    try {
+      final bytes = await LegacyCover.bytes(
+        widget.book.id,
+        url: widget.book.coverUrl,
+      );
+      if (mounted && request == _request && _bytes == null) {
+        setState(() => _bytes = bytes);
+      }
+    } catch (_) {
+      if (mounted && request == _request && _bytes == null) {
+        setState(() => _failed = true);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_changes.cancel());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_bytes, _failed);
 }
 
 /// Extends grayscale cover luminance behind floating controls.
@@ -1943,6 +2040,7 @@ Future<T?> showJellySheet<T>({
   required WidgetBuilder builder,
   bool reduceMotion = false,
   bool guardDragDismiss = false,
+  bool stackOnParentSheet = false,
   ValueListenable<bool>? previewing,
   double? heightFactor,
   double maxWidth = 440,
@@ -1956,6 +2054,7 @@ Future<T?> showJellySheet<T>({
   reduceMotion: reduceMotion,
   kind: GlassOverlayKind.sheet,
   guardDragDismiss: guardDragDismiss,
+  stackOnParentSheet: stackOnParentSheet,
   previewing: previewing,
   heightFactor: heightFactor,
   maxWidth: maxWidth,
@@ -2101,6 +2200,7 @@ Future<T?> _showGlassOverlay<T>({
   required bool reduceMotion,
   required GlassOverlayKind kind,
   bool guardDragDismiss = false,
+  bool stackOnParentSheet = false,
   Rect? anchor,
   BuildContext? sourceContext,
   ValueListenable<bool>? previewing,
@@ -2117,6 +2217,13 @@ Future<T?> _showGlassOverlay<T>({
       ? null
       : _captureGlassSource(sourceContext, navigator);
   final owner = sourceContext?.findAncestorStateOfType<_GlassMenuAnchorState>();
+  final parent = stackOnParentSheet ? ModalRoute.of(context) : null;
+  final parentSheet =
+      parent is _GlassOverlayRoute<Object?> &&
+          parent.kind == GlassOverlayKind.sheet
+      ? parent
+      : null;
+  if (parentSheet != null && !parentSheet.isCurrent) return null;
   final route = _GlassOverlayRoute<T>(
     builder: builder,
     kind: kind,
@@ -2134,9 +2241,11 @@ Future<T?> _showGlassOverlay<T>({
     maxHeight: maxHeight,
     surfaceWrapper: surfaceWrapper,
     guardDragDismiss: guardDragDismiss,
+    stackedOnParentSheet: parentSheet != null,
   );
   _activeGlassOverlays[context] = true;
   owner?.setOpen(true);
+  parentSheet?.setChildPreview(previewing);
   try {
     FocusManager.instance.primaryFocus?.unfocus();
     final result = await navigator.push<T>(route);
@@ -2146,6 +2255,7 @@ Future<T?> _showGlassOverlay<T>({
   } finally {
     _activeGlassOverlays[context] = false;
     owner?.setOpen(false);
+    if (parentSheet?.isActive == true) parentSheet!.setChildPreview(null);
   }
 }
 
@@ -2344,6 +2454,7 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
     this.surfaceWrapper,
     this.preferBelow = false,
     this.guardDragDismiss = false,
+    this.stackedOnParentSheet = false,
   });
   final WidgetBuilder builder;
   final GlassOverlayKind kind;
@@ -2360,6 +2471,24 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
   final Widget Function(Widget)? surfaceWrapper;
   final bool preferBelow;
   final bool guardDragDismiss;
+  final bool stackedOnParentSheet;
+  final _childPreviewActive = ValueNotifier(false);
+  ValueListenable<bool>? _childPreview;
+
+  void setChildPreview(ValueListenable<bool>? previewing) {
+    _childPreview?.removeListener(_updateChildPreview);
+    _childPreview = previewing;
+    _childPreview?.addListener(_updateChildPreview);
+    _updateChildPreview();
+  }
+
+  void _updateChildPreview() {
+    final active = _childPreview?.value ?? false;
+    if (_childPreviewActive.value != active) {
+      _childPreviewActive.value = active;
+      changedInternalState();
+    }
+  }
 
   @override
   void install() {
@@ -2370,6 +2499,8 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
   @override
   void dispose() {
     previewing?.removeListener(changedInternalState);
+    _childPreview?.removeListener(_updateChildPreview);
+    _childPreviewActive.dispose();
     super.dispose();
   }
 
@@ -2383,7 +2514,10 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
   bool get barrierDismissible => true;
   @override
   Color get barrierColor =>
-      kind == GlassOverlayKind.menu || (previewing?.value ?? false)
+      kind == GlassOverlayKind.menu ||
+          stackedOnParentSheet ||
+          _childPreviewActive.value ||
+          (previewing?.value ?? false)
       ? Colors.transparent
       : Colors.black.withValues(alpha: .16);
   @override
@@ -2442,7 +2576,23 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
               ),
             ),
     );
-    final surface = surfaceWrapper?.call(material) ?? material;
+    final wrappedSurface = surfaceWrapper?.call(material) ?? material;
+    final surface = kind == GlassOverlayKind.sheet
+        ? ValueListenableBuilder<bool>(
+            // Reveal the book only during a live adjustment in the child.
+            // Otherwise the upper route's barrier handles input while this
+            // sheet keeps painting throughout both transitions.
+            valueListenable: _childPreviewActive,
+            child: wrappedSurface,
+            builder: (context, previewing, child) => Visibility(
+              visible: !previewing,
+              maintainState: true,
+              maintainAnimation: true,
+              maintainSize: true,
+              child: child!,
+            ),
+          )
+        : wrappedSurface;
     return themes.wrap(
       GlassAppearance(
         blur: appearance.blur,

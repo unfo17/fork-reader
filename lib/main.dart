@@ -12,7 +12,8 @@ import 'app_window_insets.dart';
 import 'app_licenses.dart';
 import 'app_repository.dart';
 import 'catalog.dart';
-import 'legacy_wenku_repository.dart';
+import 'auto_novel_repository.dart';
+import 'novalpie_session.dart';
 import 'library_state.dart';
 import 'local_platform.dart';
 import 'local_series_actions.dart';
@@ -78,13 +79,33 @@ Future<void> main() async {
       WidgetsBinding.instance.platformDispatcher.platformBrightness,
   };
   SystemChrome.setSystemUIOverlayStyle(novelSystemUiStyle(brightness));
-  const remote = LegacyWenkuRepository();
-  final repository = LocalPlatform.fileActions
-      ? await openApplicationLibrary(remote: remote, network: network)
+  final preferences = await SharedPreferences.getInstance();
+  final online = LocalPlatform.fileActions
+      ? AutoNovelRepository(
+          preferences,
+          novalPieSession: LocalPlatform.android || LocalPlatform.ios
+              ? NovalPieSession(preferences) : null,
+        )
+      : null;
+  final onlineSessions = online?.restoreInstalledSessions() ?? Future<void>.value();
+  final repository = online != null
+      ? await openApplicationLibrary(
+          remote: online,
+          network: network,
+        )
       : const DemoNovelRepository();
   if (repository is OfflineNovelRepository) {
     ReaderIllustrationCache.shared.offlineReader =
         repository.cache.readIllustration;
+    await repository.restoreCacheTasks(resume: false);
+    binding.addPostFrameCallback((_) {
+      unawaited(onlineSessions.then((_) {
+        repository.cacheLifecycleChanged(
+          binding.lifecycleState == AppLifecycleState.resumed,
+        );
+        repository.resumeRestoredCacheTasks();
+      }));
+    });
   }
   if (repository is OfflineNovelRepository && repository.local != null) {
     await reconcileLocalSeries(repository.local!, state);
@@ -184,6 +205,7 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
   bool _startupReadingConsumed = false;
   bool _startupInboxReady = false, _startupUpdatesReady = false;
   bool _startupReadingQueued = false;
+  bool _checkSourcesOnResume = false;
   @override
   void initState() {
     super.initState();
@@ -201,6 +223,18 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
       }),
     );
     unawaited(_prepareReadingWidgets());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _checkSourceUpdates();
+    });
+  }
+
+  void _checkSourceUpdates() {
+    final remote = switch (repository) {
+      OfflineNovelRepository(remote: final AutoNovelRepository source) => source,
+      final AutoNovelRepository source => source,
+      _ => null,
+    };
+    if (remote != null) unawaited(remote.extensions.checkForUpdates());
   }
 
   Future<void> _prepareReadingWidgets() async {
@@ -595,6 +629,22 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
+    if (lifecycle == AppLifecycleState.paused ||
+        lifecycle == AppLifecycleState.hidden) {
+      _checkSourcesOnResume = true;
+    } else if (lifecycle == AppLifecycleState.resumed && _checkSourcesOnResume) {
+      _checkSourcesOnResume = false;
+      _checkSourceUpdates();
+    }
+    if (repository case final OfflineNovelRepository offline) {
+      if (lifecycle == AppLifecycleState.resumed) {
+        offline.cacheLifecycleChanged(true);
+      }
+      if (lifecycle == AppLifecycleState.paused ||
+          lifecycle == AppLifecycleState.hidden) {
+        offline.cacheLifecycleChanged(false);
+      }
+    }
     if (_returningFromWidgetConfiguration &&
         (lifecycle == AppLifecycleState.paused ||
             lifecycle == AppLifecycleState.hidden ||

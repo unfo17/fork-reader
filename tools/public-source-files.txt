@@ -53,6 +53,7 @@ android/app/src/main/kotlin/org/mewx/wenku8_flutter/MonetPlugin.kt
 android/app/src/main/kotlin/org/mewx/wenku8_flutter/NativeErrorDetails.kt
 android/app/src/main/kotlin/org/mewx/wenku8_flutter/NetworkStatePolicy.kt
 android/app/src/main/kotlin/org/mewx/wenku8_flutter/NetworkStatusPlugin.kt
+android/app/src/main/kotlin/org/mewx/wenku8_flutter/OfflineCacheService.kt
 android/app/src/main/kotlin/org/mewx/wenku8_flutter/QuoteCardImage.kt
 android/app/src/main/kotlin/org/mewx/wenku8_flutter/ReaderActivity.kt
 android/app/src/main/kotlin/org/mewx/wenku8_flutter/ReaderControlsPlugin.kt
@@ -262,6 +263,7 @@ docs/READING_WIDGETS.md
 docs/RELEASING.md
 docs/SEARCH.md
 docs/SETTINGS_AUDIT.md
+docs/SOURCE_EXTENSIONS.md
 docs/THIRD_PARTY.md
 docs/TOUCH_FINGERPRINT.md
 docs/images/discovery.png
@@ -281,6 +283,12 @@ docs/images/sponsor-en-dark.svg
 docs/images/sponsor-en-light.svg
 docs/images/sponsor-zh-dark.svg
 docs/images/sponsor-zh-light.svg
+docs/source-extension-example/book.json
+docs/source-extension-example/catalog.json
+docs/source-extension-example/chapter-1.json
+docs/source-extension-example/chapter-2.json
+docs/source-extension-example/index.json
+docs/source-extension-example/source.json
 ios/.gitignore
 ios/Flutter/AppFrameworkInfo.plist
 ios/Flutter/Debug.xcconfig
@@ -397,6 +405,8 @@ lib/archive_shelf_loading.dart
 lib/archive_spine_title.dart
 lib/archive_wave.dart
 lib/author_works_page.dart
+lib/auto_novel_downloads.dart
+lib/auto_novel_repository.dart
 lib/automatic_illustrations.dart
 lib/backup_page.dart
 lib/blocked_tags.dart
@@ -553,6 +563,11 @@ lib/my_page.dart
 lib/native_effects.dart
 lib/network_status.dart
 lib/novel_feed_controller.dart
+lib/novalpie_page.dart
+lib/novalpie_repository.dart
+lib/novalpie_session.dart
+lib/novelia_account_page.dart
+lib/novelia_session.dart
 lib/offline_cache.dart
 lib/offline_repository.dart
 lib/offline_widgets.dart
@@ -676,6 +691,14 @@ lib/s3_book_documents.dart
 lib/scroll_edge_blur.dart
 lib/setting_menu.dart
 lib/settings_page.dart
+lib/source_account_page.dart
+lib/source_community.dart
+lib/source_driver.dart
+lib/source_projection.dart
+lib/source_extension_http.dart
+lib/source_extension_page.dart
+lib/source_extensions.dart
+lib/source_web_account.dart
 lib/tag_catalogue.dart
 lib/touch_sampling.dart
 lib/ui_notifiers.dart
@@ -799,6 +822,7 @@ third_party/flutter_readium/android/src/main/AndroidManifest.xml
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/ControlPanelInfoType.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/ControlPanelTimebase.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/CoroutineHelpers.kt
+third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/EpubBookInteractions.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/EpubImageTapBridge.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/FlutterAudioPreferences.kt
 third_party/flutter_readium/android/src/main/kotlin/dk/nota/flutterreadium/FlutterDecorationPreferences.kt
@@ -1082,6 +1106,7 @@ third_party/libmobi/tools/mobitool.1.in
 third_party/libmobi/tools/mobitool.c
 third_party/libmobi/tools/win32/getopt.c
 third_party/libmobi/tools/win32/getopt.h
+third_party/liquid_glass_easy/ADAPTIVITY.md
 third_party/liquid_glass_easy/CHANGELOG.md
 third_party/liquid_glass_easy/LICENSE
 third_party/liquid_glass_easy/PATCHES.md
@@ -1092,9 +1117,11 @@ third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_border.glsl
 third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_border_skia.frag
 third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_common.glsl
 third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_desktop.frag
+third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_geometry.frag
 third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_grad_select.glsl
 third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_skia.frag
 third_party/liquid_glass_easy/lib/assets/shaders/liquid_glass_unlit.frag
+third_party/liquid_glass_easy/lib/assets/shaders/metaball_geometry.frag
 third_party/liquid_glass_easy/lib/assets/shaders/metaball_glass.frag
 third_party/liquid_glass_easy/lib/assets/shaders/metaball_glass_desktop.frag
 third_party/liquid_glass_easy/lib/assets/shaders/metaball_glass_skia.frag
@@ -1113,6 +1140,7 @@ third_party/liquid_glass_easy/lib/src/widgets/components/bottom_nav_bar/liquid_g
 third_party/liquid_glass_easy/lib/src/widgets/components/bottom_nav_bar/liquid_glass_nav_bar_shell.dart
 third_party/liquid_glass_easy/lib/src/widgets/components/bottom_nav_bar/liquid_glass_nav_bar_style.dart
 third_party/liquid_glass_easy/lib/src/widgets/components/bottom_nav_bar/liquid_glass_tab_bar.dart
+third_party/liquid_glass_easy/lib/src/widgets/components/bottom_nav_bar/liquid_glass_tab_pill_behavior.dart
 third_party/liquid_glass_easy/lib/src/widgets/components/liquid_glass_adaptive_area.dart
 third_party/liquid_glass_easy/lib/src/widgets/components/liquid_glass_adaptive_content.dart
 third_party/liquid_glass_easy/lib/src/widgets/components/liquid_glass_app_bar.dart
@@ -1150,10 +1178,12 @@ third_party/liquid_glass_easy/lib/src/widgets/lens/liquid_glass_group.dart
 third_party/liquid_glass_easy/lib/src/widgets/lens/liquid_glass_lens.dart
 third_party/liquid_glass_easy/lib/src/widgets/lens/liquid_glass_lens_scope.dart
 third_party/liquid_glass_easy/lib/src/widgets/lens/liquid_glass_shaders.dart
+third_party/liquid_glass_easy/lib/src/widgets/lens/liquid_glass_shape_cache.dart
 third_party/liquid_glass_easy/lib/src/widgets/lens/liquid_glass_transform_tracking.dart
 third_party/liquid_glass_easy/lib/src/widgets/lens/render_liquid_glass_lens.dart
 third_party/liquid_glass_easy/lib/src/widgets/liquid_glass.dart
 third_party/liquid_glass_easy/lib/src/widgets/liquid_glass_config.dart
+third_party/liquid_glass_easy/lib/src/widgets/liquid_glass_configuration.dart
 third_party/liquid_glass_easy/lib/src/widgets/liquid_glass_engine.dart
 third_party/liquid_glass_easy/lib/src/widgets/liquid_glass_style.dart
 third_party/liquid_glass_easy/lib/src/widgets/liquid_glass_view.dart
@@ -1190,3 +1220,4 @@ tools/update-mirror/index.mjs
 tools/update-mirror/worker.mjs
 tools/update-mirror/wrangler.jsonc
 tools/verify_readium.dart
+tools/verify_review_forms.mjs

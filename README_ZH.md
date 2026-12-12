@@ -1,4 +1,4 @@
-> **页间阅读 · Android 预览** · [本分支使用说明](README_READIUM.md)
+> **Reading · Android 预览** · [本分支使用说明](README_READIUM.md)
 >
 > 下方为 Wenku8 Flutter 的上游项目文档。
 

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'catalog.dart';
+import 'novalpie_repository.dart';
 import 'ui_notifiers.dart';
 
 List<int> _encodeBody(String text) => utf8.encode(text);
@@ -221,6 +222,12 @@ class OfflineCacheStore extends ChangeNotifier {
         final cid = int.tryParse(chapter.group(1)!);
         if (cid == null) continue;
         final size = await body.length();
+        // Older builds could mistake the site's permission notice for prose.
+        if (NovalPieRepository.isBookId(id) &&
+            size == 9 &&
+            await readChapter(id, cid) == null) {
+          continue;
+        }
         if (size > 0 && size <= maxBodyBytes) sizes[cid] = size;
       }
       found[id] = OfflineBook(
@@ -300,13 +307,39 @@ class OfflineCacheStore extends ChangeNotifier {
       final size = await file.length();
       if (size == 0 || size > maxBodyBytes) return null;
       final text = await file.readAsString();
-      return text.trim().isEmpty ? null : text;
+      final trimmed = text.trim();
+      if (trimmed.isEmpty ||
+          (NovalPieRepository.isBookId(id) && trimmed == '提示：')) {
+        return null;
+      }
+      return NovalPieRepository.isBookId(id)
+          ? NovalPieRepository.cleanCachedChapter(text)
+          : text;
     } on FileSystemException {
       return null;
     } on FormatException {
       return null;
     }
   }
+
+  File get _taskFile => File('${directory.path}/download-tasks.json');
+
+  Future<List<Map<String, dynamic>>> readDownloadTasks() =>
+      _serialize(() async {
+        final file = _taskFile;
+        if (!await file.exists()) return const [];
+        try {
+          final data = _decodeMetadata(await file.readAsString());
+          return data is List
+              ? data.whereType<Map<String, dynamic>>().toList()
+              : const [];
+        } on FormatException {
+          return const [];
+        }
+      });
+
+  Future<void> saveDownloadTasks(List<Map<String, Object?>> tasks) =>
+      _serialize(() => _atomicWrite(_taskFile, utf8.encode(jsonEncode(tasks))));
 
   Future<void> _atomicWrite(File target, List<int> bytes) async {
     await target.parent.create(recursive: true);

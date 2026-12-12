@@ -198,6 +198,22 @@ class NovelFeedController extends ChangeNotifier {
   }
 
   Future<void> loadInitial() => _load(replace: true);
+
+  Future<void> reloadSource({bool load = true}) async {
+    cancelScheduledSearch();
+    sort = NovelSort.lastUpdate;
+    tags = const [];
+    _publication = null;
+    _publicationCatalog = null;
+    _tagSuggestions.clear();
+    _reset();
+    if (load) {
+      await loadInitial();
+    } else {
+      notifyListeners();
+    }
+  }
+
   Future<void> loadMore() async {
     if (loading || !hasMore || error != null) return;
     await _load(replace: false);
@@ -343,6 +359,7 @@ class NovelFeedController extends ChangeNotifier {
     }
     final generation = replace ? ++_generation : _generation;
     var requestedPage = replace ? 1 : page + 1;
+    final firstRequestedPage = requestedPage;
     var replacing = replace;
     final requestedSort = sort;
     final requestedPublication = _publication;
@@ -441,21 +458,24 @@ class NovelFeedController extends ChangeNotifier {
         // Refresh the pages already visible as one transaction. Never shrink a
         // long list to page one while its remaining pages are still in flight.
         // A failed later page leaves the old content and cursor intact.
+        final stalled = pending.length <= oldCount;
+        // A source can return a sparse page with a valid next cursor. Check a
+        // couple of subsequent pages without blocking search indefinitely.
+        final skipSparsePage =
+            search && stalled && requestedPage < firstRequestedPage + 2;
+        final loadedEnough =
+            search ||
+            filteringTags ||
+            pending.length >= initialItems ||
+            requestedPage >= 3;
         final complete =
             !result.hasMore ||
-            result.items.isEmpty ||
-            pending.length <= oldCount ||
-            (retaining
-                ? requestedPage >= retainedPage &&
-                      (search ||
-                          filteringTags ||
-                          pending.length >= initialItems ||
-                          requestedPage >= 3) &&
-                      pending.length >= retainedCount
-                : search ||
-                      filteringTags ||
-                      pending.length >= initialItems ||
-                      requestedPage >= 3);
+            !skipSparsePage &&
+                (stalled ||
+                    loadedEnough &&
+                        (!retaining ||
+                            requestedPage >= retainedPage &&
+                                pending.length >= retainedCount));
         if (!retaining || complete) {
           _items = pending;
           _visibleItems = null;

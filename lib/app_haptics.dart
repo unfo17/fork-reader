@@ -80,6 +80,11 @@ abstract final class AppHaptics {
   /// restored settings, background downloads and automatic page turns stay quiet.
   static void play(BuildContext context, HapticCue? cue) => _play(context, cue);
 
+  /// The menu's visible state change already deduplicates input. A page-turn
+  /// pulse just before it should not consume the menu's feedback.
+  static void readerMenuOpened(BuildContext context) =>
+      _play(context, HapticCue.action, readerMenu: true);
+
   /// Samples the newly saved setting without a second control-click or stale
   /// inherited value. Muted categories and the master switch still apply.
   static void preview(
@@ -110,6 +115,7 @@ abstract final class AppHaptics {
     BuildContext context,
     HapticCue? cue, {
     HapticPreferences? preferences,
+    bool readerMenu = false,
   }) {
     if (cue == null || !context.mounted || kIsWeb) return;
     if (defaultTargetPlatform != TargetPlatform.android &&
@@ -127,7 +133,7 @@ abstract final class AppHaptics {
       cue.category,
     );
     // A muted interaction must not consume a tick meant for another category.
-    if (strength == null || !_gate.accept(cue, _now())) return;
+    if (strength == null || (!readerMenu && !_gate.accept(cue, _now()))) return;
     unawaited(_send(cue, strength));
   }
 

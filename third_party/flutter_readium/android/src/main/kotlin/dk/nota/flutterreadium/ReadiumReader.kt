@@ -198,19 +198,71 @@ object ReadiumReader :
         return json.toString()
     }
 
-    suspend fun appJumpToPage(raw: String, seek: Boolean): Boolean {
+    fun appIsBookLinkSource(source: String): Boolean =
+        appMatchesResource(appVisibleWebView(), android.net.Uri.parse(source).encodedPath.orEmpty())
+
+    private var appBookLinkVersion = 0
+
+    suspend fun appFollowBookLink(raw: String, style: String?): Boolean {
+        val url = AbsoluteUrl.invoke(raw) ?: return false
+        if (android.net.Uri.parse(raw).scheme != "https" || url.host != "readium_package") return false
+        val base = AbsoluteUrl.invoke("https://readium_package/") ?: return false
+        val publication = currentPublication ?: return false
+        val link = publication.linkWithHref(base.relativize(url)) ?: return false
+        val at = publication.locatorFromLink(link) ?: return false
+        val navigator = epubNavigator ?: return false
+        if (publication.readingOrder.none { it.href.resolve().isEquivalent(at.href) }) return false
+        val version = ++appBookLinkVersion
+        val fragment = url.fragment
+        val target = if (fragment == null) at else
+            at.copy(locations = at.locations.copy(fragments = listOf(fragment), progression = null))
+        if (!navigator.go(target, false)) return false
+
+        val href = target.href.toString()
+        if (!appWaitForPageReady(style, null, stable = true, waitForPaint = fragment == null, expectedHref = href)) return false
+        if (currentPublication !== publication || appBookLinkVersion != version) return false
+        if (fragment == null) return true
+
+        // Readium can resolve a fragment before the destination finishes applying
+        // its stylesheet. Correct the anchor once on the final layout.
+        val id = JSONObject.quote(fragment)
+        val positioned = kotlinx.coroutines.withTimeoutOrNull(500L) {
+            appEvaluateVisible("""
+                (function(){
+                    var id=$id, node=document.getElementById(id)||
+                        Array.from(document.getElementsByName(id)).find(function(item){return item.localName==='a';});
+                    if(!node)return false;
+                    if(typeof readium!=='undefined'&&readium.scrollToId&&readium.scrollToId(id))return true;
+                    node.scrollIntoView({behavior:'instant',block:'start',inline:'start'});
+                    return true;
+                })();
+            """.trimIndent())
+        }
+        if (positioned != "true") return false
+        return appWaitForPageReady(style, null, stable = true, expectedHref = href) &&
+            currentPublication === publication && appBookLinkVersion == version
+    }
+
+    suspend fun appJumpToPage(raw: String, seek: Boolean, style: String?): Boolean {
         val locator = Locator.fromJSON(JSONObject(raw)) ?: return false
-        if (seek && !appIsFixedLayout() && appMatchesResource(appVisibleWebView(), locator.href.toString())) {
+        val navigator = epubNavigator ?: return false
+        val publication = currentPublication ?: return false
+        val target = publication.normalizeLocator(locator)
+        val href = target.href.toString()
+        if (seek && !appIsFixedLayout()) {
+            if (!appMatchesResource(appVisibleWebView(), href)) {
+                val resourceStart = target.copy(locations = Locator.Locations(progression = 0.0))
+                if (!navigator.go(resourceStart, false)) return false
+                if (!appWaitForPageReady(style, null, stable = true, waitForPaint = false, expectedHref = href)) return false
+            }
+            if (currentPublication !== publication) return false
             val value = locator.locations.progression?.coerceIn(0.0, 1.0) ?: 0.0
             val applied = appEvaluateVisible("(function(){ if(typeof readium==='undefined'||!readium.scrollToPosition)return false; readium.scrollToPosition($value); return true; })();")
             if (applied == "true") return true
         }
-        val navigator = epubNavigator ?: return false
-        val publication = currentPublication ?: return false
-        val target = publication.normalizeLocator(locator)
         if (!navigator.go(target, false)) return false
         return kotlinx.coroutines.withTimeoutOrNull(5000L) {
-            while (!appMatchesResource(appVisibleWebView(), target.href.toString())) kotlinx.coroutines.delay(16)
+            while (!appMatchesResource(appVisibleWebView(), href)) kotlinx.coroutines.delay(16)
             true
         } == true
     }
@@ -339,7 +391,7 @@ object ReadiumReader :
 
     suspend fun appWaitForPageReady(
         style: String?, anchor: String?, previewVersion: Int? = null,
-        stable: Boolean = false, waitForPaint: Boolean = true,
+        stable: Boolean = false, waitForPaint: Boolean = true, expectedHref: String? = null,
     ): Boolean {
         val fixed = appIsFixedLayout()
         val expected = if (fixed || style == null) "null" else JSONObject.quote(style)
@@ -349,37 +401,44 @@ object ReadiumReader :
         val targetY = saved?.optDouble("y", 0.0) ?: 0.0
         val progression = saved?.optJSONObject("locator")?.optJSONObject("locations")
             ?.optDouble("progression", 0.0) ?: 0.0
+        val resourceHref = expectedHref ?: saved?.optJSONObject("locator")?.optString("href")
         var needsPosition = saved != null
         val requireStable = stable || anchor != null
         val ready = kotlinx.coroutines.withTimeoutOrNull(3000L) {
             var last: String? = null
             while (previewVersion == null || previewVersion == appPreviewVersion) {
+                if (resourceHref != null && !appMatchesResource(appVisibleWebView(), resourceHref)) {
+                    last = null
+                    kotlinx.coroutines.delay(16)
+                    continue
+                }
                 val sample = appEvaluateVisible("""
                     (function(){
                         $appGeometryScript
                         var expected=$expected;
                         if(!document.body||document.readyState==='loading'||
                             (document.fonts&&document.fonts.status!=='loaded')||
-                            (expected!==null&&window.__wenkuAppliedStyle!==expected))return null;
+                            (expected!==null&&window.__wenkuAppliedStyle!==expected)||
+                            (window.__wenkuPageReady&&!window.__wenkuPageReady()))return null;
                         var g=geometry(),target=$targetGeometry;
-                        var same=!target||['w','h','sw','sh','dpr'].every(function(key){
-                            return Math.abs(target[key]-g[key])<1;
-                        });
-                        if($needsPosition&&!same){
-                            readium.scrollToPosition($progression);
+                        if($needsPosition){
+                            var same=!target||['w','h','sw','sh','dpr'].every(function(key){
+                                return Math.abs(target[key]-g[key])<1;
+                            });
+                            if(!same){
+                                readium.scrollToPosition($progression);
+                            }else if(Math.abs(g.x-$targetX)>.75||Math.abs(g.y-$targetY)>.75){
+                                window.scrollTo({left:$targetX,top:$targetY,behavior:'instant'});
+                            }
                             return 'positioned';
                         }
-                        if(($needsPosition||target)&&same&&
-                            (Math.abs(g.x-$targetX)>.75||Math.abs(g.y-$targetY)>.75)){
-                            window.scrollTo({left:$targetX,top:$targetY,behavior:'instant'});
-                            return 'positioned';
-                        }
-                        if(window.__wenkuPageReady&&!window.__wenkuPageReady())return null;
                         g.paper=getComputedStyle(document.documentElement).backgroundColor;
                         return JSON.stringify(g);
                     })();
                 """.trimIndent())
-                if (sample == "\"positioned\"") {
+                if (resourceHref != null && !appMatchesResource(appVisibleWebView(), resourceHref)) {
+                    last = null
+                } else if (sample == "\"positioned\"") {
                     needsPosition = false
                     last = null
                 } else if (sample != null && sample != "null") {

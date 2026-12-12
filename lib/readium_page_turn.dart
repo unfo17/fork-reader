@@ -5,24 +5,10 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart' show VelocityTracker, kLongPressTimeout, kPrimaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
+import 'loading_ui.dart';
 import 'reader_preferences.dart';
 import 'reader_sheet_motion.dart';
 import 'reader_turn_motion.dart';
-
-class ReadiumLoadingIndicator extends StatelessWidget {
-  const ReadiumLoadingIndicator({super.key});
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: RepaintBoundary(
-      child: TickerMode(
-        enabled: !MediaQuery.disableAnimationsOf(context),
-        child: const ExpressiveLoadingIndicator(semanticsLabel: '正在加载阅读页面'),
-      ),
-    ),
-  );
-}
 
 /// A retained image of Readium's rendered page, never re-typeset Flutter text.
 class ReadiumPageFrame {
@@ -297,12 +283,15 @@ class ReadiumPageTurnController {
   Future<void> navigate(
     Future<void> Function() action, {
     Future<ReadiumPageFrame?> Function()? capture,
+    Future<void> Function()? present,
     int? transitionDirection,
+    int? Function()? landedDirection,
     bool chapterEntrance = false,
   }) async {
     final owner = _owner;
     if (owner == null) return action();
-    await owner._navigate(action, capture: capture, transitionDirection: transitionDirection,
+    await owner._navigate(action, capture: capture, present: present, transitionDirection: transitionDirection,
+      landedDirection: landedDirection,
       chapterEntrance: chapterEntrance);
   }
 }
@@ -333,6 +322,7 @@ class ReadiumPageSurface extends StatefulWidget {
     this.coverInitialEntry = false,
     this.captureEntry,
     this.replayTap,
+    this.onBlockedCenterTap,
     this.replayPress,
     this.onRetainedDrag,
     this.refreshRateLimit = 0,
@@ -354,6 +344,7 @@ class ReadiumPageSurface extends StatefulWidget {
   final bool coverInitialEntry;
   final Future<ReadiumPageFrame?> Function()? captureEntry;
   final Future<void> Function(Offset fraction)? replayTap;
+  final VoidCallback? onBlockedCenterTap;
   final Future<void> Function(String phase, Offset fraction)? replayPress;
   final ValueChanged<Map<String, dynamic>>? onRetainedDrag;
   final Future<bool> Function(int direction)? canTurn;
@@ -420,6 +411,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
   bool get _inputActive => _selectionActive || _nativeContact || _retainedContact;
   ReadiumPageFrame? _routeCover;
   ReadiumPageFrame? _presented;
+  bool _jumpCoverActive = false;
   int? _scrubCallback;
   Duration? _nextDragTick;
   bool _shapeChanged = false;
@@ -777,17 +769,33 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     final box = context.findRenderObject();
     if (box is! RenderBox || !box.hasSize || box.size.isEmpty) return;
     final fraction = Offset(position.dx / box.size.width, position.dy / box.size.height);
+    void showControls() {
+      if (mounted && !_overlayOpen && !_routePaused &&
+          fraction.dx >= 1 / 3 && fraction.dx <= 2 / 3) {
+        widget.onBlockedCenterTap?.call();
+      }
+    }
     final replayTap = widget.replayTap;
-    if (replayTap == null || _busy) return;
+    if (replayTap == null || _busy) {
+      showControls();
+      return;
+    }
     final key = widget.frameKey;
     _stopReturnAnimation();
     if (!_preparationInterrupted && _preparing != null) widget.onPrioritize?.call();
     _preparationInterrupted = true;
     _warmTimer?.cancel();
     try {
-      await _preparing;
-      if (!mounted || _busy || _overlayOpen || _routePaused || key != widget.frameKey) return;
-      await replayTap(fraction);
+      final preparing = _preparing;
+      if (preparing != null) await preparing.timeout(const Duration(milliseconds: 250));
+      if (!mounted || _overlayOpen || _routePaused) return;
+      if (_busy || key != widget.frameKey) {
+        showControls();
+      } else {
+        await replayTap(fraction);
+      }
+    } on TimeoutException {
+      showControls();
     } finally {
       _preparationInterrupted = false;
       if (mounted) _warmLater();
@@ -878,6 +886,20 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     ReadiumPageFrame? from;
     final held = <ReadiumPageFrame>[];
     var committed = false;
+    int requestedDirection() => gesture == null ? direction :
+        (widget.controller._sign * widget.controller._directionMultiplier).round();
+    Future<bool> turnWithoutSnapshot(int side) async {
+      // Let the preview worker return Readium to the visible page first.
+      await _preparing;
+      if (!mounted || (widget.canTurn != null && !await widget.canTurn!(side))) return false;
+      if (!mounted || !await widget.step(side, false) || !mounted) return false;
+      setState(_releasePresentedPage);
+      _clearNeighbors();
+      _cached?.dispose();
+      _cached = null;
+      widget.onPageTurn?.call();
+      return true;
+    }
     try {
       if (_cached case final cached?) {
         from = cached.retain();
@@ -885,8 +907,14 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
         await _preparing;
         from = await _takeFrame(widget.capture);
       }
-      if (from == null || !mounted) return;
-      final requested = gesture == null ? direction : (widget.controller._sign * widget.controller._directionMultiplier).round();
+      if (!mounted) return;
+      if (from == null) {
+        if (gesture == null || (await gesture.future).commit) {
+          committed = await turnWithoutSnapshot(requestedDirection());
+        }
+        return;
+      }
+      final requested = requestedDirection();
       if (gesture == null) {
         await _prepareNeighbors(from, requiredDirection: requested);
       } else if (!gesture.isCompleted) {
@@ -894,18 +922,19 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
       }
       if (!mounted) return;
       final release = gesture?.isCompleted == true ? await gesture!.future : null;
-      if (release != null && (!release.commit || !release.hadDestination)) {
-        if (release.commit && _edges.contains(requested)) {
-          await widget.canTurn?.call(requested);
+      if (release != null) {
+        if (!release.commit) return;
+        if (!release.hadDestination && _neighbors[requestedDirection()] == null) {
+          committed = await turnWithoutSnapshot(requestedDirection());
+          return;
         }
-        return;
       }
       // Keep both neighbours alive through frame-key changes during landing.
       for (final frame in _neighbors.values) { held.add(frame.retain()); }
-      final initialDirection = gesture == null ? direction : (widget.controller._sign * widget.controller._directionMultiplier).round();
+      final initialDirection = requestedDirection();
       _dragDirection = initialDirection;
       if (_neighbors[initialDirection] == null && gesture == null) {
-        await widget.canTurn?.call(initialDirection);
+        committed = await turnWithoutSnapshot(initialDirection);
         return;
       }
       setState(() {
@@ -936,7 +965,6 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
       if (_to != target && mounted) setState(() => _to = target);
       if (target == null) {
         finish = false;
-        if (_edges.contains(_dragDirection)) await widget.canTurn?.call(_dragDirection);
       }
       final origin = from;
       Future<bool> adopt(ReadiumPageFrame target) async {
@@ -993,6 +1021,10 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
         if (_previewHandedOff && mounted) await widget.land!(from);
       }
       if (!mounted) return;
+      if (target == null && gesture != null && (await gesture.future).commit) {
+        committed = await turnWithoutSnapshot(_dragDirection);
+        return;
+      }
       if (finish && target != null) {
         // Hold the complete target bitmap while Readium adopts its exact anchor.
         // No live target layout is exposed in the middle of a gesture.
@@ -1570,7 +1602,9 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
   Future<void> _navigate(
     Future<void> Function() action, {
     Future<ReadiumPageFrame?> Function()? capture,
+    Future<void> Function()? present,
     int? transitionDirection,
+    int? Function()? landedDirection,
     bool chapterEntrance = false,
   }) async {
     _stopReturnAnimation();
@@ -1586,13 +1620,14 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     ReadiumPageFrame? from, target;
     try {
       from = await _takeFrame(capturePage);
-      if (from == null && transitionDirection != null && mounted) {
+      if (from == null && (transitionDirection != null || landedDirection != null) && mounted) {
         from = await capturePage();
       }
       if (mounted && from != null) {
         setState(() {
           _releasePresentedPage();
           _from = from;
+          _jumpCoverActive = true;
           _effect = ReaderPageEffect.none;
           _liveDestination = false;
           _clock.value = 0;
@@ -1601,7 +1636,8 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
       }
       await action();
       if (!mounted || MediaQuery.disableAnimationsOf(context)) return;
-      if (!chapterEntrance && (from == null || transitionDirection == null)) return;
+      final requestedDirection = landedDirection?.call() ?? transitionDirection;
+      if (!chapterEntrance && (from == null || requestedDirection == null)) return;
       for (var attempt = 0; attempt < 2 && mounted; attempt++) {
         target = await capturePage();
         if (target != null && target.location != from?.location) break;
@@ -1619,11 +1655,10 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
           _entryFromBottom = true;
         });
         await _returnClock.forward(from: 0).orCancel;
-        _stopReturnAnimation();
         return;
       }
-      if (from == null || transitionDirection == null) return;
-      final direction = _visualDirection(transitionDirection);
+      if (from == null || requestedDirection == null) return;
+      final direction = _visualDirection(requestedDirection);
       final effect = prefs.pageEffect == ReaderPageEffect.none ||
               (target == null && (prefs.pageEffect != ReaderPageEffect.paper || direction < 0))
           ? ReaderPageEffect.fade
@@ -1640,7 +1675,22 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
       // Reader closed during the transition.
     } finally {
       if (mounted) {
-        setState(() { _from = null; _to = null; _liveDestination = false; });
+        if (_jumpCoverActive && present != null) {
+          try {
+            await present();
+          } catch (_) {
+            // The native surface can be released while the reader is closing.
+          }
+        }
+        if (mounted && chapterEntrance) _stopReturnAnimation();
+      }
+      if (mounted) {
+        setState(() {
+          _from = null;
+          _to = null;
+          _liveDestination = false;
+          _jumpCoverActive = false;
+        });
         await WidgetsBinding.instance.endOfFrame;
       }
       from?.dispose();
@@ -1900,8 +1950,9 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     children: [
       Opacity(
         opacity: _routeCover != null ||
-                (_returnFrame != null && _entryFromBottom) ||
-                (_sceneCoversPage && widget.preview != null && _previewCover == null)
+                (!_jumpCoverActive &&
+                    ((_returnFrame != null && _entryFromBottom) ||
+                        (_sceneCoversPage && widget.preview != null && _previewCover == null)))
             ? 0 : 1,
         child: IgnorePointer(ignoring: _coverInitialEntry, child: widget.child),
       ),
@@ -1972,7 +2023,8 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
                 !(_sceneCoversPage && widget.onRetainedDrag != null),
             child: _ReadiumRetainedInput(
               onDrag: widget.onRetainedDrag,
-              onTap: widget.replayTap != null && _previewCover != null
+              onTap: (widget.replayTap != null && _previewCover != null) ||
+                      (_sceneCoversPage && widget.onBlockedCenterTap != null)
                   ? (position) => unawaited(_replayPreviewTap(position))
                   : null,
               onHold: widget.replayPress != null && _previewCover != null && !_sceneCoversPage
@@ -1992,7 +2044,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
             child: ColoredBox(
               color: widget.paper,
               key: const ValueKey('readium-entry-cover'),
-              child: const ReadiumLoadingIndicator(),
+              child: const ReaderLoadingIndicator(),
             ),
           ),
         ),

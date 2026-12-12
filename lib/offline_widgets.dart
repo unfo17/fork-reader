@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import 'app_ui.dart';
+import 'archive_feature_ui.dart';
 import 'archive_progress.dart';
 import 'app_interactions.dart';
 import 'catalog.dart';
@@ -501,6 +502,95 @@ class _OfflineVolumeCacheSheetState extends State<OfflineVolumeCacheSheet> {
       ],
     );
   }
+}
+
+class OfflineCacheTasksPage extends StatelessWidget {
+  const OfflineCacheTasksPage({super.key, required this.repository});
+
+  final OfflineNovelRepository repository;
+
+  @override
+  Widget build(BuildContext context) => ArchiveFeaturePage(
+    title: '缓存任务',
+    code: 'ARCHIVE / CACHE TASKS',
+    child: AnimatedBuilder(
+      animation: repository,
+      builder: (context, _) {
+        final jobs = repository.jobs;
+        if (jobs.isEmpty) {
+          return const Center(child: AppText('暂无缓存任务'));
+        }
+        final ordered = [
+          ...jobs.where((job) => job.active),
+          ...jobs.reversed.where((job) => !job.active),
+        ];
+        return ListView.separated(
+          padding: featurePadding(context),
+          itemCount: ordered.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 12),
+          itemBuilder: (context, index) {
+            final job = ordered[index];
+            final canRetry =
+                job.phase == DownloadPhase.failed ||
+                job.phase == DownloadPhase.cancelled;
+            final progress = job.progress;
+            return ContentPanel(
+              key: ValueKey('offline-cache-task-${job.novel.id}'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: AppText(
+                          job.novel.title,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      if (job.active || canRetry)
+                        GlassTextButton(
+                          onPressed: job.active
+                              ? () => repository.cancel(job.novel.id)
+                              : () => repository.retry(job.novel.id),
+                          child: AppText(job.active ? '取消缓存' : '继续缓存'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  AppText(job.label),
+                  if (job.phase == DownloadPhase.paused && repository.offline)
+                    const AppText('联网后继续')
+                  else if (job.failedChapter case final chapter?
+                      when job.phase == DownloadPhase.downloading)
+                    AppText(
+                      chapter,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  if (job.error case final FormatException failure
+                      when canRetry)
+                    AppText(failure.message.toString()),
+                  if (progress != null ||
+                      job.phase == DownloadPhase.preparing) ...[
+                    const SizedBox(height: 10),
+                    LinearProgressIndicator(
+                      value: progress,
+                      semanticsLabel: '缓存进度',
+                    ),
+                    if (progress != null &&
+                        job.phase != DownloadPhase.downloading) ...[
+                      const SizedBox(height: 6),
+                      AppText('${job.completed} / ${job.total} 章'),
+                    ],
+                  ],
+                ],
+              ),
+            );
+          },
+        );
+      },
+    ),
+  );
 }
 
 class OfflineCachePage extends StatefulWidget {

@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "id": "org.reading.example",
+  "name": "Reading 示例书源",
+  "version": 1,
+  "format": "json",
+  "catalog": "catalog.json"
+}

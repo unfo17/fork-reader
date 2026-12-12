@@ -1,3 +1,6 @@
+import 'package:flutter/foundation.dart' show FlutterError;
+import 'package:flutter/services.dart';
+
 import 'release_notices.dart';
 
 class ReleaseSection {
@@ -6,31 +9,32 @@ class ReleaseSection {
   final List<String> items;
 }
 
-const _readerFont = 'EPUB 默认使用书籍原始字体，切回时会清除 Readium 的字体覆盖。';
-const _readerMenus = '阅读菜单沿用原项目的展开效果，子选项排版就绪后再从所点卡片展开。';
-const _androidInstall = '已安装本仓库固定签名版的 Android 用户可以直接覆盖更新，书籍和阅读记录会保留。';
+Future<List<String>> loadReleaseItems(String version) async {
+  try {
+    final changelog = await rootBundle.loadString('CHANGELOG.md');
+    final sections = changelog.split(RegExp(r'^## ', multiLine: true)).skip(1);
+    for (final section in sections) {
+      final lines = section.split('\n');
+      if (lines.first.trim().split(RegExp(r'\s+')).first != version) continue;
+      return lines
+          .skip(1)
+          .where((line) => line.startsWith('- '))
+          .map((line) => line.substring(2).trim())
+          .toList(growable: false);
+    }
+  } on FlutterError {
+    // A build without a bundled changelog can still show project information.
+  }
+  return const [];
+}
 
-const publicReleaseNotes =
-    '''
-### $appDisplayName · Android 预览
-
-- $_readerFont
-- $_readerMenus
-
-$_androidInstall
-''';
-const currentReleaseNotes = publicReleaseNotes;
-const currentReleaseSummary = [
-  currentReleaseSourcePolicy,
-  _readerFont,
-  _readerMenus,
-];
-const currentReleaseSections = [
-  ReleaseSection('欢迎使用$appDisplayName', [
+List<ReleaseSection> installedReleaseSections(List<String> items) => [
+  if (items.isNotEmpty) ReleaseSection('本次更新', items),
+  const ReleaseSection('关于$appDisplayName', [
     currentReleaseSourcePolicy,
     projectFreeNotice,
     projectRightsNotice,
     projectDataNotice,
+    '**免责声明**  $autoNovelDisclaimer',
   ]),
-  ReleaseSection('本次更新', [_readerFont, _readerMenus, _androidInstall]),
 ];

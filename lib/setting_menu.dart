@@ -154,14 +154,19 @@ class _GlassSettingMenuState<T> extends State<GlassSettingMenu<T>> {
 }
 
 class LanguageSettingMenu extends StatelessWidget {
-  const LanguageSettingMenu({super.key, required this.state});
+  const LanguageSettingMenu({
+    super.key,
+    required this.state,
+    this.label = '语言',
+  });
   final LibraryState state;
+  final String label;
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: state.settingsChanges,
     builder: (context, _) => GlassSettingMenu<AppLanguage>(
       icon: CupertinoIcons.globe,
-      label: '语言',
+      label: label,
       value: state.language,
       options: {
         for (final language in AppLanguage.values) language: language.label,

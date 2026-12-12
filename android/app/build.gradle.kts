@@ -15,7 +15,7 @@ val readerPreview = providers.gradleProperty("wenkuReaderPreview").orNull == "tr
 
 android {
     namespace = "org.mewx.wenku8_flutter"
-    compileSdk = 36
+    compileSdk = 37
     ndkVersion = "28.2.13676358"
 
     compileOptions {
@@ -31,7 +31,7 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        manifestPlaceholders["wenkuAppLabel"] = "页间阅读"
+        manifestPlaceholders["wenkuAppLabel"] = "Reading"
         // AGP otherwise builds upstream desktop utilities too, including the
         // DRM tool whose encryption code is intentionally disabled in this app.
         externalNativeBuild.cmake.targets.addAll(listOf("mobi", "wenku_mobi"))

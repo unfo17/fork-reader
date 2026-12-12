@@ -305,6 +305,30 @@ _Art _foldDrawing(
         20.4,
         17,
       ]);
+    case ArchiveSymbol.comment:
+      a.transform(
+        y: -.9 * p,
+        angle: -.07 * p,
+        draw: () {
+          a.path(
+            (s) => s
+                .m(6, 4.8)
+                .l(18, 4.8)
+                .q(20.5, 4.8, 20.5, 7.3)
+                .l(20.5, 13.3)
+                .q(20.5, 15.8, 18, 15.8)
+                .l(10.3, 15.8)
+                .l(5.3 - .7 * r, 19.7 + r)
+                .l(5.3, 15.7)
+                .q(3.5, 15.2, 3.5, 13.5)
+                .l(3.5, 7.3)
+                .q(3.5, 4.8, 6, 4.8)
+                .z(),
+          );
+          a.line(7.5, 8.6 - .65 * q, 16.6, 8.6 - .65 * q);
+          a.line(7.5, 12 - .65 * r, 13.8, 12 - .65 * r);
+        },
+      );
     case ArchiveSymbol.brightness:
       a.circle(12, 12, 3.8 - .6 * q);
       a.path(
@@ -555,6 +579,21 @@ _Art _foldDrawing(
         a.path((s) => s.m(x + 2.5, y).l(20.5, y), width: .82);
         a.rect(x - 1.3, y - 2, 2.6, 4, fill: true);
       }
+    case ArchiveSymbol.sort:
+      final strokes = [p, q, r];
+      for (var i = 0; i < 3; i++) {
+        final y = 6.5 + i * 5.5;
+        final length = 10 - 3.5 * i + (7 * i - 7) * active;
+        a.line(10, y, 10 + length + strokes[i], y);
+      }
+      a.transform(
+        angle: -math.pi * active + .13 * p,
+        pivot: const Offset(5.5, 12),
+        draw: () {
+          a.poly([2.7, 14, 5.5, 17, 8.3, 14]);
+          a.line(5.5, 7, 5.5, 17);
+        },
+      );
     case ArchiveSymbol.layout:
       // The same three units reflow from a sidebar into a header + two cells.
       // No global spin/scale: this action demonstrates what its view changes.

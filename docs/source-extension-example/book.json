@@ -1,0 +1,11 @@
+{
+  "title": "山里的旧站",
+  "author": "Reading 示例",
+  "genre": "短篇",
+  "summary": "雨停以后，一封信从多年未开门的车站寄了出来。",
+  "complete": true,
+  "chapters": [
+    { "title": "雨后的站台", "url": "chapter-1.json" },
+    { "title": "第七盏灯", "url": "chapter-2.json" }
+  ]
+}

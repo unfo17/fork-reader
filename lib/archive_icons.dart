@@ -41,6 +41,7 @@ enum ArchiveSymbol {
   typography('字体', '阅读'),
   sliders('阅读设置', '阅读'),
   image('插图', '阅读'),
+  comment('评论', '阅读'),
   brightness('亮度', '阅读'),
   moon('夜间阅读', '阅读'),
   layers('合并卷', '阅读'),
@@ -60,6 +61,7 @@ enum ArchiveSymbol {
   timer('历史与定时', '听书'),
   search('搜索', '操作'),
   filter('筛选排序', '操作'),
+  sort('顺序', '操作'),
   layout('视图布局', '操作'),
   grid('网格视图', '操作'),
   dotsGrid('布局', '操作'),
@@ -141,6 +143,7 @@ abstract final class ArchiveIconSymbols {
     CupertinoIcons.textformat: ArchiveSymbol.typography,
     CupertinoIcons.slider_horizontal_3: ArchiveSymbol.sliders,
     CupertinoIcons.photo: ArchiveSymbol.image,
+    CupertinoIcons.text_bubble: ArchiveSymbol.comment,
     Icons.image_outlined: ArchiveSymbol.image,
     CupertinoIcons.sun_max: ArchiveSymbol.brightness,
     CupertinoIcons.moon_stars: ArchiveSymbol.moon,
@@ -158,6 +161,8 @@ abstract final class ArchiveIconSymbols {
     CupertinoIcons.clock: ArchiveSymbol.timer,
     CupertinoIcons.search: ArchiveSymbol.search,
     CupertinoIcons.line_horizontal_3_decrease: ArchiveSymbol.filter,
+    CupertinoIcons.sort_up: ArchiveSymbol.sort,
+    CupertinoIcons.sort_down: ArchiveSymbol.sort,
     CupertinoIcons.rectangle_grid_1x2: ArchiveSymbol.layout,
     CupertinoIcons.rectangle_grid_2x2: ArchiveSymbol.grid,
     CupertinoIcons.square_grid_2x2: ArchiveSymbol.grid,
@@ -236,6 +241,14 @@ class ArchiveIconContact extends InheritedWidget {
       pressed != oldWidget.pressed || activation != oldWidget.activation;
 }
 
+/// Starts all of a menu's icon gestures once its foreground is fully visible.
+class ArchiveIconGroup extends InheritedWidget {
+  const ArchiveIconGroup({super.key, required super.child});
+
+  @override
+  bool updateShouldNotify(ArchiveIconGroup oldWidget) => false;
+}
+
 class ArchiveIconResponse extends StatefulWidget {
   const ArchiveIconResponse({
     super.key,
@@ -267,9 +280,18 @@ class _ArchiveIconResponseState extends State<ArchiveIconResponse> {
   }
 
   void _release(PointerEvent event) {
-    if (event.pointer != _pointer) return;
+    if (!mounted || event.pointer != _pointer) return;
     _pointer = null;
     if (_pressed) setState(() => _pressed = false);
+  }
+
+  @override
+  void didUpdateWidget(ArchiveIconResponse oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled) {
+      _pointer = null;
+      _pressed = false;
+    }
   }
 
   @override
@@ -277,7 +299,7 @@ class _ArchiveIconResponseState extends State<ArchiveIconResponse> {
     onPointerDown: !widget.enabled
         ? null
         : (event) {
-            if (_pointer != null) return;
+            if (!mounted || _pointer != null) return;
             _pointer = event.pointer;
             setState(() => _pressed = true);
           },
@@ -390,7 +412,14 @@ class ArchiveIcon extends Icon {
   @override
   Widget build(BuildContext context) {
     final glyph = symbol ?? ArchiveIconSymbols.resolve(icon);
-    if (glyph == null) return super.build(context);
+    final contact = context
+        .dependOnInheritedWidgetOfExactType<ArchiveIconContact>();
+    // Keep the original drawing when a control has no dedicated vector art,
+    // but let it respond to the same accepted action as the custom icons.
+    if (glyph == null && (icon == null || !animate)) {
+      return super.build(context);
+    }
+    final route = ModalRoute.of(context);
     final theme = IconTheme.of(context);
     final rawSize = size ?? theme.size ?? 24;
     final extent = (applyTextScaling ?? theme.applyTextScaling ?? false)
@@ -400,7 +429,8 @@ class ArchiveIcon extends Icon {
     final opacity = theme.opacity ?? 1;
     final rtl =
         (textDirection ?? Directionality.of(context)) == TextDirection.rtl;
-    final directional = icon?.matchTextDirection ?? _directional(glyph);
+    final directional =
+        glyph != null && (icon?.matchTextDirection ?? _directional(glyph));
     return Semantics(
       label: semanticLabel,
       child: ExcludeSemantics(
@@ -409,14 +439,24 @@ class ArchiveIcon extends Icon {
           child: Center(
             child: _ArchiveGlyph(
               symbol: glyph,
+              fallback: glyph == null ? super.build(context) : null,
               color: tint.withValues(alpha: tint.a * opacity),
-              active: active || icon == CupertinoIcons.book_fill,
-              pressed: ArchiveIconContact.of(context),
+              active:
+                  active ||
+                  icon == CupertinoIcons.book_fill ||
+                  icon == CupertinoIcons.sort_up,
+              pressed: contact?.pressed ?? false,
               ambient: ambient,
-              trigger: (trigger, ArchiveIconContact.activationOf(context)),
+              trigger: (trigger, contact?.activation ?? 0),
               pageAnimation:
                   ArchiveMotionScope.maybeOf(context)?.animation ??
-                  ModalRoute.of(context)?.animation,
+                  route?.animation,
+              routeAnimation: route?.animation,
+              coveringAnimation: route?.secondaryAnimation,
+              grouped:
+                  context
+                      .dependOnInheritedWidgetOfExactType<ArchiveIconGroup>() !=
+                  null,
               visible:
                   TickerMode.valuesOf(context).enabled &&
                   ModalRoute.isCurrentOf(context) != false,
@@ -445,12 +485,16 @@ class ArchiveIcon extends Icon {
 class _ArchiveGlyph extends StatefulWidget {
   const _ArchiveGlyph({
     required this.symbol,
+    required this.fallback,
     required this.color,
     required this.active,
     required this.pressed,
     required this.ambient,
     required this.trigger,
     required this.pageAnimation,
+    required this.routeAnimation,
+    required this.coveringAnimation,
+    required this.grouped,
     required this.visible,
     required this.still,
     required this.contrast,
@@ -458,11 +502,13 @@ class _ArchiveGlyph extends StatefulWidget {
     required this.blendMode,
     required this.size,
   });
-  final ArchiveSymbol symbol;
+  final ArchiveSymbol? symbol;
+  final Widget? fallback;
   final Color color;
   final bool active, pressed, ambient, visible, still, contrast, mirrored;
   final Object? trigger;
-  final Animation<double>? pageAnimation;
+  final Animation<double>? pageAnimation, routeAnimation, coveringAnimation;
+  final bool grouped;
   final BlendMode blendMode;
   final double size;
   @override
@@ -548,13 +594,19 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
   );
   late final _paint = Listenable.merge([_change, _contact, _gesture]);
   ArchiveIconGesture _origin = ArchiveIconGesture.rest;
-  late _IconPose _from = _IconPose.of(widget.symbol, widget.active);
-  late _IconPose _to = _from;
+  late _IconPose? _from = _pose;
+  late _IconPose? _to = _from;
+
+  _IconPose? get _pose => widget.symbol == null
+      ? null
+      : _IconPose.of(widget.symbol!, widget.active);
 
   bool get _still =>
       widget.still ||
       !_foreground ||
-      (!widget.visible && !_finishVisibleGesture);
+      (!widget.visible &&
+          !_finishVisibleGesture &&
+          widget.routeAnimation?.status != AnimationStatus.reverse);
   bool get _ambientAllowed => widget.ambient && widget.visible && !_still;
 
   bool _entryCurrent(int ticket) =>
@@ -573,6 +625,8 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
     _foreground = state == null || state == AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
     _listenToPage(widget.pageAnimation);
+    widget.routeAnimation?.addStatusListener(_routeChanged);
+    widget.coveringAnimation?.addStatusListener(_coveringRouteChanged);
     _queueEntrance(fromMount: true);
   }
 
@@ -586,12 +640,35 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
     _pageStatus = status;
     // The shared header survives tab switches. Only a new page entry resets
     // this clock; ordinary rebuilds and animation frames do not replay icons.
-    if ((previous == AnimationStatus.completed &&
-            (status == AnimationStatus.forward ||
-                status == AnimationStatus.dismissed)) ||
+    if ((status == AnimationStatus.forward && previous != status) ||
         (status == AnimationStatus.completed && _entryAfterTransition)) {
       _queueEntrance();
     }
+  }
+
+  void _routeChanged(AnimationStatus status) {
+    if (status == AnimationStatus.reverse &&
+        !_still &&
+        _visibleBounds() != null) {
+      _entryAfterTransition = false;
+      _finishVisibleGesture = true;
+      _replay();
+    } else if (widget.routeAnimation != widget.pageAnimation &&
+        (status == AnimationStatus.forward ||
+            (status == AnimationStatus.completed && _entryAfterTransition))) {
+      _queueEntrance();
+    }
+  }
+
+  void _coveringRouteChanged(AnimationStatus status) {
+    if (status != AnimationStatus.dismissed) return;
+    // Some route transitions expose a snapshot of the retained page while its
+    // tickers are still muted. Wait until the live page replaces that snapshot.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.visible && !_still && _visibleBounds() != null) {
+        _queueEntrance();
+      }
+    });
   }
 
   Rect? _visibleBounds() {
@@ -624,6 +701,17 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
   void _queueEntrance({bool fromMount = false}) {
     _entryAfterTransition = false;
     if (_still || !widget.visible) return;
+    final transitioning =
+        widget.pageAnimation?.status == AnimationStatus.forward ||
+        widget.routeAnimation?.status == AnimationStatus.forward;
+    if (widget.grouped && transitioning) {
+      _entryAfterTransition = true;
+      return;
+    }
+    if (widget.grouped) {
+      _replay();
+      return;
+    }
     // Start at the rest pose in this frame. Layout verifies visibility before
     // any moving frame is painted, while the clock stays aligned with the
     // route/tab animation rather than starting one frame behind it.
@@ -638,10 +726,10 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
         _scrolledPositions[position] = true;
       }
       if (fromMount &&
+          !transitioning &&
           position != null &&
           (position.isScrollingNotifier.value ||
-              (_scrolledPositions[position] == true &&
-                  widget.pageAnimation?.status != AnimationStatus.forward))) {
+              _scrolledPositions[position] == true)) {
         // Lazy rows created by dragging, a wheel or jumpTo are not a page
         // entrance. Existing visible rows still greet when their tab returns.
         setState(_settle);
@@ -651,8 +739,7 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
       if (bounds == null) {
         setState(() {
           _settle();
-          _entryAfterTransition =
-              widget.pageAnimation?.status == AnimationStatus.forward;
+          _entryAfterTransition = transitioning;
         });
         return;
       }
@@ -737,17 +824,26 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
       oldWidget.pageAnimation?.removeStatusListener(_pageChanged);
       _listenToPage(widget.pageAnimation);
     }
-    final next = _IconPose.of(widget.symbol, widget.active);
+    if (oldWidget.routeAnimation != widget.routeAnimation) {
+      oldWidget.routeAnimation?.removeStatusListener(_routeChanged);
+      widget.routeAnimation?.addStatusListener(_routeChanged);
+    }
+    if (oldWidget.coveringAnimation != widget.coveringAnimation) {
+      oldWidget.coveringAnimation?.removeStatusListener(_coveringRouteChanged);
+      widget.coveringAnimation?.addStatusListener(_coveringRouteChanged);
+    }
     final changed =
         oldWidget.symbol != widget.symbol || oldWidget.active != widget.active;
-    if (oldWidget.symbol != widget.symbol ||
-        oldWidget.active != widget.active) {
-      _from = _IconPose.lerp(
-        _from,
-        _to,
-        ArchiveIconMotion.stateCurve.transform(_change.value),
-      );
-      _to = next;
+    if (changed) {
+      final from = _from, to = _to;
+      _to = _pose;
+      _from = from == null || to == null
+          ? _to
+          : _IconPose.lerp(
+              from,
+              to,
+              ArchiveIconMotion.stateCurve.transform(_change.value),
+            );
       if (_still || !widget.visible) {
         _change.value = 1;
       } else {
@@ -779,6 +875,8 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
   void dispose() {
     _ambientTimer?.cancel();
     widget.pageAnimation?.removeStatusListener(_pageChanged);
+    widget.routeAnimation?.removeStatusListener(_routeChanged);
+    widget.coveringAnimation?.removeStatusListener(_coveringRouteChanged);
     WidgetsBinding.instance.removeObserver(this);
     _gesture.removeStatusListener(_gestureStatus);
     _change.dispose();
@@ -789,11 +887,30 @@ class _ArchiveGlyphState extends State<_ArchiveGlyph>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.fallback case final icon?) {
+      if (widget.still) return icon;
+      return RepaintBoundary(
+        child: AnimatedBuilder(
+          animation: _paint,
+          child: icon,
+          builder: (context, child) {
+            final gesture = _sampleGesture(
+              _gesturePhase(_gesture.value, _gestureStart, _gestureSpan),
+              _origin,
+            );
+            return Transform.scale(
+              scale: 1 + .14 * gesture.lead - .09 * _contact.value,
+              child: child,
+            );
+          },
+        ),
+      );
+    }
     final painting = CustomPaint(
       size: Size.square(widget.size),
       painter: _ArchiveGlyphPainter(
-        from: _from,
-        to: _to,
+        from: _from!,
+        to: _to!,
         change: _change,
         contact: _contact,
         gesture: _gesture,

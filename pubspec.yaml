@@ -1,5 +1,5 @@
 name: wenku8_flutter
-description: "页间阅读 · 使用 Readium 渲染 EPUB 的本地阅读器。"
+description: "Reading · 使用 Readium 渲染 EPUB 的本地阅读器。"
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 0.5.6-readium-preview.57+2365
+version: 1.0.1-readium-preview.47+2443
 
 environment:
   sdk: ^3.11.3
@@ -58,6 +58,7 @@ dependencies:
   flutter_markdown_plus: ^1.0.12
   markdown: ^7.3.0
   url_launcher: ^6.3.3
+  webview_flutter: ^4.14.1
   dict_reader: 1.6.1
   blockchain_utils: 6.0.0
   dart_jieba: 1.0.1
@@ -86,6 +87,7 @@ flutter:
   # the material Icons class.
   uses-material-design: true
   assets:
+    - CHANGELOG.md
     - assets/branding/app-icon.png
     - assets/reading_art/constellation-110.webp
     - assets/reading_art/ink-110.webp

@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "name": "Reading 书源示例仓库",
+  "extensions": [
+    {
+      "id": "org.reading.example",
+      "name": "Reading 示例书源",
+      "version": 1,
+      "manifest": "source.json",
+      "sha256": "6b069e1de070edf8da7b46f9da2bbf261e79562e9a09be6da22bba2536ef7680"
+    }
+  ]
+}

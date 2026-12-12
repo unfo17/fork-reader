@@ -18,15 +18,13 @@ import 'book_sync.dart';
 import 'catalog.dart';
 import 'cloud_sources.dart';
 import 'dock_layout.dart';
-import 'glass_choices.dart';
 import 'library_state.dart';
 import 'library_toolbar.dart';
 import 'library_reflow.dart';
 import 'local_books.dart';
 import 'local_book_importer.dart';
 import 'local_library_preferences.dart';
-import 'local_series_editor.dart';
-import 'local_book_removal.dart';
+import 'local_book_editor.dart' show showLocalBookActions;
 import 'local_book_batch_page.dart';
 import 'pages.dart' show NovelRow;
 import 'ui_notifiers.dart';
@@ -432,144 +430,35 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     }
   }
 
-  Future<void> _volumes(Novel book, {bool suggested = false}) async {
-    final result = await pushNovelPage<LocalSeriesEditResult>(
-      context,
-      LocalSeriesEditor(
-        book: book,
-        books: widget.books,
-        library: widget.state,
-        suggested: suggested,
-      ),
-      reduceMotion: widget.state.reduceMotion,
-    );
-    if (!mounted || result == null) return;
-    _organization?.refresh();
-    showNovelFeedback(
-      context,
-      result.dissolved
-          ? '已恢复为独立书籍'
-          : '已保存《${widget.books.book(result.bookId!)!.title}》的分卷',
-    );
-  }
-
-  Future<void> _remove(Novel book) async {
-    await _save(() async {
-      await chooseLocalBookRemoval(
-        context,
-        book: book,
-        books: widget.books,
-        library: widget.state,
-      );
-    });
-  }
-
-  Future<void> _bookMenu(Novel book) async {
-    final organization = _organization!;
-    final currentCategory = organization.groupOf(book.id);
-    final seriesLabel = widget.books.seriesFor(book.id) == null
-        ? '合并分卷'
-        : '管理分卷';
-    final value = await showJellySheet<String>(
-      context: context,
-      reduceMotion: widget.state.reduceMotion,
-      builder: (sheet) {
-        Widget action(
-          String value,
-          String label,
-          IconData icon, {
-          bool destructive = false,
-        }) {
-          final color = destructive ? Theme.of(sheet).colorScheme.error : null;
-          return GlassTextButton(
-            key: ValueKey('local-book-action-$value'),
-            onPressed: () => Navigator.pop(sheet, value),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                ArchiveIcon(icon, size: 18, color: color),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: AppText(label, style: TextStyle(color: color)),
-                ),
-              ],
-            ),
-          );
-        }
-
-        return SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              ArchiveSection(title: book.title, code: 'LOCAL / ORGANIZE'),
-              GlassChoiceGroup<String>(
-                name: 'local-book-category',
-                label: '移至分类',
-                value: currentCategory,
-                options: {
-                  LocalLibraryPreferences.unfiled: '未分类',
-                  ...organization.groups,
-                },
-                leading: (category) => ArchiveIcon(
-                  category == currentCategory
-                      ? CupertinoIcons.check_mark
-                      : CupertinoIcons.folder,
-                  size: 16,
-                ),
-                onChanged: (category) => Navigator.pop(sheet, category),
-              ),
-              const SizedBox(height: 20),
-              Divider(height: 1, color: Theme.of(sheet).dividerColor),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: action(
-                      '_series',
-                      seriesLabel,
-                      CupertinoIcons.rectangle_stack,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: action(
-                      '_batch',
-                      '批量选择',
-                      CupertinoIcons.checkmark_circle,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              action(
-                '_delete',
-                '移除书籍',
-                CupertinoIcons.trash,
-                destructive: true,
-              ),
-            ],
+  Widget _bookActions(Novel book, {required bool grid}) => GlassMenuAnchor(
+    child: Builder(
+      builder: (anchor) {
+        void open() => unawaited(
+          showLocalBookActions(
+            anchor,
+            pageContext: context,
+            book: book,
+            books: widget.books,
+            library: widget.state,
           ),
         );
+        return grid
+            ? GlassIconButton.custom(
+                label: '整理 ${book.title}',
+                onPressed: open,
+                liveGlass: false,
+                transparent: true,
+                child: const ArchiveIcon(CupertinoIcons.ellipsis, size: 18),
+              )
+            : GlassIconButton(
+                icon: CupertinoIcons.ellipsis,
+                label: '整理 ${book.title}',
+                onPressed: open,
+                liveGlass: _localRowGlassAction,
+              );
       },
-    );
-    if (!mounted || value == null) return;
-    if (value == '_series') {
-      await _volumes(book);
-    } else if (value == '_delete') {
-      await _remove(book);
-    } else if (value == '_batch') {
-      await openLocalBookBatch(
-        context,
-        books: widget.books,
-        library: widget.state,
-        selected: {book.id},
-      );
-    } else {
-      await _save(() => organization.assign(book.id, value));
-    }
-  }
+    ),
+  );
 
   Future<void> _categories() => showBookCategories(
     context,
@@ -962,14 +851,12 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                                   ),
                             independent ? _shelfCategory(organization) : null,
                           )),
-                          books: featured
-                              .take(
-                                organization.shelfPreferences.featuredCount(
-                                  featured.length,
-                                ),
-                              )
-                              .toList(),
+                          books: featured,
+                          maximumBooks:
+                              organization.shelfPreferences.maximumBooks,
                           repeatFill: organization.shelfPreferences.repeatFill,
+                          progressiveLoad:
+                              organization.shelfPreferences.progressiveLoad,
                           library: widget.state,
                           entry: ReadingEntry.local,
                           reduceMotion: widget.state.reduceMotion,
@@ -1033,27 +920,13 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                                   coverHeroTag: tag,
                                   onTap: () => _open(book, tag),
                                   progress: _gridProgress(book),
-                                  trailing: GlassIconButton.custom(
-                                    label: '整理 ${book.title}',
-                                    onPressed: () => _bookMenu(book),
-                                    liveGlass: false,
-                                    transparent: true,
-                                    child: const ArchiveIcon(
-                                      CupertinoIcons.ellipsis,
-                                      size: 18,
-                                    ),
-                                  ),
+                                  trailing: _bookActions(book, grid: true),
                                 )
                               : NovelRow(
                                   novel: book,
                                   coverHeroTag: tag,
                                   onTap: () => _open(book, tag),
-                                  trailing: GlassIconButton(
-                                    icon: CupertinoIcons.ellipsis,
-                                    label: '整理 ${book.title}',
-                                    onPressed: () => _bookMenu(book),
-                                    liveGlass: _localRowGlassAction,
-                                  ),
+                                  trailing: _bookActions(book, grid: false),
                                 ),
                         );
                       },

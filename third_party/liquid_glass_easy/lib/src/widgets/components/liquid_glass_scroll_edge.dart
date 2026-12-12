@@ -36,8 +36,8 @@ enum LiquidGlassScrollEdgeStyle {
 
 /// iOS-style scroll edge treatment: a **fading dim band** pinned over a
 /// scrollable's edge so floating glass elements (nav pills, app bars)
-/// stay legible over whatever scrolls beneath — the "subtle dimming"
-/// variant of Apple's scroll edge effect, without any blur of its own.
+/// stay legible over whatever scrolls beneath — a "subtle dimming"
+/// scroll edge effect, without any blur of its own.
 ///
 /// Place it inside a `LiquidGlassView`'s `child`, pinned to an edge,
 /// *under* your floating glass elements:
@@ -377,12 +377,14 @@ class _LiquidGlassScrollEdgeState extends State<LiquidGlassScrollEdge>
     );
   }
 
-  /// How much the bottom band's sigma is nudged off the top band's.
+  /// How much the bottom band's sigma is nudged off the top band's while
+  /// lite glass is on.
   ///
-  /// On Impeller, identical filters under one shared batch key are drawn once,
-  /// so a top and a bottom band with the same blur would lose a pass and their
-  /// `dstIn` ramps would erase the page. The nudge keeps them apart; at this
-  /// size it cannot be seen.
+  /// On Impeller, identical filters under one shared batch key are drawn once.
+  /// With lite glass no lens filter sits between a top and a bottom band, so
+  /// two bands with the same blur would lose a pass and their `dstIn` ramps
+  /// would erase the page. The nudge keeps them apart; at this size it cannot
+  /// be seen.
   static const double _kBottomSigmaNudge = 0.01;
 
   /// The blur sigma of this band's pass.

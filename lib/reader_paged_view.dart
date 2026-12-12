@@ -281,6 +281,7 @@ class ReaderPagedView extends StatefulWidget {
     required this.style,
     required this.controller,
     required this.title,
+    this.useReaderLoadingIndicator = false,
     required this.padding,
     required this.pageBuilder,
     required this.onReady,
@@ -309,6 +310,7 @@ class ReaderPagedView extends StatefulWidget {
   final TextStyle style;
   final ReaderPagedController controller;
   final String title;
+  final bool useReaderLoadingIndicator;
   final String? bookTitle;
   final Animation<double>? chrome;
   final EdgeInsets padding;
@@ -1731,6 +1733,9 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         );
       }
       if (pagination == null) {
+        if (widget.useReaderLoadingIndicator) {
+          return const ReaderLoadingIndicator();
+        }
         return Stack(
           fit: StackFit.expand,
           children: [

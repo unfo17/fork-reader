@@ -51,6 +51,8 @@ final class NativeLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelega
   private var observers = [NSObjectProtocol]()
   private var originalBatteryMonitoring = false
   private var statusActive = false
+  private var cacheTask = UIBackgroundTaskIdentifier.invalid
+  private var cacheTaskChannel: FlutterMethodChannel?
 
   private init(registrar: FlutterPluginRegistrar) {
     self.registrar = registrar
@@ -59,12 +61,13 @@ final class NativeLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelega
 
   static func register(with registrar: FlutterPluginRegistrar) {
     let plugin = NativeLibraryPlugin(registrar: registrar)
-    for name in ["book_documents", "reader_controls", "cloud_sources", "custom_speech", "lan_reading_config"] {
+    for name in ["book_documents", "reader_controls", "cloud_sources", "custom_speech", "lan_reading_config", "novelia_session", "novalpie_session", "offline_cache_tasks"] {
       let channel = FlutterMethodChannel(name: "org.mewx.wenku8/\(name)", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { call, result in plugin.handle(name, call, result) }
       if name == "book_documents" {
         BookOpenInbox.shared.onAvailable = { channel.invokeMethod("bookOpenAvailable", arguments: nil) }
       }
+      if name == "offline_cache_tasks" { plugin.cacheTaskChannel = channel }
     }
     FlutterEventChannel(name: "org.mewx.wenku8/reader_status", binaryMessenger: registrar.messenger())
       .setStreamHandler(plugin)
@@ -78,6 +81,19 @@ final class NativeLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelega
   private func handle(_ channel: String, _ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any] ?? [:]
     switch channel {
+    case "offline_cache_tasks":
+      guard call.method == "update" else { result(FlutterMethodNotImplemented); return }
+      DispatchQueue.main.async {
+        if args["active"] as? Bool != true {
+          self.endCacheTask()
+        } else if args["foreground"] as? Bool == true && self.cacheTask == .invalid {
+          self.cacheTask = UIApplication.shared.beginBackgroundTask(withName: "Reading offline cache") { [weak self] in
+            self?.cacheTaskChannel?.invokeMethod("expired", arguments: nil)
+            self?.endCacheTask()
+          }
+        }
+        result(nil)
+      }
     case "book_documents":
       if call.method == "pickBookOpenReference" {
         do {
@@ -114,12 +130,14 @@ final class NativeLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelega
         result(nil)
       default: result(FlutterMethodNotImplemented)
       }
-    case "cloud_sources", "custom_speech", "lan_reading_config":
+    case "cloud_sources", "custom_speech", "lan_reading_config", "novelia_session", "novalpie_session":
       io.async {
         do {
           let storage: NativeSecureRecord
           switch channel {
           case "cloud_sources": storage = .cloudSources
+          case "novelia_session": storage = .noveliaSession
+          case "novalpie_session": storage = .novalPieSession
           case "lan_reading_config": storage = .lanReading
           default: storage = .customSpeech
           }
@@ -141,6 +159,12 @@ final class NativeLibraryPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelega
       }
     default: result(FlutterMethodNotImplemented)
     }
+  }
+
+  private func endCacheTask() {
+    guard cacheTask != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(cacheTask)
+    cacheTask = .invalid
   }
 
   private func store() throws -> ManagedBookDocuments {
