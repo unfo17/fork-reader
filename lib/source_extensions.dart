@@ -239,14 +239,60 @@ class SourceExtensions extends ChangeNotifier {
   final SharedPreferences _preferences;
   final SourceBytes _fetch;
   final _indexes = <Uri>{};
+  final _loadedIndexes = <Uri, SourceExtensionIndex>{};
+  final _indexRequests = <Uri, Future<SourceExtensionIndex>>{};
   final _installed = <String, InstalledSourceExtension>{};
   final _references = <int, (String, String)>{};
   final _sources = <String, ExtensionNovelRepository>{};
   Future<void> _writes = Future.value();
+  Future<void>? _checkingUpdates;
 
   List<Uri> get indexes => List.unmodifiable(_indexes);
   List<InstalledSourceExtension> get installed =>
       List.unmodifiable(_installed.values);
+
+  SourceExtensionIndex? cachedIndex(Uri url) => _loadedIndexes[url];
+  bool get checkingForUpdates => _checkingUpdates != null;
+  int updatesFor(Uri url) =>
+      _loadedIndexes[url]?.entries.where((entry) {
+        final current = _installed[entry.id];
+        return current != null &&
+            current.index == url &&
+            entry.version > current.version;
+      }).length ??
+      0;
+  int get updateCount =>
+      _indexes.fold(0, (count, url) => count + updatesFor(url));
+
+  Future<void> checkForUpdates() {
+    if (_checkingUpdates case final pending?) return pending;
+    final urls = indexes;
+    if (urls.isEmpty) return Future.value();
+    final pending = _checkIndexes(urls).whenComplete(() {
+      _checkingUpdates = null;
+      notifyListeners();
+    });
+    _checkingUpdates = pending;
+    notifyListeners();
+    return pending;
+  }
+
+  Future<void> _checkIndexes(List<Uri> urls) async {
+    const parallelism = 4;
+    for (var offset = 0; offset < urls.length; offset += parallelism) {
+      await Future.wait(
+        urls.skip(offset).take(parallelism).map((url) async {
+          if (!_indexes.contains(url)) return;
+          try {
+            await loadIndex(url);
+          } on Exception {
+            // An unavailable repository must not delay or clear other results.
+          }
+        }),
+      );
+    }
+  }
+
   InstalledSourceExtension? installedById(String id) => _installed[id];
   InstalledSourceExtension? managed(ReadingSourceConnector connector) {
     final source = _installed[connector.id];
@@ -298,10 +344,26 @@ class SourceExtensions extends ChangeNotifier {
     return _writes = _writes.catchError((Object _) {}).then((_) => operation());
   }
 
-  Future<SourceExtensionIndex> loadIndex(Uri url) async => SourceExtensionIndex(
+  Future<SourceExtensionIndex> loadIndex(Uri url) => _indexRequests.putIfAbsent(
     url,
-    _object(jsonDecode(utf8.decode(await _fetch(url, _indexLimit)))),
+    () => _readIndex(url)
+        .then((index) {
+          if (_indexes.contains(url)) {
+            _loadedIndexes[url] = index;
+            notifyListeners();
+          }
+          return index;
+        })
+        .whenComplete(() {
+          _indexRequests.remove(url);
+        }),
   );
+
+  Future<SourceExtensionIndex> _readIndex(Uri url) async =>
+      SourceExtensionIndex(
+        url,
+        _object(jsonDecode(utf8.decode(await _fetch(url, _indexLimit)))),
+      );
 
   Future<SourceExtensionIndex> addIndex(String address) async {
     final url = sourceHttps(address.trim());
@@ -324,6 +386,7 @@ class SourceExtensions extends ChangeNotifier {
         [..._indexes, index.url].map((url) => url.toString()).toList(),
       );
       _indexes.add(index.url);
+      _loadedIndexes[index.url] = index;
       notifyListeners();
     });
     return index;
@@ -336,6 +399,7 @@ class SourceExtensions extends ChangeNotifier {
       next.map((url) => url.toString()).toList(),
     );
     _indexes.remove(index);
+    _loadedIndexes.remove(index);
     notifyListeners();
   });
 

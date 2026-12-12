@@ -1,8 +1,8 @@
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
 
 import 'app_interactions.dart';
 import 'app_ui.dart';
+import 'auto_novel_repository.dart';
 import 'bookmark_library_page.dart';
 import 'reading_statistics_page.dart';
 import 'catalog.dart';
@@ -11,10 +11,7 @@ import 'archive_feature_ui.dart';
 import 'library_state.dart';
 import 'offline_repository.dart';
 import 'offline_widgets.dart';
-import 'novalpie_session.dart';
-import 'novelia_session.dart';
 import 'settings_page.dart';
-import 'source_extensions.dart';
 import 'ui_notifiers.dart';
 import 'updates/app_updates.dart';
 import 'updates/update_page.dart';
@@ -27,20 +24,14 @@ class MyPage extends StatelessWidget {
     this.onOpenReadingHistory,
     this.cachePageBuilder,
     this.showHeader = true,
-    this.noveliaSession,
-    this.novalPieSession,
     this.onOpenSourceExtensions,
-    this.extensions,
   });
   final LibraryState state;
   final NovelRepository repository;
   final void Function(BuildContext)? onOpenReadingHistory;
   final WidgetBuilder? cachePageBuilder;
   final bool showHeader;
-  final NoveliaSession? noveliaSession;
-  final NovalPieSession? novalPieSession;
   final void Function(BuildContext)? onOpenSourceExtensions;
-  final SourceExtensions? extensions;
 
   Widget buildHeader(BuildContext context) => const Align(
     alignment: Alignment.centerLeft,
@@ -117,10 +108,14 @@ class MyPage extends StatelessWidget {
                         _ => null,
                       },
                       showHeader: false,
-                      noveliaSession: noveliaSession,
-                      novalPieSession: novalPieSession,
+                      online: switch (repository) {
+                        OfflineNovelRepository(
+                          remote: final AutoNovelRepository source,
+                        ) => source,
+                        final AutoNovelRepository source => source,
+                        _ => null,
+                      },
                       onOpenSourceExtensions: onOpenSourceExtensions,
-                      extensions: extensions,
                     ),
                   ),
                   reduceMotion: state.reduceMotion,

@@ -109,7 +109,7 @@ class _SourceExtensionsPageState extends State<SourceExtensionsPage> {
         _SourceIndexPage(
           extensions: widget.extensions,
           url: url,
-          initial: initial,
+          initial: initial ?? widget.extensions.cachedIndex(url),
         ),
         reduceMotion: widget.reduceMotion,
       );
@@ -146,6 +146,8 @@ class _SourceExtensionsPageState extends State<SourceExtensionsPage> {
         padding: featurePadding(context),
         children: [
           if (_busy) const RefreshProgress(label: '正在读取仓库'),
+          if (widget.extensions.checkingForUpdates)
+            const RefreshProgress(label: '正在检查书源更新'),
           const AppText('已安装'),
           const SizedBox(height: 8),
           InstalledSourceList(
@@ -172,7 +174,7 @@ class _SourceExtensionsPageState extends State<SourceExtensionsPage> {
           for (final url in widget.extensions.indexes)
             ContentPanel(
               child: ListTile(
-                title: AppText(url.host),
+                title: AppText(_repositoryTitle(url)),
                 subtitle: AppText(
                   url.toString(),
                   maxLines: 2,
@@ -190,6 +192,12 @@ class _SourceExtensionsPageState extends State<SourceExtensionsPage> {
       ),
     ),
   );
+
+  String _repositoryTitle(Uri url) {
+    final name = widget.extensions.cachedIndex(url)?.name ?? url.host;
+    final updates = widget.extensions.updatesFor(url);
+    return updates == 0 ? name : '$name · $updates 个书源可更新';
+  }
 }
 
 class InstalledSourceList extends StatelessWidget {
@@ -349,32 +357,35 @@ class _SourceIndexPageState extends State<_SourceIndexPage> {
     child: FutureBuilder<SourceExtensionIndex>(
       future: _index,
       builder: (context, snapshot) {
-        final index = snapshot.data;
         if (snapshot.hasError) {
           return ListView(
             padding: featurePadding(context),
             children: [AppText(_error(snapshot.error!))],
           );
         }
-        if (index == null ||
+        if (snapshot.data == null ||
             snapshot.connectionState == ConnectionState.waiting) {
           return const ReaderLoadingIndicator();
         }
         return ListenableBuilder(
           listenable: widget.extensions,
-          builder: (context, _) => ListView(
-            padding: featurePadding(context),
-            children: [
-              AppText(
-                index.name,
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 12),
-              if (_busy) const RefreshProgress(label: '正在校验书源'),
-              if (index.entries.isEmpty) const AppText('这个仓库暂无扩展。'),
-              for (final entry in index.entries) _entry(index, entry),
-            ],
-          ),
+          builder: (context, _) {
+            final index =
+                widget.extensions.cachedIndex(widget.url) ?? snapshot.data!;
+            return ListView(
+              padding: featurePadding(context),
+              children: [
+                AppText(
+                  index.name,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 12),
+                if (_busy) const RefreshProgress(label: '正在校验书源'),
+                if (index.entries.isEmpty) const AppText('这个仓库暂无扩展。'),
+                for (final entry in index.entries) _entry(index, entry),
+              ],
+            );
+          },
         );
       },
     ),

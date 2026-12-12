@@ -1,7 +1,7 @@
 const appDisplayName = 'Reading';
 
 const currentReleaseSourcePolicy =
-    '在「我的 → 设置」登录机翻机器人或 NovalPie 账号后，可通过「发现」浏览相应书目，也可在「书架」右上角导入自己的书籍。EPUB 由 Readium 解析和渲染，安装包不附带书籍。';
+    '安装书源后，在「我的 → 设置 → 账户管理」登录机翻机器人或 NovalPie 账号，可通过「发现」浏览相应书目，也可在「书架」右上角导入自己的书籍。EPUB 由 Readium 解析和渲染，安装包不附带书籍。';
 
 const projectFreeNotice =
     '$appDisplayName 是基于 Wenku8 Flutter 的免费阅读器。安装和更新请使用 [项目的 GitHub Releases](https://github.com/unfo17/fork-reader/releases) 或应用内更新。';

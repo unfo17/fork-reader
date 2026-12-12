@@ -115,9 +115,9 @@ import 'reader_preferences.dart';
 import 'reader_text.dart';
 import 'reading_history.dart';
 import 'auto_novel_repository.dart';
+import 'source_account_page.dart';
 import 'source_extension_page.dart';
 import 'source_extensions.dart';
-import 'novelia_account_page.dart';
 import 'auto_novel_downloads.dart';
 import 'glass_choices.dart';
 import 'recent_searches.dart';
@@ -289,9 +289,6 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     final settings = MyPage(
       state: widget.state,
       repository: repository,
-      noveliaSession: _autoNovel?.session,
-      novalPieSession: _autoNovel?.novalPieSession,
-      extensions: _autoNovel?.extensions,
       onOpenSourceExtensions: _autoNovel != null ? discovery.openExtensions : null,
       onOpenReadingHistory: (context) =>
           openReadingHistory(context, widget.state, repository),
@@ -1214,17 +1211,9 @@ class DiscoverPage extends StatelessWidget {
       );
       return;
     }
-    pushNovelPage<void>(
-      context,
-      ArchiveFeaturePage(
-        title: entry.name,
-        code: entry.base.host,
-        child: pie
-            ? NovalPieAccountPage(session: source.novalPieSession!, reduceMotion: state.reduceMotion)
-            : NoveliaAccountPage(session: source.session),
-      ),
-      reduceMotion: state.reduceMotion,
-    );
+    unawaited(openSourceAccount(
+      context, source, entry, reduceMotion: state.reduceMotion,
+    ));
   }
 
   Widget buildHeader(BuildContext context) => Row(

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'app_interactions.dart';
 import 'app_ui.dart';
 import 'archive_feature_ui.dart';
+import 'auto_novel_repository.dart';
 import 'backup_page.dart';
 import 'book_collection_mode.dart';
 import 'dictionary_sheet.dart';
@@ -18,17 +19,13 @@ import 'local_platform.dart';
 import 'lan_reading_page.dart';
 import 'lan_reading_sync.dart';
 import 'low_performance_page.dart';
-import 'novalpie_page.dart';
-import 'novalpie_session.dart';
-import 'novelia_account_page.dart';
-import 'novelia_session.dart';
 import 'palette_settings_page.dart';
 import 'reader_illustrations.dart';
 import 'reading_moments_settings_page.dart';
 import 'reading_widget_controller.dart' show ReadingWidgetBridge;
 import 'reading_widget_settings_page.dart';
 import 'setting_menu.dart';
-import 'source_extensions.dart';
+import 'source_account_page.dart';
 import 'ui_notifiers.dart';
 
 class SettingsPage extends StatelessWidget {
@@ -39,20 +36,16 @@ class SettingsPage extends StatelessWidget {
     this.cachePageBuilder,
     this.cacheTasksPageBuilder,
     this.showHeader = true,
-    this.noveliaSession,
-    this.novalPieSession,
+    this.online,
     this.onOpenSourceExtensions,
-    this.extensions,
   });
   final LibraryState state;
   final void Function(BuildContext)? onOpenReadingHistory;
   final WidgetBuilder? cachePageBuilder;
   final WidgetBuilder? cacheTasksPageBuilder;
   final bool showHeader;
-  final NoveliaSession? noveliaSession;
-  final NovalPieSession? novalPieSession;
+  final AutoNovelRepository? online;
   final void Function(BuildContext)? onOpenSourceExtensions;
-  final SourceExtensions? extensions;
 
   Widget buildHeader(BuildContext context) => Align(
     alignment: Alignment.centerLeft,
@@ -61,59 +54,35 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ActiveListenableBuilder(
-    listenable: Listenable.merge([
-      state.settingsChanges, noveliaSession?.account, novalPieSession?.account, extensions,
-    ]),
+    listenable: Listenable.merge([state.settingsChanges, online?.extensions]),
     builder: (context) {
+      final sourceUpdates = online?.extensions.updateCount ?? 0;
       final entries = <Widget>[
         if (onOpenSourceExtensions case final open?)
           FeatureEntry(
             key: const ValueKey('settings-source-extensions'),
             title: '书源扩展',
-            subtitle: '添加仓库、安装和管理书源',
+            subtitle: sourceUpdates == 0
+                ? '添加仓库、安装和管理书源'
+                : '$sourceUpdates 个书源可更新',
             icon: CupertinoIcons.square_stack_3d_up,
             onTap: () => open(context),
           ),
-        if (noveliaSession case final session?
-            when extensions?.managed(ReadingSourceConnector.novelia) != null)
+        if (online case final repository?)
           FeatureEntry(
-            key: const ValueKey('settings-novelia-account'),
-            title: '机翻机器人账号',
-            subtitle: session.account.value == null
-                ? '登录后浏览书籍'
-                : state.localReaderMode
-                ? '已登录 · 本地阅读模式中隐藏「发现」'
-                : '已登录 · ${session.account.value}',
+            key: const ValueKey('settings-accounts'),
+            title: '账户管理',
+            subtitle: '登录和管理书源账户',
             icon: CupertinoIcons.person_crop_circle,
             onTap: () => pushNovelPage<void>(
               context,
-              ArchiveFeaturePage(
-                title: '机翻机器人账号',
-                code: 'NOVELIA / ACCOUNT',
-                child: NoveliaAccountPage(session: session),
+              SourceAccountPage(
+                repository: repository,
+                reduceMotion: state.reduceMotion,
+                onOpenExtensions: onOpenSourceExtensions,
               ),
               reduceMotion: state.reduceMotion,
-              slot: ('settings', 'novelia-account'),
-            ),
-          ),
-        if (novalPieSession case final session?
-            when extensions?.managed(ReadingSourceConnector.novalPie) != null)
-          FeatureEntry(
-            key: const ValueKey('settings-novalpie-account'),
-            title: 'NovalPie 账号',
-            subtitle: session.account.value == null
-                ? '登录后在「发现」浏览 NovalPie'
-                : '已登录 · ${session.account.value}',
-            icon: CupertinoIcons.globe,
-            onTap: () => pushNovelPage<void>(
-              context,
-              ArchiveFeaturePage(
-                title: 'NovalPie 账号',
-                code: 'NOVALPIE / ACCOUNT',
-                child: NovalPieAccountPage(session: session, reduceMotion: state.reduceMotion),
-              ),
-              reduceMotion: state.reduceMotion,
-              slot: ('settings', 'novalpie-account'),
+              slot: ('settings', 'accounts'),
             ),
           ),
         _sectionEntry(
@@ -251,9 +220,10 @@ class SettingsPage extends StatelessWidget {
   );
 
   List<Widget> _usageOptions(BuildContext context) {
-    final online = extensions?.installed.isNotEmpty == true && !state.localReaderMode;
+    final onlineAvailable =
+        online?.extensions.installed.isNotEmpty == true && !state.localReaderMode;
     final scopes = {
-      if (online) ReadingEntry.discovery,
+      if (onlineAvailable) ReadingEntry.discovery,
       ReadingEntry.shelf,
       ReadingEntry.local,
     };
@@ -261,7 +231,7 @@ class SettingsPage extends StatelessWidget {
     final startup = state.localReaderMode
         ? (state.combinedShelf ? AppStartPage.shelf : AppStartPage.local)
         : (state.combinedShelf && state.startPage == AppStartPage.local) ||
-              (!online && state.startPage == AppStartPage.discovery)
+              (!onlineAvailable && state.startPage == AppStartPage.discovery)
         ? AppStartPage.shelf
         : state.startPage;
     return [
@@ -327,7 +297,7 @@ class SettingsPage extends StatelessWidget {
               label: '启动页面',
               value: startup,
               options: {
-                if (online) AppStartPage.discovery: '发现',
+                if (onlineAvailable) AppStartPage.discovery: '发现',
                 if (!state.localReaderMode || state.combinedShelf)
                   AppStartPage.shelf: '书架',
                 if (!state.combinedShelf) AppStartPage.local: '本地',
