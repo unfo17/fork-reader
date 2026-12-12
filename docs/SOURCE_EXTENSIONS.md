@@ -51,7 +51,7 @@
 }
 ```
 
-`books` 匹配列表条目，`bookLink` 在条目内提取标题与链接。`chapters` 匹配目录行，`chapterLink` 在行内定位章节链接。若目录选择器直接匹配链接，应用会直接读取该链接。`content` 匹配正文容器。填写 `search` 后，`{query}` 会自动编码为搜索关键词。省略 `search` 时在当前书源列表中搜索。正文提取段落文字，标题优先读取详情页的 `h1`。
+`books` 匹配列表条目，`bookLink` 在条目内提取标题与链接。`chapters` 匹配目录行，`chapterLink` 在行内定位章节链接。若目录选择器直接匹配链接，应用会直接读取该链接。`content` 匹配正文容器。填写 `search` 后，`{query}` 会自动编码为搜索关键词。省略 `search` 时在当前书源列表中搜索。正文提取段落文字。可填写 `selectors.title` 指定详情页书名，省略时优先读取 `h1`。当正文使用 `<br>` 分段时，可设置 `preserveLineBreaks: true`。
 
 ## 发布与兼容
 

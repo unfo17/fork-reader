@@ -163,8 +163,12 @@ class InstalledSourceExtension {
       ]) {
         _text(selectors[field], 256);
       }
-      for (final field in ['author', 'cover', 'summary']) {
+      for (final field in ['title', 'author', 'cover', 'summary']) {
         if (selectors[field] != null) _text(selectors[field], 256);
+      }
+      if (value['preserveLineBreaks'] != null &&
+          value['preserveLineBreaks'] is! bool) {
+        throw const FormatException('书源的正文换行设置无效');
       }
     }
     if (value['search'] case final String path) {
@@ -550,13 +554,38 @@ class ExtensionNovelRepository extends NovelRepository {
     return text == null || text.isEmpty ? null : text;
   }
 
+  String? _cover(dom.Element root, Object? selector) {
+    final image = _select(root, selector);
+    return image?.attributes['src'] ?? image?.attributes['data-src'];
+  }
+
+  static final _htmlWhitespace = RegExp(r'[\t\r\n\f ]+');
+
+  List<String> _htmlLines(dom.Element element) {
+    final text = StringBuffer();
+    void append(dom.Node node) {
+      if (node is dom.Text) {
+        text.write(node.data.replaceAll(_htmlWhitespace, ' '));
+      } else if (node is dom.Element && node.localName == 'br') {
+        text.writeln();
+      } else {
+        for (final child in node.nodes) {
+          append(child);
+        }
+      }
+    }
+
+    append(element);
+    return text.toString().split('\n');
+  }
+
   Future<List<Novel>> _catalog(String query) async {
     final manifest = _manifest;
     final search = manifest.document['search'] as String?;
     final useSearch = search != null && query.isNotEmpty;
     final address = sourceRelative(
       useSearch
-          ? search.replaceAll('{query}', Uri.encodeQueryComponent(query))
+          ? search.replaceAll('{query}', Uri.encodeComponent(query))
           : manifest.catalog,
       manifest.base,
     );
@@ -604,7 +633,7 @@ class ExtensionNovelRepository extends NovelRepository {
         'url': link.attributes['href'],
         'title': link.text.trim(),
         'author': _value(item, selectors['author']),
-        'cover': _select(item, selectors['cover'])?.attributes['src'],
+        'cover': _cover(item, selectors['cover']),
         'summary': _value(item, selectors['summary']),
       };
     }
@@ -641,17 +670,16 @@ class ExtensionNovelRepository extends NovelRepository {
       final document = html.parse(raw);
       final root = document.body!;
       final selectors = manifest.selectors;
+      final title = _value(root, selectors['title']) ?? _value(root, 'h1');
       data = {
-        'title': document.querySelector('h1')?.text.trim().isNotEmpty == true
-            ? document.querySelector('h1')!.text
-            : novel.title.isNotEmpty
-            ? novel.title
-            : document.querySelector('title')?.text,
+        'title':
+            title ??
+            (novel.title.isNotEmpty
+                ? novel.title
+                : document.querySelector('title')?.text),
         'author': _value(root, selectors['author']) ?? novel.author,
         'summary': _value(root, selectors['summary']) ?? novel.summary,
-        'cover':
-            _select(root, selectors['cover'])?.attributes['src'] ??
-            novel.coverUrl,
+        'cover': _cover(root, selectors['cover']) ?? novel.coverUrl,
       };
       rows = document
           .querySelectorAll(selectors['chapters'] as String)
@@ -739,9 +767,13 @@ class ExtensionNovelRepository extends NovelRepository {
       )) {
         item.remove();
       }
+      final keepBreaks = manifest.document['preserveLineBreaks'] == true;
       final blocks = content.querySelectorAll('p, h2, h3, blockquote');
       paragraphs = (blocks.isEmpty ? [content] : blocks)
-          .map((element) => element.text.trim())
+          .expand(
+            (element) => keepBreaks ? _htmlLines(element) : [element.text],
+          )
+          .map((text) => text.trim())
           .where((text) => text.isNotEmpty)
           .toList();
     }
