@@ -12,7 +12,31 @@ class SourceWebAccountSpec {
     : login = _route(base, value['login']),
       profile = _route(base, value['profile']),
       logout = _route(base, value['logout']),
-      account = _field(value['account']);
+      account = _field(value['account']),
+      json = value['format'] == 'json' {
+    if (value['format'] != null &&
+        !const {'html', 'json'}.contains(value['format']))
+      throw const FormatException('不支持的账户响应格式');
+    if (!json) html.parse('').querySelector(account);
+  }
+  final bool json;
+
+  String displayName(String raw) {
+    if (json) {
+      Object? value = jsonDecode(raw);
+      for (final part in account.split('.')) {
+        if (value is! Map || !value.containsKey(part))
+          throw const FormatException('官网未返回账户信息');
+        value = value[part];
+      }
+      if (value == null) return '';
+      if (value is String) return value.trim();
+      throw const FormatException('账户名称无效');
+    }
+    final element = html.parse(raw).querySelector(account);
+    if (element == null) throw const FormatException('官网未返回账户信息');
+    return element.text.trim();
+  }
 
   final Uri base, login, profile, logout;
   final String account;
@@ -29,9 +53,19 @@ class SourceWebAccountSpec {
 /// Credentials stay in the site's WebView. Only the account's display name is
 /// stored by Reading. Authenticated requests share the browser's cookie store.
 class SourceWebAccount {
-  SourceWebAccount(this.spec, this._prefs, String id)
-    : _key = 'sourceWebAccount:$id' {
+  SourceWebAccount(this.spec, this._prefs, String id, {String? legacyId})
+    : _key = 'sourceWebAccount:$id:${spec.base.origin}' {
     account.value = _prefs.getString(_key);
+    if (legacyId != null && account.value == null) {
+      final oldKey = 'sourceWebAccount:$legacyId';
+      final old = _prefs.getString(oldKey);
+      if (old != null) {
+        account.value = old;
+        _prefs.setString(_key, old).then((ok) {
+          if (ok) _prefs.remove(oldKey);
+        });
+      }
+    }
   }
 
   static bool get supported =>
@@ -58,6 +92,7 @@ class SourceWebAccount {
   Future<WebViewController> openLogin() => _createBrowser(spec.login);
 
   Future<WebViewController> _createBrowser(Uri page) async {
+    await resolveSourceHost(page);
     final browser = WebViewController();
     await browser.setJavaScriptMode(JavaScriptMode.unrestricted);
     await browser.setNavigationDelegate(
@@ -97,10 +132,9 @@ class SourceWebAccount {
   }
 
   Future<bool> verify(WebViewController browser) async {
-    final page = html.parse(await _fetch(browser, spec.profile, 512 * 1024));
-    final element = page.querySelector(spec.account);
-    if (element == null) throw const FormatException('官网未返回账户信息');
-    final name = element.text.trim();
+    final name = spec.displayName(
+      await _fetch(browser, spec.profile, 512 * 1024),
+    );
     if (name.isEmpty) {
       await _prefs.remove(_key);
       account.value = null;
@@ -110,6 +144,11 @@ class SourceWebAccount {
     await _prefs.setString(_key, name);
     account.value = name;
     return true;
+  }
+
+  Future<void> forget() async {
+    await _prefs.remove(_key);
+    account.value = null;
   }
 
   Future<void> logout() => _run((browser) async {

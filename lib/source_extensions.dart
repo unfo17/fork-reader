@@ -176,15 +176,58 @@ class InstalledSourceExtension {
           throw FormatException('书源的 $field 设置无效');
         }
       }
-      if (value['webAccount'] != null) {
-        if (index.toString() != readingSourcesIndex) {
-          throw const FormatException('网页登录扩展请从 Reading 书源仓库安装');
-        }
-        webAccount = SourceWebAccountSpec(base, _object(value['webAccount']));
+    }
+    if (value['webAccount'] != null) {
+      webAccount = SourceWebAccountSpec(base, _object(value['webAccount']));
+    }
+    if (value['requiresLogin'] != null &&
+        (value['requiresLogin'] is! bool ||
+            (requiresLogin && webAccount == null))) {
+      throw const FormatException('要求登录的书源必须声明账户');
+    }
+    if (value['sections'] != null) {
+      for (final raw in _items(value['sections'], 24)) {
+        final section = _object(raw);
+        final title = _text(section['name'], 48);
+        final path = _text(section['path']);
+        sourceRelative(path.replaceAll('{page}', '1'), base);
+        if (sections.containsKey(title) || title == name)
+          throw const FormatException('书源栏目重名');
+        if (section['requiresLogin'] != null &&
+            section['requiresLogin'] is! bool)
+          throw const FormatException('栏目登录设置无效');
+        if (section['requiresLogin'] == true && webAccount == null)
+          throw const FormatException('登录栏目需要声明账户');
+        sections[title] = (
+          path: path,
+          requiresLogin: section['requiresLogin'] == true,
+        );
+      }
+    }
+    if (value['actions'] != null) {
+      for (final action in _items(value['actions'], 8)) {
+        final item = _object(action);
+        final label = _text(item['name'], 32);
+        final type = _text(item['type']);
+        if (!const {'link', 'epub'}.contains(type) ||
+            actions.containsKey(label))
+          throw const FormatException('书籍操作类型或名称无效');
+        final field = _text(item['field'], 256);
+        if (format == 'html' && field != '@book')
+          html.parse('').querySelector(field);
+        if (field == '@book' && type != 'link')
+          throw const FormatException('详情链接仅支持打开网页');
+        actions[label] = (field: field, epub: type == 'epub');
+      }
+    }
+    if (value['fields'] != null) {
+      if (format != 'json') throw const FormatException('字段映射仅支持 JSON');
+      for (final entry in _object(value['fields']).entries) {
+        fields[entry.key] = _text(entry.value, 256);
       }
     }
     if (value['search'] case final String path) {
-      if (format != 'html' || !path.contains('{query}')) {
+      if (!path.contains('{query}')) {
         throw const FormatException('搜索地址需要 {query}');
       }
       sourceRelative(path.replaceAll('{query}', 'example'), base);
@@ -197,8 +240,12 @@ class InstalledSourceExtension {
   final String id, name, format, catalog;
   final int version;
   final ReadingSourceConnector? connector;
+  final sections = <String, ({String path, bool requiresLogin})>{};
+  final actions = <String, ({String field, bool epub})>{};
+  final fields = <String, String>{};
   SourceDriver? driver;
   SourceWebAccountSpec? webAccount;
+  bool get requiresLogin => document['requiresLogin'] == true;
   final Map<String, dynamic> document;
   Set<String> get catalogues => _items(
     document['catalogues'],
@@ -316,10 +363,20 @@ class SourceExtensions extends ChangeNotifier {
   SourceWebAccount? webAccountFor(String id) {
     final spec = _installed[id]?.webAccount;
     if (!SourceWebAccount.supported || spec == null) return null;
-    return _webAccounts.putIfAbsent(
-      id,
-      () => SourceWebAccount(spec, _preferences, id),
-    );
+    return _webAccounts.putIfAbsent(id, () {
+      final session = SourceWebAccount(
+        spec,
+        _preferences,
+        '${_installed[id]!.index}|$id',
+        legacyId: _installed[id]!.index.toString() == readingSourcesIndex
+            ? id
+            : null,
+      );
+      session.account.addListener(() {
+        if (identical(_webAccounts[id], session)) notifyListeners();
+      });
+      return session;
+    });
   }
 
   Future<void> restoreWebAccounts() => Future.wait([
@@ -466,6 +523,8 @@ class SourceExtensions extends ChangeNotifier {
     if (current == null && _installed.length >= 128) {
       throw const FormatException('最多安装 128 个书源');
     }
+    if (current != null && current.base.origin != source.base.origin)
+      throw const FormatException('书源域名已更改，请确认后卸载再安装');
     final next = {..._installed, source.id: source};
     await _store(
       'readingSourceExtensions',
@@ -485,7 +544,7 @@ class SourceExtensions extends ChangeNotifier {
     );
     _installed.remove(id);
     _sources.remove(id);
-    _webAccounts.remove(id);
+    await _webAccounts.remove(id)?.forget();
     notifyListeners();
   });
 
@@ -531,16 +590,34 @@ class SourceExtensions extends ChangeNotifier {
   });
 }
 
+typedef SourceBookAction = ({String label, Uri url, bool epub});
+
 class ExtensionNovelRepository extends NovelRepository {
   ExtensionNovelRepository._(this._owner, this.id);
   final SourceExtensions _owner;
   final String id;
   final _chapters = <int, Map<int, Uri>>{};
+  final _actions = <int, List<SourceBookAction>>{};
+  List<SourceBookAction> actionsFor(int book) => _actions[book] ?? const [];
+  Future<Uint8List> download(SourceBookAction action) async {
+    if (!action.epub) throw const FormatException('不是 EPUB 下载操作');
+    final uri = sourceRelative(action.url.toString(), _manifest.base);
+    final data = await _owner._fetch(uri, 64 * 1024 * 1024);
+    if (data.length < 4 ||
+        data[0] != 80 ||
+        data[1] != 75 ||
+        data[2] != 3 ||
+        data[3] != 4)
+      throw const FormatException('书源未返回 EPUB 文件');
+    return data;
+  }
 
   InstalledSourceExtension get _manifest =>
       _owner.installedById(id) ?? (throw const FormatException('请重新安装此书源'));
   Future<String> _load(Uri uri) async {
     final account = _owner.webAccountFor(id);
+    if (_manifest.requiresLogin && account?.account.value == null)
+      throw const FormatException('请先登录此书源');
     return account?.account.value == null
         ? utf8.decode(await _owner._fetch(uri, _contentLimit))
         : account!.load(uri, _contentLimit);
@@ -647,19 +724,56 @@ class ExtensionNovelRepository extends NovelRepository {
     return text.toString().split('\n');
   }
 
-  Future<List<Novel>> _catalog(String query) async {
+  Object? _read(Object? data, String path) {
+    if (path == '@') return data;
+    for (final key in path.split('.')) {
+      if (data is! Map) return null;
+      data = data[key];
+    }
+    return data;
+  }
+
+  Map<String, dynamic> _mapRow(Object? item, String kind) {
+    final data = _object(item);
+    final fields = _manifest.fields;
+    return {
+      ...data,
+      for (final entry in fields.entries)
+        if (entry.key.startsWith('$kind.'))
+          entry.key.substring(kind.length + 1): _read(data, entry.value),
+    };
+  }
+
+  Future<NovelPage> readPage(
+    String query, {
+    int page = 1,
+    String? section,
+  }) async {
     final manifest = _manifest;
     final search = manifest.document['search'] as String?;
     final useSearch = search != null && query.isNotEmpty;
+    final group = section == null ? null : manifest.sections[section];
+    if (section != null && group == null)
+      throw const FormatException('书源栏目已变更');
+    if (group?.requiresLogin == true &&
+        _owner.webAccountFor(id)?.account.value == null)
+      throw const FormatException('请先登录此书源');
+    final template = useSearch ? search : group?.path ?? manifest.catalog;
+    final paged = template.contains('{page}') && (query.isEmpty || useSearch);
+    if (page < 1 || (!paged && page > 1))
+      return NovelPage(items: const [], page: page, totalPages: 1);
     final address = sourceRelative(
-      useSearch
-          ? search.replaceAll('{query}', Uri.encodeComponent(query))
-          : manifest.catalog,
+      template
+          .replaceAll('{page}', '$page')
+          .replaceAll('{query}', Uri.encodeComponent(query)),
       manifest.base,
     );
     final content = await _load(address);
     final rows = manifest.format == 'json'
-        ? _items(_object(jsonDecode(content))['books'], 1000).map(_object)
+        ? _items(
+            _read(jsonDecode(content), manifest.fields['books'] ?? 'books'),
+            1000,
+          ).map((item) => _mapRow(item, 'book'))
         : _htmlBooks(content, manifest.selectors);
     final pattern = BookSearch(query);
     final books = <int, Novel>{};
@@ -680,7 +794,11 @@ class ExtensionNovelRepository extends NovelRepository {
       }
     }
     await _owner._saveReferences();
-    return books.values.toList(growable: false);
+    return NovelPage(
+      items: books.values.toList(growable: false),
+      page: page,
+      totalPages: paged ? null : 1,
+    );
   }
 
   Iterable<Map<String, dynamic>> _htmlBooks(
@@ -708,9 +826,23 @@ class ExtensionNovelRepository extends NovelRepository {
   }
 
   @override
-  Future<List<Novel>> list() => _catalog('');
+  Future<NovelPage> browse({
+    int page = 1,
+    bool refresh = false,
+    NovelSort sort = NovelSort.lastUpdate,
+  }) => readPage('', page: page);
   @override
-  Future<List<Novel>> search(String query) => _catalog(query.trim());
+  Future<NovelPage> searchPage(
+    String query, {
+    int page = 1,
+    bool refresh = false,
+  }) => readPage(query.trim(), page: page);
+
+  @override
+  Future<List<Novel>> list() async => (await readPage('')).items;
+  @override
+  Future<List<Novel>> search(String query) async =>
+      (await readPage(query.trim())).items;
 
   @override
   Future<Novel?> find(int id) async => detail(
@@ -730,13 +862,21 @@ class ExtensionNovelRepository extends NovelRepository {
     final address = _bookAddress(novel.id, manifest);
     final raw = await _load(address);
     final Map<String, dynamic> data;
+    dom.Element? detailRoot;
     final Iterable<Map<String, dynamic>> rows;
     if (manifest.format == 'json') {
-      data = _object(jsonDecode(raw));
-      rows = _items(data['chapters'], 5000).map(_object);
+      data = _mapRow(
+        _read(jsonDecode(raw), manifest.fields['detail'] ?? '@'),
+        'detail',
+      );
+      rows = _items(
+        data['chapters'],
+        5000,
+      ).map((item) => _mapRow(item, 'chapter'));
     } else {
       final document = html.parse(raw);
       final root = document.body!;
+      detailRoot = root;
       final selectors = manifest.selectors;
       final title = _value(root, selectors['title']) ?? _value(root, 'h1');
       data = {
@@ -764,6 +904,24 @@ class ExtensionNovelRepository extends NovelRepository {
                 (row['title'] as String).trim().isNotEmpty,
           );
     }
+    final actions = <SourceBookAction>[];
+    for (final entry in manifest.actions.entries) {
+      final field = entry.value.field;
+      final url = field == '@book'
+          ? address.toString()
+          : detailRoot != null
+          ? detailRoot.querySelector(field)?.attributes['href']
+          : _read(data, field);
+      if (url is! String || url.trim().isEmpty) continue;
+      final target = _asset(url, address);
+      if (target != null)
+        actions.add((
+          label: entry.key,
+          url: Uri.parse(target),
+          epub: entry.value.epub,
+        ));
+    }
+    _actions[novel.id] = actions;
     final chapters = <NovelChapter>[];
     final links = <int, Uri>{};
     final seen = <Uri>{};
@@ -819,7 +977,7 @@ class ExtensionNovelRepository extends NovelRepository {
     if (manifest.format == 'json') {
       paragraphs = [
         for (final paragraph in _items(
-          _object(jsonDecode(raw))['paragraphs'],
+          _read(jsonDecode(raw), manifest.fields['paragraphs'] ?? 'paragraphs'),
           10000,
         ))
           _text(paragraph, 65536),

@@ -18,6 +18,8 @@ import 'reader_rich_content.dart';
 import 'tag_catalogue.dart';
 import 'wenku_reviews.dart';
 
+typedef SourceSection = ({String id, String section});
+
 enum AutoNovelCatalogue {
   web('网络小说'),
   wenku('文库小说'),
@@ -154,12 +156,64 @@ class AutoNovelRepository extends NovelRepository {
   Iterable<InstalledSourceExtension> get standaloneSources =>
       extensions.installed.where((source) => source.connector == null);
 
-  bool get hasBrowsableSources =>
-      catalogues.isNotEmpty || standaloneSources.isNotEmpty;
+  Iterable<InstalledSourceExtension> get browsableExtensions =>
+      standaloneSources.where(
+        (source) =>
+            !source.requiresLogin ||
+            extensions.webAccountFor(source.id)?.account.value != null,
+      );
 
-  InstalledSourceExtension? get selectedExtension => _selection.value is String
-      ? extensions.installedById(_selection.value as String)
-      : null;
+  bool get hasBrowsableSources =>
+      catalogues.isNotEmpty || browsableExtensions.isNotEmpty;
+
+  String? get selectedSection => switch (_selection.value) {
+    SourceSection key => key.section,
+    _ => null,
+  };
+  InstalledSourceExtension? get selectedExtension => switch (_selection.value) {
+    SourceSection key => extensions.installedById(key.id),
+    String id => extensions.installedById(id),
+    _ => null,
+  };
+
+  bool _available(SourceSection key) {
+    if (!browsableExtensions.any((source) => source.id == key.id)) return false;
+    final group = extensions.installedById(key.id)?.sections[key.section];
+    return group != null &&
+        (!group.requiresLogin ||
+            extensions.webAccountFor(key.id)?.account.value != null);
+  }
+
+  Iterable<({String name, Map<Object, String> options})>
+  get discoveryGroups sync* {
+    for (final source in extensions.installed) {
+      final connector = source.connector;
+      if (connector != null && !connectorInstalled(connector)) continue;
+      final choices = <Object, String>{};
+      if (connector != null) {
+        for (final type in catalogues) {
+          if (source.catalogues.contains(type.name)) choices[type] = type.label;
+        }
+        if (choices.isEmpty) choices[source] = '登录';
+      } else {
+        if (source.requiresLogin &&
+            extensions.webAccountFor(source.id)?.account.value == null) {
+          choices[source] = '登录';
+          yield (name: source.name, options: choices);
+          continue;
+        }
+        choices[source.id] = source.name;
+        for (final name in source.sections.keys) {
+          final key = (id: source.id, section: name);
+          if (_available(key)) choices[key] = name;
+        }
+        final session = extensions.webAccountFor(source.id);
+        if (session != null && session.account.value == null)
+          choices[source] = '登录';
+      }
+      yield (name: source.name, options: choices);
+    }
+  }
 
   Map<Object, String> get searchSources => {
     if (hasNovelia) ...{
@@ -167,7 +221,7 @@ class AutoNovelRepository extends NovelRepository {
       AutoNovelCatalogue.wenku: '机翻机器人 · 文库小说',
     },
     if (hasNovalPie) AutoNovelCatalogue.novalPie: 'NovalPie',
-    for (final source in standaloneSources) source.id: source.name,
+    for (final source in browsableExtensions) source.id: source.name,
   };
 
   Object get searchSource =>
@@ -179,12 +233,16 @@ class AutoNovelRepository extends NovelRepository {
           : AutoNovelCatalogue.wenku);
 
   bool selectDiscoverySource(Object source) {
+    if (source is SourceSection && _available(source)) {
+      _selection.value = source;
+      return true;
+    }
     if (source is AutoNovelCatalogue && catalogues.contains(source)) {
       catalogue = source;
       return true;
     }
     if (source is String &&
-        standaloneSources.any((entry) => entry.id == source)) {
+        browsableExtensions.any((entry) => entry.id == source)) {
       _selection.value = source;
       return true;
     }
@@ -236,13 +294,21 @@ class AutoNovelRepository extends NovelRepository {
   }
 
   void _updateDiscoveryAccount() {
+    if (_selection.value case SourceSection key when !_available(key)) {
+      _selection.value = key.id;
+    }
+    if (selectedExtension case final selected?
+        when selected.requiresLogin &&
+            extensions.webAccountFor(selected.id)?.account.value == null) {
+      _selection.value = catalogue;
+    }
     if (selectedExtension == null &&
         (_selection.value is String || !catalogues.contains(catalogue))) {
       catalogue = hasNovalPie
           ? AutoNovelCatalogue.novalPie
           : AutoNovelCatalogue.web;
       if (catalogues.isEmpty) {
-        if (standaloneSources.firstOrNull case final source?) {
+        if (browsableExtensions.firstOrNull case final source?) {
           _selection.value = source.id;
         }
       }
@@ -250,7 +316,10 @@ class AutoNovelRepository extends NovelRepository {
     }
     final visible = [
       ...catalogues.map((value) => value.name),
-      ...standaloneSources.map((source) => '${source.id}:${source.version}'),
+      ...standaloneSources.map(
+        (source) =>
+            '${source.id}:${source.version}:${extensions.webAccountFor(source.id)?.account.value}',
+      ),
     ].join(',');
     discoveryAccount.value = visible.isNotEmpty
         ? visible
@@ -345,7 +414,8 @@ class AutoNovelRepository extends NovelRepository {
   bool isWenku(int id) => _keys[id]?.provider == 'wenku';
   List<NovelSort> get sorts => [
     NovelSort.lastUpdate,
-    if (selectedExtension == null && catalogue == AutoNovelCatalogue.novalPie) ...[
+    if (selectedExtension == null &&
+        catalogue == AutoNovelCatalogue.novalPie) ...[
       NovelSort.postDate,
       NovelSort.allVisit,
       NovelSort.goodNum,
@@ -707,12 +777,11 @@ class AutoNovelRepository extends NovelRepository {
   }) async {
     if (selectedExtension case final extension?) {
       final source = extensions.source(extension.id);
-      final books = page != 1
-          ? const <Novel>[]
-          : query.isEmpty
-          ? await source.list()
-          : await source.search(query);
-      return NovelPage(items: books, page: page, totalPages: 1);
+      return source.readPage(
+        query.trim(),
+        page: page,
+        section: collection ? selectedSection : null,
+      );
     }
     if (catalogue.isNovalPie && novalPie != null) {
       return novalPie!.browse(

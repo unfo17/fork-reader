@@ -2,7 +2,7 @@
 
 从「我的 → 设置 → 书源扩展」添加仓库的 `index.json` 网址。在仓库里选择要安装的书源。安装后可在「发现」的书源扩展入口浏览和搜索，也可从「已安装」打开书源。卸载扩展会保留书签、阅读记录和已下载章节。
 
-机翻机器人和 NovalPie 安装后，可在「我的 → 设置 → 账户管理」登录。Reading 打开时会检查已添加的仓库，「书源扩展」会标出可更新的书源。打开仓库并点「更新」，即可使用新的登录、阅读和下载规则。[Reading 书源仓库](https://github.com/unfo17/reading-sources)
+支持账户的书源安装后，可在「我的 → 设置 → 账户管理」登录。Reading 打开时会检查已添加的仓库，「书源扩展」会标出可更新的书源。打开仓库并点「更新」，即可使用新的登录、阅读和下载规则。[Reading 书源仓库](https://github.com/unfo17/reading-sources)
 
 ## 复制一个可运行的示例
 
@@ -59,6 +59,62 @@
 - 第一版支持公开的 JSON 接口和静态 HTML，适合自建站点及有权限使用的图书接口。插件使用声明式配置，兼容描述格式由 Reading 的 `schema` 字段标识。
 - 保持书源 ID 和书籍、章节地址稳定，可继续使用已保存的阅读位置。第三方书源的界面与系统更新相互独立。
 
-### 官网账户
+## Preview 40 通用书源协议
 
-Reading 官方仓库的 HTML 扩展可声明 `webAccount`。其中 `login`、`profile`、`logout` 为同源路径，`account` 是个人资料页中用户名的 CSS 选择器。未登录时此元素应为空。Android 和 iOS 通过官网 WebView 登录，账户管理保存显示名称，已登录的书目和正文请求使用网站会话。未声明此字段的 HTML 扩展仍可直接在发现页使用。
+第三方仓库可直接发布 HTML 和 JSON 书源。应用读取扩展声明生成账户、发现栏目、搜索和图书操作。书源名称、域名和 ID 无需在应用登记。支持已有字段的规则更新只需增加扩展版本号并重新生成索引。
+
+### 完整 JSON 模板
+
+以下域名仅为示例。替换为有权接入的网站，并删除站点不具备的能力。无需登录、下载或额外栏目时，只需保留基础字段。
+
+```json
+{
+  "schema": 1,
+  "id": "org.example.library",
+  "name": "示例书库",
+  "version": 1,
+  "format": "json",
+  "baseUrl": "https://books.example.org/",
+  "catalog": "/api/latest?page={page}",
+  "search": "/api/search?q={query}&page={page}",
+  "webAccount": {
+    "login": "/login",
+    "profile": "/api/me",
+    "logout": "/logout",
+    "format": "json",
+    "account": "user.name"
+  },
+  "sections": [
+    {"name": "排行", "path": "/api/top?page={page}"},
+    {"name": "我的收藏", "path": "/api/favorites?page={page}", "requiresLogin": true}
+  ],
+  "fields": {
+    "books": "result.items",
+    "book.title": "label",
+    "book.url": "href",
+    "detail": "result",
+    "detail.title": "label",
+    "detail.chapters": "toc",
+    "chapter.title": "name",
+    "chapter.url": "href",
+    "paragraphs": "data.text"
+  },
+  "actions": [
+    {"name": "官网详情", "type": "link", "field": "website"},
+    {"name": "下载 EPUB", "type": "epub", "field": "files.epub"}
+  ]
+}
+```
+
+### 各项能力
+
+- `webAccount` 在 Android 和 iOS 创建官网登录入口。账户资料和退出使用同源 GET。账户响应为 HTML 时省略 `format`，在 `account` 填写用户名元素的 CSS 选择器。JSON 使用点分路径。游客应返回空用户名或 JSON null，缺失字段会报告验证失败。浏览器管理 Cookie，会员书目、搜索、目录和正文使用同源会话。只支持网站自身的同源登录流程。
+- 书源根级 `requiresLogin: true` 在登录前只提供登录入口。单个栏目也可独立设置此字段。退出后自动从受限栏目切回可浏览书目。
+- `sections` 最多 24 项，使用该书源的列表解析规则。列表、栏目和搜索地址支持 `{page}`，从 1 开始，末页之后应返回空列表。省略该参数时只请求一页。
+- `fields` 针对 JSON 接口，各层路径以当前对象为起点。列表、详情、章节正文分别由 `books`、`detail` 和 `paragraphs` 定位，`@` 表示响应根节点。列表项、详情对象和目录行的映射分别使用 `book.`、`detail.` 和 `chapter.` 前缀。未指定的字段沿用原名。正文为字符串数组。
+- `actions` 最多 8 个，`field` 是详情对象内的 JSON 路径或 HTML 链接元素选择器。缺失及跨域链接不显示。使用 `link` 打开浏览器，`@book` 指向图书详情原地址。使用 `epub` 下载不需要 Cookie 的公开同源直链，用户确认后导入本地书架，文件上限 64 MiB。
+- 扩展不执行第三方自定义脚本。积分支付、发评论、修改收藏、专用令牌协议等需要额外协议支持。机翻机器人和 NovalPie 的旧版 connector 保留兼容，第三方请使用上面的声明式格式。
+
+### 维护仓库
+
+可复制 [书源仓库的生成脚本](https://github.com/unfo17/reading-sources/blob/main/tools/rebuild_index.py)，在自己的仓库创建 `drivers/` 并放入每个书源的 JSON 文件。执行 `python3 tools/rebuild_index.py` 生成 `sources/` 和 `index.json`。发布后将 HTTPS 索引地址交给用户。仓库根目录可放置 `repository.json` 自定义仓库名，例如 `{"name":"我的书源"}`。

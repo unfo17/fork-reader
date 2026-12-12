@@ -1,3 +1,7 @@
+import 'dart:io';
+import 'package:path_provider/path_provider.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'local_books.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
@@ -254,7 +258,11 @@ class InstalledSourceList extends StatelessWidget {
                 ),
                 leading: const ArchiveIcon(CupertinoIcons.book),
                 onTap: () {
-                  if (source.connector != null) {
+                  if (source.requiresLogin &&
+                      extensions.webAccountFor(source.id)?.account.value ==
+                          null) {
+                    onOpenConnector(context, source);
+                  } else if (source.connector != null) {
                     if (source.driver == null) {
                       showNovelFeedback(context, '请打开书源仓库并更新此扩展');
                     } else {
@@ -323,7 +331,14 @@ class _SourceIndexPageState extends State<_SourceIndexPage> {
             title: installed == null
                 ? '安装${source.name}？'
                 : '更新${source.name}？',
-            message: '此书源将访问 ${source.base.host}。',
+            message: [
+              '此书源将访问 ${source.base.host}。',
+              if (source.webAccount != null) '支持官网登录，登录后会使用该站点的浏览器会话。请核对域名。',
+              if (source.sections.isNotEmpty)
+                '栏目：${source.sections.keys.join('、')}',
+              if (source.actions.isNotEmpty)
+                '书籍操作：${source.actions.keys.join('、')}',
+            ].join('\n'),
             confirmLabel: installed == null ? '安装' : '更新',
           ) ||
           !mounted)
@@ -504,4 +519,97 @@ class _ExtensionBooksPageState extends State<_ExtensionBooksPage> {
       },
     ),
   );
+}
+
+class SourceDetailActions extends StatefulWidget {
+  const SourceDetailActions({
+    super.key,
+    required this.source,
+    required this.book,
+    required this.local,
+    required this.reduceMotion,
+  });
+  final ExtensionNovelRepository source;
+  final Novel book;
+  final LocalBookStore local;
+  final bool reduceMotion;
+  @override
+  State<SourceDetailActions> createState() => _SourceDetailActionsState();
+}
+
+class _SourceDetailActionsState extends State<SourceDetailActions> {
+  SourceBookAction? pending;
+  Future<void> _open(SourceBookAction action) async {
+    if (pending != null) return;
+    setState(() => pending = action);
+    Directory? temp;
+    try {
+      if (!action.epub) {
+        if (!await launchUrl(action.url, mode: LaunchMode.externalApplication))
+          throw const FormatException('无法打开链接');
+        return;
+      }
+      if (!await confirmNovelAction(
+            context,
+            title: '下载 EPUB？',
+            message: '从 ${action.url.host} 下载《${widget.book.title}》并导入本地书架。',
+            confirmLabel: '下载',
+            reduceMotion: widget.reduceMotion,
+          ) ||
+          !mounted)
+        return;
+      final local = widget.local;
+      final title = widget.book.title.replaceAll(RegExp(r'[/\\:*?"<>|]'), '_');
+      final bytes = await widget.source.download(action);
+      temp = await (await getTemporaryDirectory()).createTemp('source-');
+      final file = await File('${temp.path}/book.epub').writeAsBytes(bytes);
+      await local.importFile('$title.epub', file.path);
+      if (mounted) showNovelFeedback(context, 'EPUB 已导入本地书架');
+    } catch (error) {
+      if (mounted)
+        showNovelFeedback(
+          context,
+          error is FormatException ? error.message : '书源操作失败，请稍后重试',
+        );
+    } finally {
+      if (mounted) setState(() => pending = null);
+      try {
+        await temp?.delete(recursive: true);
+      } on FileSystemException {
+        /* temporary cache already removed */
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final actions = widget.source.actionsFor(widget.book.id);
+    if (actions.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 24),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final action in actions)
+            GlassTextButton(
+              onPressed: pending == null ? () => _open(action) : null,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    action.epub
+                        ? CupertinoIcons.cloud_download
+                        : CupertinoIcons.link,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 6),
+                  AppText(pending == action ? '处理中…' : action.label),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }

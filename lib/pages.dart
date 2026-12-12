@@ -1195,6 +1195,10 @@ class DiscoverPage extends StatelessWidget {
   void _openConnector(BuildContext context, InstalledSourceExtension entry) {
     final source = _autoNovel;
     final connector = entry.connector;
+    if (source != null && source.extensions.webAccountFor(entry.id) != null) {
+      unawaited(openSourceAccount(context, source, entry, reduceMotion: state.reduceMotion));
+      return;
+    }
     if (source == null || connector == null || !source.connectorInstalled(connector)) {
       showNovelFeedback(context, '当前平台无法打开此书源');
       return;
@@ -1582,6 +1586,7 @@ class DiscoverPage extends StatelessWidget {
   }
 
   String get _lowerCategory =>
+      _autoNovel?.selectedSection ??
       _autoNovel?.selectedExtension?.name ??
       _autoNovel?.catalogue.label ??
       categoryTitle ??
@@ -1623,24 +1628,7 @@ class DiscoverPage extends StatelessWidget {
     BuildContext context,
     AutoNovelRepository source,
   ) async {
-    final loggedOut = {
-      if (source.connectorInstalled(ReadingSourceConnector.novelia) && !source.hasNovelia)
-        AutoNovelCatalogue.web: source.extensions.managed(ReadingSourceConnector.novelia)!,
-      if (source.connectorInstalled(ReadingSourceConnector.novalPie) && !source.hasNovalPie)
-        AutoNovelCatalogue.novalPie: source.extensions.managed(ReadingSourceConnector.novalPie)!,
-    };
-    final groups = <String, Map<Object, String>>{
-      for (final (site, pie) in [('机翻机器人', false), ('NovalPie', true)])
-        site: {
-          for (final type in source.catalogues)
-            if (type.isNovalPie == pie) type: type.label,
-          for (final item in loggedOut.entries)
-            if (item.key.isNovalPie == pie) item.key: '登录',
-        },
-      '扩展书源': {
-        for (final entry in source.standaloneSources) entry.id: entry.name,
-      },
-    };
+    final groups = source.discoveryGroups.toList();
     final selected = await showJellySheet<Object>(
       context: context,
       reduceMotion: state.reduceMotion,
@@ -1651,13 +1639,13 @@ class DiscoverPage extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const AppText('在线书源', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-            for (final group in groups.entries)
-              if (group.value.isNotEmpty)
+            for (final group in groups)
+              if (group.options.isNotEmpty)
                 GlassChoiceGroup<Object>(
-                  name: 'auto-novel-catalogue-${group.key}',
-                  label: group.key,
+                  name: 'auto-novel-catalogue-${group.name}',
+                  label: group.name,
                   value: source.discoverySource,
-                  options: group.value,
+                  options: group.options,
                   onChanged: (value) => Navigator.pop(sheet, value),
                 ),
           ],
@@ -1665,8 +1653,8 @@ class DiscoverPage extends StatelessWidget {
       ),
     );
     if (!context.mounted || selected == null) return;
-    if (loggedOut[selected] case final entry?) {
-      await openSourceAccount(context, source, entry, reduceMotion: state.reduceMotion);
+    if (selected is InstalledSourceExtension) {
+      await openSourceAccount(context, source, selected, reduceMotion: state.reduceMotion);
       return;
     }
     if (selected is! AutoNovelCatalogue) {
@@ -4523,6 +4511,16 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                         ),
                                       ),
                                     ),
+                                  if (SourceExtensions.owns(novel.id))
+                                    if (repository case OfflineNovelRepository(
+                                        remote: AutoNovelRepository(extensions: final extensions),
+                                        local: final local?,
+                                      ))
+                                    if (extensions.sourceForBook(novel.id) case final source?)
+                                      SourceDetailActions(
+                                        source: source, book: novel, local: local,
+                                        reduceMotion: _reduceMotion,
+                                      ),
                                   if (_novalPieBook case final online?)
                                     Padding(
                                       padding: const EdgeInsets.only(top: 24),
@@ -4537,6 +4535,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                       ),
                                     ),
                                   if (!isLocalBook(novel.id) &&
+                                      !SourceExtensions.owns(novel.id) &&
                                       !AutoNovelRepository.isBookId(novel.id) &&
                                       !NovalPieRepository.isBookId(novel.id) &&
                                       WenkuFeaturesScope.maybeOf(context) !=

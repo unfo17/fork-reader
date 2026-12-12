@@ -66,31 +66,41 @@ bool _publicAddress(InternetAddress address) {
       !(a == 198 && (b == 18 || b == 19));
 }
 
+// VPN fake-IP DNS uses the benchmarking range. Keep TLS pinned to the
+// requested hostname; never substitute a URL or relax certificate validation.
+Future<InternetAddress> resolveSourceHost(Uri uri) async {
+  final answers = await InternetAddress.lookup(
+    uri.host,
+  ).timeout(const Duration(seconds: 10));
+  final public = answers.where(_publicAddress);
+  if (public.isNotEmpty)
+    return public.firstWhere(
+      (a) => a.type == InternetAddressType.IPv4,
+      orElse: () => public.first,
+    );
+  if (answers.isNotEmpty &&
+      answers.every(
+        (a) =>
+            a.type == InternetAddressType.IPv4 &&
+            a.rawAddress[0] == 198 &&
+            (a.rawAddress[1] == 18 || a.rawAddress[1] == 19),
+      ))
+    return answers.first;
+  throw const FormatException('书源地址未解析到公网');
+}
+
 Future<Uint8List> fetchSourceBytes(Uri url, int byteLimit) async {
   sourceHttps(url.toString());
   const timeout = Duration(seconds: 10);
   final client = HttpClient()..connectionTimeout = timeout;
-  // Only vetted HTTPS origins can use the system's VPN/proxy DNS. Fake-IP
-  // DNS answers otherwise look like private addresses before TLS starts.
   final readingRepository = _readingRepositoryFile(url);
-  const websiteHosts = {'www.esjzone.one', 'img.ketiv.net'};
-  if (!readingRepository && !websiteHosts.contains(url.host)) {
+  if (!readingRepository) {
     client.findProxy = (_) => 'DIRECT';
     client.connectionFactory = (uri, proxyHost, proxyPort) async {
       if (uri.origin != url.origin || proxyHost != null) {
         throw const FormatException('书源请求超出了声明的站点');
       }
-      final addresses = (await InternetAddress.lookup(
-        uri.host,
-      ).timeout(timeout)).where(_publicAddress).toList();
-      if (addresses.isEmpty) {
-        throw const FormatException('书源地址未解析到公网');
-      }
-      // Connect to a vetted IP and verify TLS against the original hostname.
-      final address = addresses.firstWhere(
-        (value) => value.type == InternetAddressType.IPv4,
-        orElse: () => addresses.first,
-      );
+      final address = await resolveSourceHost(uri);
       final connection = await Socket.startConnect(address, uri.port);
       Socket? connected;
       final secure = connection.socket.then((socket) {
