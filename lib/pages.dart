@@ -734,7 +734,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                                 child: InlineSearchResults(
                                   key: ValueKey((
                                     _searchScope,
-                                    _searchScope == 0 ? _autoNovel?.catalogue : null,
+                                    _searchScope == 0 ? _autoNovel?.discoverySource : null,
                                   )),
                                   feed: _activeSearch,
                                   state: widget.state,
@@ -782,10 +782,11 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                                     height: FrostedHeader.toolbarHeight,
                                     child: _expandedSearchHeader(context),
                                   ),
-                                  SizedBox(
-                                    height: _searchTabsHeight(context),
-                                    child: _searchTabs(context),
-                                  ),
+                                  if (_showSearchTabs)
+                                    SizedBox(
+                                      height: _searchTabsHeight(context),
+                                      child: _searchTabs(context),
+                                    ),
                                 ],
                               )
                             : ArchiveMotionScope(
@@ -1056,7 +1057,10 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     ],
   );
 
-  double _searchTabsHeight(BuildContext context) =>
+  bool get _showSearchTabs =>
+      _searchScope != 0 || _autoNovel?.selectedExtension == null;
+
+  double _searchTabsHeight(BuildContext context) => !_showSearchTabs ? 0 :
       math.max(48, MediaQuery.textScalerOf(context).scale(14) * 1.4 + 12) + 16;
 
   Widget _searchTabs(BuildContext context) => Padding(
