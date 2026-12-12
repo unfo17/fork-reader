@@ -7,6 +7,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_interactions.dart';
 import 'app_ui.dart';
+import 'auto_novel_repository.dart';
+import 'offline_repository.dart';
+import 'source_account_page.dart';
 import 'catalog.dart';
 import 'feature_pages.dart';
 import 'library_state.dart';
@@ -199,13 +202,57 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
     super.dispose();
   }
 
+  bool _openingForm=false;
+  Future<void> _openForm(Future<Uri> Function(int?) target) async {
+    if(_openingForm)return;
+    _openingForm=true;
+    try {
+      final repository=widget.repository;
+      final remote=repository is OfflineNovelRepository?repository.remote:repository;
+      if(remote is! AutoNovelRepository)throw const FormatException('未找到书源');
+      final extensions=remote.extensions;
+      final book=extensions.sourceForBook(widget.novel.id);
+      final entry=book==null?null:extensions.installedById(book.id);
+      final session=entry==null?null:extensions.webAccountFor(entry.id);
+      if(entry==null || session==null)throw const FormatException('当前平台无法打开官网编辑器');
+      if(session.account.value==null){
+        await openSourceAccount(context,remote,entry,reduceMotion:widget.state.reduceMotion);
+        if(!mounted||session.account.value==null)return;
+      }
+      final address=await target(widget.thread?.id);
+      if(!mounted)return;
+      await pushNovelPage<void>(context,SourceReviewForm(address:address,reply:widget.thread!=null,session:session),reduceMotion:widget.state.reduceMotion);
+      if(!mounted)return;
+      if(widget.thread!=null){
+        widget.onPosted?.call();
+      }else{
+        await _feed.load(refresh:true);
+      }
+    } catch(error){
+      if(mounted)showNovelFeedback(context,error is FormatException?error.message:'无法打开官网编辑器');
+    } finally {_openingForm=false;}
+  }
+
   Future<void> _compose() async {
     final account = widget.account;
     final source = widget.source;
+    if(source?.webComposer case final target?)return _openForm(target);
     if (source != null) {
       if (source.accountName() == null) {
-        showNovelFeedback(context, '请先在设置中登录当前书源');
-        return;
+        final repository = widget.repository;
+        final remote = repository is OfflineNovelRepository ? repository.remote : repository;
+        if (remote is AutoNovelRepository) {
+          final extension = remote.extensions.sourceForBook(widget.novel.id);
+          final entry = extension == null ? null : remote.extensions.installedById(extension.id);
+          if (entry != null && remote.accountFor(entry) != null) {
+            await openSourceAccount(context, remote, entry, reduceMotion: widget.state.reduceMotion);
+            if (!mounted) return;
+          }
+        }
+        if (source.accountName() == null) {
+          showNovelFeedback(context, '请先在设置中登录当前书源');
+          return;
+        }
       }
     } else if (account == null || account.busy) {
       return;
@@ -353,7 +400,8 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
                                 ),
                               ),
                               const SizedBox(width: 12),
-                              if ((widget.thread==null?widget.source?.canPublish:widget.source?.canReply)??true)
+                              if ((widget.thread == null ? widget.source?.canPublish : widget.source?.canReply) ?? true)
+                              if (widget.source?.webComposer == null || widget.thread == null || widget.thread!.id > 0)
                               GlassTextButton(
                                 key: const ValueKey('review-compose'),
                                 compact: true,
@@ -488,7 +536,7 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
                                   children: [
                                     Expanded(
                                       child: AppText(
-                                        '${review.replies} 条回复 · 查看全文',
+                                        widget.source?.webComposer != null ? '查看全文' : '${review.replies} 条回复 · 查看全文',
                                       ),
                                     ),
                                     const ArchiveIcon(

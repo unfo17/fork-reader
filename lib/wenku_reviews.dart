@@ -34,6 +34,7 @@ class OnlineReviewSource {
     required this.publish,
     required this.accountName,
     this.chapterId,
+    this.webComposer,
     this.canPublish = true,
     this.canReply = true,
   });
@@ -42,6 +43,7 @@ class OnlineReviewSource {
   final Future<void> Function(String content, int? replyTo) publish;
   final String? Function() accountName;
   final int? chapterId;
+  final Future<Uri> Function(int? reply)? webComposer;
   final bool canPublish, canReply;
 }
 

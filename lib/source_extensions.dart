@@ -169,6 +169,15 @@ class InstalledSourceExtension {
             value['community']?[entry.key] != null)
           throw const FormatException('评论配置重复或无效');
         final rule = _object(entry.value);
+        for (final key in ['composeAnchor', 'replyPrefix']) {
+          if (rule[key] != null &&
+              (value['webAccount'] == null ||
+                  !RegExp(
+                    r'^[a-zA-Z][a-zA-Z0-9_-]{0,63}$',
+                  ).hasMatch(_text(rule[key], 64)))) {
+            throw const FormatException('网页评论需要登录配置和有效锚点');
+          }
+        }
         for (final key in [
           'items',
           'content',
@@ -782,13 +791,25 @@ class ExtensionNovelRepository extends NovelRepository {
     final manifest = _manifest;
     final rules = manifest.document['htmlReviews'] as Map?;
     final schema = <String, dynamic>{
-      if (_variables.containsKey(book))
-        ...?manifest.document['community'] as Map<String, dynamic>?,
+      ...?manifest.document['community'] as Map<String, dynamic>?,
       if (rules != null)
-        for (final key in rules.keys) key: {'html': true},
+        for (final key in rules.keys) key: {...rules[key] as Map, 'html': true},
     };
     if (schema.isEmpty) return null;
     final session = _owner.webAccountFor(id);
+    Future<Uri> reviewPage(int? chapter) async {
+      if (!identical(_owner.installedById(id), manifest))
+        throw const FormatException('请重新打开图书');
+      if (chapter != null && _chapters[book]?[chapter] == null)
+        await chapters(book);
+      final uri = chapter == null
+          ? _bookAddress(book, manifest)
+          : _chapters[book]?[chapter];
+      if (uri == null || !identical(_owner.installedById(id), manifest))
+        throw const FormatException('请重新打开章节');
+      return sourceRelative(uri.toString(), manifest.base);
+    }
+
     return SourceCommunity(
       schema,
       _variables[book] ?? {},
@@ -809,6 +830,24 @@ class ExtensionNovelRepository extends NovelRepository {
               );
         return raw.trim().isEmpty ? null : jsonDecode(raw);
       },
+      prepare: (chapter) async {
+        if (!identical(_owner.installedById(id), manifest))
+          throw const FormatException('请重新打开图书');
+        if (!_variables.containsKey(book) ||
+            chapter != null && !_remoteChapters.containsKey(book))
+          await find(book);
+        final data = _variables[book];
+        if (data == null || !identical(_owner.installedById(id), manifest))
+          throw const FormatException('请重新打开图书');
+        final key = chapter == null ? null : chapterKey(book, chapter);
+        if (chapter != null && key == null)
+          throw const FormatException('官网目录已变化，请重新打开章节');
+        return {...data, if (key != null) 'chapter': key};
+      },
+      onFavorite: (current) {
+        _variables[book]?['current'] = current ?? '';
+      },
+      htmlPage: rules == null ? null : reviewPage,
       htmlRead: rules == null
           ? null
           : (chapter, page) async {
@@ -816,12 +855,7 @@ class ExtensionNovelRepository extends NovelRepository {
                 throw const FormatException('请重新打开图书');
               final rule =
                   rules[chapter == null ? 'reviews' : 'chapterReviews'] as Map;
-              if (chapter != null && _chapters[book]?[chapter] == null)
-                await chapters(book);
-              final uri = chapter == null
-                  ? _bookAddress(book, manifest)
-                  : _chapters[book]?[chapter];
-              if (uri == null) throw const FormatException('未找到当前章节地址');
+              final uri = await reviewPage(chapter);
               final document = html.parse(
                 _reviewPages.remove((uri, session?.account.value)) ??
                     await _load(sourceRelative(uri.toString(), manifest.base)),
@@ -832,6 +866,8 @@ class ExtensionNovelRepository extends NovelRepository {
                   document.querySelector(rule['ready']) == null)
                 throw const FormatException('官网未返回评论区，请检查登录状态或更新书源');
               final items = <WenkuReview>[];
+              final prefix = rule['replyPrefix'] as String?;
+              final seen = <int>{};
               for (final row
                   in document.querySelectorAll(rule['items']).take(5000)) {
                 String text(String key) {
@@ -847,9 +883,18 @@ class ExtensionNovelRepository extends NovelRepository {
                 final content = text('content');
                 if (content.isEmpty) continue;
                 final quote = text('quote');
+                final remote = prefix != null && row.id.startsWith(prefix)
+                    ? int.tryParse(row.id.substring(prefix.length))
+                    : null;
+                final canReply =
+                    remote != null && remote > 0 && seen.add(remote);
                 items.add(
                   WenkuReview(
-                    id: items.length + 1,
+                    id: prefix == null
+                        ? items.length + 1
+                        : canReply
+                        ? remote
+                        : -(items.length + 1),
                     user: text('user'),
                     userId: 0,
                     title: '',

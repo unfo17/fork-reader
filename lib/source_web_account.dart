@@ -104,12 +104,45 @@ class SourceWebAccount implements BrowserAccount {
   @override
   Future<WebViewController> openLogin() => _createBrowser(spec.login);
 
-  Future<WebViewController> _createBrowser(Uri page) async {
+  Future<WebViewController> openReviewForm(Uri page) async {
+    if (account.value == null ||
+        !_onsite(page.toString()) ||
+        !RegExp(r'^[a-zA-Z][a-zA-Z0-9_-]{0,90}$').hasMatch(page.fragment)) {
+      throw const FormatException('请登录并重新打开评论');
+    }
+    return _createBrowser(page, anchor: page.fragment);
+  }
+
+  Future<WebViewController> _createBrowser(Uri page, {String? anchor}) async {
     await resolveSourceHost(page);
     final browser = WebViewController();
     await browser.setJavaScriptMode(JavaScriptMode.unrestricted);
     await browser.setNavigationDelegate(
       NavigationDelegate(
+        onPageFinished: anchor == null
+            ? null
+            : (url) async {
+                if (!_onsite(url) || Uri.tryParse(url)?.path != page.path)
+                  return;
+                try {
+                  await browser.runJavaScript('''
+              (() => {
+                if(location.origin !== ${jsonEncode(page.origin)} || location.pathname !== ${jsonEncode(page.path)})return;
+                const node=document.getElementById(${jsonEncode(anchor)});
+                let attempts=0;
+                const timer=setInterval(()=>{
+                  if(++attempts>24){clearInterval(timer);return;}
+                  if(node && node.getClientRects().length){
+                    clearInterval(timer);
+                    node.scrollIntoView({block:'center'});
+                  }
+                },150);
+              })();
+            ''');
+                } on Exception {
+                  /* The browser can already have closed. */
+                }
+              },
         onNavigationRequest: (request) =>
             !request.isMainFrame || _onsite(request.url)
             ? NavigationDecision.navigate

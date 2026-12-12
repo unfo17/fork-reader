@@ -18,9 +18,13 @@ class SourceCommunity {
     this.call, {
     this.reviewCall,
     this.htmlRead,
+    this.htmlPage,
+    this.prepare,
     this.onFavorite,
   });
   final Future<WenkuReviewPage> Function(int? chapter, int page)? htmlRead;
+  final Future<Uri> Function(int? chapter)? htmlPage;
+  final Future<Map<String, Object>> Function(int? chapter)? prepare;
   final SourceCall? reviewCall;
   final void Function(String?)? onFavorite;
   final Map schema;
@@ -101,7 +105,10 @@ class SourceCommunity {
   static String text(Object? v) => v?.toString().trim() ?? '';
   static final _token = RegExp(r'\{([a-zA-Z]+)\}');
   Future<Object?> _run(Map op, Map<String, Object> vars) async {
-    final args = {...values, ...vars};
+    final resolved = await prepare?.call(
+      vars['chapter'] is int ? vars['chapter'] as int : null,
+    );
+    final args = {...values, ...vars, ...?resolved};
     final method = op['method'] as String? ?? 'GET';
     if (method != 'GET' && account() == null)
       throw const FormatException('请先登录书源');
@@ -148,8 +155,11 @@ class SourceCommunity {
   bool get grouped => schema['favorite']?['folders'] != null;
   Future<String?> favorite() async {
     final group = schema['favorite'] as Map;
-    if (group['status'] == null)
-      return text(values['current']).isEmpty ? null : text(values['current']);
+    if (group['status'] == null) {
+      final data = await prepare?.call(null);
+      final current = text(data?['current'] ?? values['current']);
+      return current.isEmpty ? null : current;
+    }
     final data = await _run(group['status'], {});
     final result = field(data, group['field'] ?? '@');
     if (result is! bool && result != 0 && result != 1)
@@ -185,11 +195,29 @@ class SourceCommunity {
         schema[chapterId == null ? 'reviews' : 'chapterReviews'] as Map;
     if (rule['html'] == true && htmlRead != null) {
       var loaded = <WenkuReview>[];
+      final compose = rule['composeAnchor'] as String?;
+      final prefix = rule['replyPrefix'] as String?;
+      final target = htmlPage;
       return OnlineReviewSource(
         chapterId: chapterId,
         accountName: account,
-        canPublish: false,
-        canReply: false,
+        canPublish: target != null && compose != null,
+        canReply: target != null && prefix != null,
+        webComposer: target == null || (compose == null && prefix == null)
+            ? null
+            : (reply) async {
+                if (reply == null
+                    ? compose == null
+                    : prefix == null ||
+                          reply <= 0 ||
+                          !loaded.any((item) => item.id == reply)) {
+                  throw const FormatException('未找到对应的官网评论，请刷新后重试');
+                }
+                final uri = await target(chapterId);
+                return uri.replace(
+                  fragment: reply == null ? compose : '$prefix$reply',
+                );
+              },
         read: (id, page, replies) async {
           if (replies)
             return WenkuReviewPage(
@@ -200,11 +228,14 @@ class SourceCommunity {
           loaded = result.items;
           return result;
         },
-        publish: (_, _) async => throw const FormatException('此评论区仅支持查看'),
+        publish: (_, _) async => throw FormatException(
+          compose != null || prefix != null ? '请在官网编辑器中确认发送' : '此评论区仅支持查看',
+        ),
       );
     }
     final vars = <String, Object>{
-      if (chapterId != null) 'chapter': chapter ?? chapterId,
+      if (chapterId != null)
+        'chapter': prepare != null ? chapterId : chapter ?? chapterId,
     };
     final roots = <int, WenkuReview>{};
     final children = <int, List<WenkuReview>>{};

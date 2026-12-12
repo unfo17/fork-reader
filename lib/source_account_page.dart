@@ -239,3 +239,70 @@ class _BrowserLoginState extends State<_BrowserLogin> {
     ),
   );
 }
+
+/// The website owns the editor and submit button. Reading only scrolls to
+/// the requested form or comment, without executing plugin scripts.
+class SourceReviewForm extends StatefulWidget {
+  const SourceReviewForm({
+    super.key,
+    required this.address,
+    required this.reply,
+    required this.session,
+  });
+  final Uri address;
+  final bool reply;
+  final SourceWebAccount session;
+  @override
+  State<SourceReviewForm> createState() => _SourceReviewFormState();
+}
+
+class _SourceReviewFormState extends State<SourceReviewForm> {
+  late Future<WebViewController> browser = widget.session.openReviewForm(
+    widget.address,
+  );
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: AppText(widget.address.host),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const AppText('返回评论'),
+        ),
+      ],
+    ),
+    body: SafeArea(
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: AppText(
+              widget.reply ? '请在原评论下点回复，编辑后在官网确认发送' : '请在官网编辑评论并确认发送',
+            ),
+          ),
+          Expanded(
+            child: FutureBuilder<WebViewController>(
+              future: browser,
+              builder: (context, snapshot) {
+                if (snapshot.hasError)
+                  return Center(
+                    child: GlassTextButton(
+                      onPressed: () => setState(
+                        () => browser = widget.session.openReviewForm(
+                          widget.address,
+                        ),
+                      ),
+                      child: const AppText('重新打开官网'),
+                    ),
+                  );
+                if (snapshot.data case final controller?)
+                  return WebViewWidget(controller: controller);
+                return const Center(child: CircularProgressIndicator());
+              },
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
