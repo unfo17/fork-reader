@@ -78,7 +78,7 @@ class _SourceExtensionsPageState extends State<SourceExtensionsPage> {
                 keyboardType: TextInputType.url,
                 textInputAction: TextInputAction.go,
                 decoration: const InputDecoration(
-                  labelText: '仓库索引网址',
+                  labelText: 'GitHub 仓库或索引网址',
                   hintText: 'https://…/index.json',
                 ),
                 onChanged: (text) => value = text,

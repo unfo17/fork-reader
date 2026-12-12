@@ -251,6 +251,24 @@ class InstalledSourceExtension {
         fields[entry.key] = _text(entry.value, 256);
       }
     }
+    if (value['methods'] != null) {
+      if (format != 'json') throw const FormatException('请求方法需要 JSON 书源');
+      for (final entry in _object(value['methods']).entries) {
+        final path = _text(entry.value);
+        final key = switch (entry.key) {
+          'detail' || 'chapters' => '{book}',
+          'chapter' => '{chapter}',
+          _ => throw const FormatException('无法识别的书源方法'),
+        };
+        final test = path.replaceAll(key, '1');
+        if (!path.startsWith('/') ||
+            !path.contains(key) ||
+            test.contains(RegExp(r'[{}]'))) {
+          throw FormatException('请求路径需要 $key');
+        }
+        sourceRelative(test, base);
+      }
+    }
     if (value['queries'] != null) {
       for (final params in _object(value['queries']).values) {
         sourceQuery(_object(params), {
@@ -491,17 +509,30 @@ class SourceExtensions extends ChangeNotifier {
 
   Future<SourceExtensionIndex> addIndex(String address) async {
     final url = sourceHttps(address.trim());
-    final official =
-        const {
-          '/unfo17/reading-sources',
-          '/unfo17/reading-sources/',
-          '/unfo17/reading-sources/blob/main/index.json',
-        }.contains(url.path) &&
-        url.host == 'github.com' &&
-        !url.hasQuery;
-    final index = await loadIndex(
-      official ? Uri.parse(readingSourcesIndex) : url,
-    );
+    var target = url;
+    if (url.host == 'github.com') {
+      final parts = url.pathSegments.toList();
+      if (parts.isNotEmpty && parts.last.isEmpty) parts.removeLast();
+      if (parts.length < 2 ||
+          parts.any((p) => !RegExp(r'^[a-zA-Z0-9_.-]+$').hasMatch(p)) ||
+          !(parts.length == 2 ||
+              (parts.length == 4 && parts[2] == 'tree') ||
+              (parts.length >= 5 &&
+                  parts[2] == 'blob' &&
+                  parts.last == 'index.json'))) {
+        throw const FormatException('请粘贴 GitHub 仓库主页或 index.json 地址');
+      }
+      target = Uri.https(
+        'raw.githubusercontent.com',
+        [
+          parts.first,
+          parts[1].replaceFirst(RegExp(r'\.git$'), ''),
+          parts.length == 2 ? 'main' : parts[3],
+          if (parts.length > 4) ...parts.skip(4) else 'index.json',
+        ].join('/'),
+      );
+    }
+    final index = await loadIndex(target);
     await _write(() async {
       if (_indexes.contains(index.url)) return;
       if (_indexes.length >= 32) throw const FormatException('最多添加 32 个书源仓库');
@@ -801,6 +832,20 @@ class ExtensionNovelRepository extends NovelRepository {
     return data;
   }
 
+  Uri _method(String method, Object? id) {
+    if (id is! int && id is! String) throw const FormatException('缺少远端编号');
+    final value = _text('$id', 512);
+    if (value == '.' || value == '..') throw const FormatException('远端编号无效');
+    final path = _manifest.document['methods'][method] as String;
+    return sourceRelative(
+      path.replaceAll(
+        method == 'chapter' ? '{chapter}' : '{book}',
+        Uri.encodeComponent(value),
+      ),
+      _manifest.base,
+    );
+  }
+
   Map<String, dynamic> _mapRow(Object? item, String kind) {
     final data = _object(item);
     final fields = _manifest.fields;
@@ -866,7 +911,9 @@ class ExtensionNovelRepository extends NovelRepository {
     final pattern = BookSearch(query);
     final books = <int, Novel>{};
     for (final row in rows) {
-      final bookAddress = _asset(_text(row['url']), address);
+      final bookAddress = manifest.document['methods']?['detail'] != null
+          ? _method('detail', row['id']).toString()
+          : _asset(_text(row['url']), address);
       if (bookAddress == null) continue;
       final book = _book(Uri.parse(bookAddress), row, manifest);
       if (useSearch ||
@@ -962,10 +1009,15 @@ class ExtensionNovelRepository extends NovelRepository {
         _read(jsonDecode(raw), manifest.fields['detail'] ?? '@'),
         'detail',
       );
-      rows = _items(
-        data['chapters'],
-        5000,
-      ).map((item) => _mapRow(item, 'chapter'));
+      Object? toc = data['chapters'];
+      if (manifest.document['methods']?['chapters'] != null) {
+        final uri = _method('chapters', data['id']);
+        toc = _read(
+          jsonDecode(await _load(uri)),
+          manifest.fields['chapters'] ?? '@',
+        );
+      }
+      rows = _items(toc, 5000).map((item) => _mapRow(item, 'chapter'));
     } else {
       final document = html.parse(raw);
       final root = document.body!;
@@ -1039,7 +1091,9 @@ class ExtensionNovelRepository extends NovelRepository {
     final links = <int, Uri>{};
     final seen = <Uri>{};
     for (final row in rows) {
-      final rawUrl = _asset(_text(row['url']), address);
+      final rawUrl = manifest.document['methods']?['chapter'] != null
+          ? _method('chapter', row['id']).toString()
+          : _asset(_text(row['url']), address);
       if (rawUrl == null) continue;
       final url = Uri.parse(rawUrl);
       if (!seen.add(url)) continue;
