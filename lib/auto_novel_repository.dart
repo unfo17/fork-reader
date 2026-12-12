@@ -16,7 +16,8 @@ import 'novalpie_session.dart';
 import 'novelia_session.dart';
 import 'reader_rich_content.dart';
 import 'tag_catalogue.dart';
-import 'wenku_reviews.dart';
+import 'source_community.dart';
+import 'source_web_account.dart';
 
 typedef SourceSection = ({String id, String section});
 
@@ -74,7 +75,7 @@ class AutoNovelRepository extends NovelRepository {
     NoveliaSession? session,
     this.novalPieSession,
   }) : session = session ?? NoveliaSession(),
-       _endpoint = endpoint ?? Uri.https('n.novelia.cc'),
+       _override = endpoint,
        extensions = SourceExtensions(_preferences) {
     for (final value
         in _preferences.getStringList(_savedBooks) ?? const <String>[]) {
@@ -108,9 +109,10 @@ class AutoNovelRepository extends NovelRepository {
       extensions.managed(ReadingSourceConnector.novelia)?.driver ??
       (throw const FormatException('请先安装或更新机翻机器人书源'));
   List<String> get _translators => _driver.value('translators').split(',');
-  static final _forum = Uri.https('forum.novelia.cc');
+  Uri get _forum => _driver.reviews;
   final SharedPreferences _preferences;
-  final Uri _endpoint;
+  final Uri? _override;
+  Uri get _endpoint => _override ?? _driver.base;
   final NoveliaSession session;
   final NovalPieSession? novalPieSession;
   final SourceExtensions extensions;
@@ -135,6 +137,19 @@ class AutoNovelRepository extends NovelRepository {
   bool connectorInstalled(ReadingSourceConnector connector) =>
       extensions.managed(connector) != null &&
       (connector != ReadingSourceConnector.novalPie || novalPieSession != null);
+  BrowserAccount? browserAccount(InstalledSourceExtension source) =>
+      source.connector == ReadingSourceConnector.novalPie
+      ? novalPieSession
+      : extensions.webAccountFor(source.id);
+  ValueListenable<String?>? accountFor(InstalledSourceExtension source) {
+    if (source.connector case final connector?
+        when !connectorInstalled(connector))
+      return null;
+    return source.connector == ReadingSourceConnector.novelia
+        ? session.account
+        : browserAccount(source)?.account;
+  }
+
   bool get hasNovelia =>
       connectorInstalled(ReadingSourceConnector.novelia) &&
       session.account.value != null;
@@ -142,16 +157,27 @@ class AutoNovelRepository extends NovelRepository {
       connectorInstalled(ReadingSourceConnector.novalPie) &&
       novalPieSession?.account.value != null;
   Iterable<AutoNovelCatalogue> get catalogues sync* {
-    final novelia = hasNovelia
-        ? extensions.managed(ReadingSourceConnector.novelia)!.catalogues
-        : const <String>{};
-    final pie = hasNovalPie
-        ? extensions.managed(ReadingSourceConnector.novalPie)!.catalogues
-        : const <String>{};
-    yield* AutoNovelCatalogue.values.where(
-      (value) => (value.isNovalPie ? pie : novelia).contains(value.name),
-    );
+    for (final source in extensions.installed) {
+      if (source.connector == null || accountFor(source)?.value == null)
+        continue;
+      yield* AutoNovelCatalogue.values.where(
+        (type) => source.catalogues.contains(type.name),
+      );
+    }
   }
+
+  InstalledSourceExtension? get selectedSource =>
+      selectedExtension ??
+      extensions.installed
+          .where(
+            (s) =>
+                s.connector != null &&
+                s.catalogues.contains(catalogue.name) &&
+                accountFor(s)?.value != null,
+          )
+          .firstOrNull;
+
+  String get discoveryTitle => selectedSource?.name ?? '书源扩展';
 
   Iterable<InstalledSourceExtension> get standaloneSources =>
       extensions.installed.where((source) => source.connector == null);
@@ -215,14 +241,32 @@ class AutoNovelRepository extends NovelRepository {
     }
   }
 
-  Map<Object, String> get searchSources => {
-    if (hasNovelia) ...{
-      AutoNovelCatalogue.web: '机翻机器人 · 网络小说',
-      AutoNovelCatalogue.wenku: '机翻机器人 · 文库小说',
-    },
-    if (hasNovalPie) AutoNovelCatalogue.novalPie: 'NovalPie',
-    for (final source in browsableExtensions) source.id: source.name,
-  };
+  Map<Object, String> get searchSources {
+    final choices = <Object, String>{};
+    for (final source in extensions.installed) {
+      if (source.connector == null) {
+        if (!source.requiresLogin || accountFor(source)?.value != null)
+          choices[source.id] = source.name;
+        continue;
+      }
+      if (accountFor(source)?.value == null) continue;
+      final roots = catalogues
+          .where(
+            (type) =>
+                source.catalogues.contains(type.name) &&
+                !type.isFavorites &&
+                type.rankProvider == null &&
+                type != AutoNovelCatalogue.novalPieFavorites,
+          )
+          .toList();
+      for (final type in roots) {
+        choices[type] = roots.length == 1
+            ? source.name
+            : '${source.name} · ${type.label}';
+      }
+    }
+    return choices;
+  }
 
   Object get searchSource =>
       selectedExtension?.id ??
@@ -373,12 +417,6 @@ class AutoNovelRepository extends NovelRepository {
   bool owns(int id) =>
       connectorInstalled(ReadingSourceConnector.novelia) &&
       _keys.containsKey(id);
-  String? favoriteFolder(int id) {
-    if (!connectorInstalled(ReadingSourceConnector.novelia)) return null;
-    final folder = _text(_metadata[id]?[_driver.value('favoredField')]);
-    return folder.isEmpty ? null : folder;
-  }
-
   Future<List<AutoNovelFolder>> favoriteFolders({required bool wenku}) async {
     final data = await _json('folders');
     return [
@@ -388,27 +426,6 @@ class AutoNovelRepository extends NovelRepository {
         if (_text(row['id']).isNotEmpty)
           (id: _text(row['id']), title: _text(row['title'])),
     ];
-  }
-
-  Future<void> setFavorite(int id, String? folder) async {
-    final key = _keys[id]!;
-    final current = favoriteFolder(id);
-    if (current == folder) return;
-    final wenku = isWenku(id);
-    await _request<void>(
-      _uri(
-        wenku ? 'wenkuFavorite' : 'webFavorite',
-        arguments: {
-          'folder': folder ?? current!,
-          'provider': key.provider,
-          'book': key.id,
-        },
-      ),
-      (response) => response.drain<void>().timeout(const Duration(seconds: 15)),
-      method: folder == null ? 'DELETE' : 'PUT',
-      authenticated: true,
-    );
-    _metadata[id]?[_driver.value('favoredField')] = folder;
   }
 
   bool isWenku(int id) => _keys[id]?.provider == 'wenku';
@@ -601,76 +618,57 @@ class AutoNovelRepository extends NovelRepository {
     return jsonDecode(text) as Map<String, dynamic>;
   });
 
-  OnlineReviewSource bookReviews(int bookId) {
-    final key = _keys[bookId]!;
-    final subject = key.provider == 'wenku'
-        ? 'wenku-${key.id}'
-        : 'web-${key.provider}-${key.id}';
-    Uri reviewUri([int? reply]) => _forum.resolve(
-      _driver.route(reply == null ? 'review' : 'replies', {
-        'subject': subject,
-        if (reply != null) 'reply': reply,
-      }),
-    );
-    final roots = <int, WenkuReview>{};
-    return OnlineReviewSource(
-      accountName: () => session.account.value,
-      read: (id, page, replies) async {
-        final pageSize = replies ? 20 : 10;
-        final uri = reviewUri(
-          replies ? id : null,
-        ).replace(queryParameters: {'page': '$page', 'page_size': '$pageSize'});
-        final result = await _request(
-          uri,
-          (response) async => jsonDecode(
-            await utf8.decoder
-                .bind(response)
-                .join()
-                .timeout(const Duration(seconds: 30)),
-          ),
-          authority: _forum,
-        );
-        if (result is! Map ||
-            result['items'] is! List ||
-            result['total'] is! int) {
-          throw const FormatException('机翻机器人未返回评论列表');
-        }
-        final items = [
-          for (final row in (result['items'] as List).whereType<Map>())
-            if (row['id'] is int &&
-                row['authorBlocked'] != true &&
-                row['status'] == 0)
-              WenkuReview(
-                id: row['id'] as int,
-                userId: row['authorId'] as int? ?? 0,
-                user: _text(row['authorUsername']),
-                title: '',
-                content: _text(row['content']),
-                timestamp: _text(row['createdAt']),
-                replies: row['replyCount'] as int? ?? 0,
-              ),
-        ];
-        if (!replies) {
-          for (final item in items) {
-            roots[item.id] = item;
-          }
-        } else if (page == 1) {
-          if (roots[id] case final root?) items.insert(0, root);
-        }
-        return WenkuReviewPage(
-          items,
-          ((result['total'] as int) / pageSize).ceil(),
-        );
+  SourceCommunity? community(int id) {
+    if (SourceExtensions.owns(id))
+      return extensions.sourceForBook(id)?.community(id);
+    if (novalPie?.owns(id) == true)
+      return novalPie!.community(
+        id,
+        extensions
+            .managed(ReadingSourceConnector.novalPie)
+            ?.document['community'],
+      );
+    final key = _keys[id];
+    final manifest = extensions.managed(ReadingSourceConnector.novelia);
+    if (key == null || manifest == null) return null;
+    final schema =
+        manifest.document[isWenku(id) ? 'volumeCommunity' : 'community'];
+    if (schema is! Map) return null;
+    final current = schema['favorite']?['current'];
+    final meta = _metadata[id];
+    SourceCall transport(Uri host) => (method, path, query, body) async {
+      if (!identical(
+        manifest,
+        extensions.managed(ReadingSourceConnector.novelia),
+      ))
+        throw const FormatException('请重新打开图书');
+      final uri = host
+          .resolve(path)
+          .replace(queryParameters: query.isEmpty ? null : query);
+      return _request<Object?>(
+        uri,
+        (response) async {
+          final raw = await utf8.decoder
+              .bind(response)
+              .join()
+              .timeout(const Duration(seconds: 30));
+          return raw.isEmpty ? null : jsonDecode(raw);
+        },
+        authority: host,
+        method: method,
+        authenticated: method != 'GET',
+        body: body,
+      );
+    };
+    return SourceCommunity(
+      schema,
+      {..._bookArguments(key), 'current': meta?[current] ?? ''},
+      () => session.account.value,
+      transport(_endpoint),
+      reviewCall: transport(_forum),
+      onFavorite: (next) {
+        if (current is String) meta?[current] = next;
       },
-      publish: (content, replyTo) => _request<void>(
-        reviewUri(),
-        (response) =>
-            response.drain<void>().timeout(const Duration(seconds: 15)),
-        authority: _forum,
-        method: 'POST',
-        authenticated: true,
-        body: {'content': content, if (replyTo != null) 'rootId': replyTo},
-      ),
     );
   }
 
@@ -793,48 +791,36 @@ class AutoNovelRepository extends NovelRepository {
         blockedTags: blockedTags,
       );
     }
-    const pageSize = 20;
     final web = catalogue.isWeb;
     final provider = collection ? catalogue.rankProvider : null;
     final favorites = collection && catalogue.isFavorites;
     if (provider == 'kakuyomu' && page > 1) {
       return NovelPage(items: const [], page: page, totalPages: 1);
     }
+    final route = provider != null
+        ? 'rank'
+        : favorites
+        ? (web ? 'webFavorites' : 'wenkuFavorites')
+        : (web ? 'web' : 'wenku');
     final result = await _json(
-      provider != null
-          ? 'rank'
-          : favorites
-          ? (web ? 'webFavorites' : 'wenkuFavorites')
-          : (web ? 'web' : 'wenku'),
+      route,
       arguments: {
         if (provider != null) 'provider': provider,
         if (favorites) 'folder': favoredFolder,
       },
-      query: provider != null
-          ? {
-              if (provider == 'syosetu') ...{'type': '综合', 'page': '$page'},
-              if (provider == 'kakuyomu') 'genre': '综合',
-              'range': rankPeriod,
-              'status': '全部',
-            }
-          : {
-              'page': '${page - 1}',
-              'pageSize': '$pageSize',
-              'query': [
-                query,
-                for (final tag in blockedTags)
-                  if (tag.isNotEmpty && !tag.contains(RegExp(r'[\s$]')))
-                    '-$tag\$',
-              ].where((value) => value.isNotEmpty).join(' '),
-              if (!web) 'level': collection ? '$wenkuLevel' : '0',
-              if (web && favorites) 'level': '1',
-              if (favorites) 'sort': 'create',
-              if (web) ...{
-                'provider': _driver.value('providers'),
-                'type': sort == NovelSort.fullFlag ? '2' : '0',
-                if (!favorites) 'sort': sort == NovelSort.allVisit ? '1' : '0',
-              },
-            },
+      query: _driver.query(provider == null ? route : catalogue.name, {
+        'page': '$page',
+        'page0': '${page - 1}',
+        'period': rankPeriod,
+        'level': collection ? '$wenkuLevel' : '0',
+        'sort': sort.name,
+        'providers': _driver.value('providers'),
+        'query': [
+          query,
+          for (final tag in blockedTags)
+            if (tag.isNotEmpty && !tag.contains(RegExp(r'[\s$]'))) '-$tag\$',
+        ].where((s) => s.isNotEmpty).join(' '),
+      }),
     );
     final books = <Novel>[];
     for (final row in _array(

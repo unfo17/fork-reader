@@ -50,9 +50,17 @@ class SourceWebAccountSpec {
   }
 }
 
+abstract interface class BrowserAccount {
+  ValueListenable<String?> get account;
+  Future<WebViewController> openLogin();
+  Future<bool> verifyLogin(WebViewController browser);
+  void closeLogin();
+  Future<void> logout();
+}
+
 /// Credentials stay in the site's WebView. Only the account's display name is
 /// stored by Reading. Authenticated requests share the browser's cookie store.
-class SourceWebAccount {
+class SourceWebAccount implements BrowserAccount {
   SourceWebAccount(this.spec, this._prefs, String id, {String? legacyId})
     : _key = 'sourceWebAccount:$id:${spec.base.origin}' {
     account.value = _prefs.getString(_key);
@@ -76,7 +84,7 @@ class SourceWebAccount {
   final SourceWebAccountSpec spec;
   final SharedPreferences _prefs;
   final String _key;
-  final account = ValueNotifier<String?>(null);
+  final ValueNotifier<String?> account = ValueNotifier<String?>(null);
   Future<WebViewController>? _background;
   Future<void> _queue = Future.value();
   int _sequence = 0;
@@ -89,6 +97,11 @@ class SourceWebAccount {
         uri.userInfo.isEmpty;
   }
 
+  @override
+  void closeLogin() {}
+  @override
+  Future<bool> verifyLogin(WebViewController browser) => verify(browser);
+  @override
   Future<WebViewController> openLogin() => _createBrowser(spec.login);
 
   Future<WebViewController> _createBrowser(Uri page) async {
@@ -159,11 +172,22 @@ class SourceWebAccount {
   Future<String> load(Uri uri, int limit) =>
       _run((browser) => _fetch(browser, uri, limit));
 
+  Future<String> submit(Uri uri, String method, Map<String, Object>? body) {
+    if (account.value == null ||
+        !const {'POST', 'PUT', 'DELETE', 'PATCH'}.contains(method))
+      throw const FormatException('请先登录书源');
+    return _run(
+      (browser) => _fetch(browser, uri, 512 * 1024, method: method, body: body),
+    );
+  }
+
   Future<String> _fetch(
     WebViewController browser,
     Uri uri,
     int limit, {
     bool logout = false,
+    String method = 'GET',
+    Map<String, Object>? body,
   }) async {
     if (!_onsite('$uri')) throw const FormatException('账户请求超出了官网');
     final origin = jsonEncode(spec.base.origin);
@@ -177,6 +201,8 @@ class SourceWebAccount {
       'url': '$uri',
       'limit': limit,
       'logout': logout,
+      'method': method,
+      'body': body,
     });
     await browser.runJavaScript('''
       (async () => {
@@ -187,12 +213,15 @@ class SourceWebAccount {
         const timer = setTimeout(() => abort.abort(), 14000);
         try {
           const response = await fetch(options.url, {
+            method:options.method,
+            ...(options.body==null?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(options.body)}),
             credentials: 'same-origin', redirect: 'manual', cache: 'no-store', signal: abort.signal
           });
           if (options.logout && (response.ok || response.type === 'opaqueredirect')) {
             request.result = JSON.stringify({ body: '' });
             return;
           }
+          if (response.status===204){ request.result = JSON.stringify({body:''}); return; }
           if (!response.ok || !response.body) throw Error('HTTP ' + response.status);
           const reader = response.body.getReader();
           const decoder = new TextDecoder();

@@ -60,26 +60,11 @@ abstract final class LegacyCover {
       (!uri.hasPort || uri.port == 443) &&
       InternetAddress.tryParse(uri.host) == null;
 
-  static Future<Uint8List> novalPieImage(String source) {
-    final uri = Uri.tryParse(source);
-    if (uri == null) {
-      return Future.error(const FormatException('NovalPie 插图地址无效'));
-    }
-    return _publicImage(
-      uri,
-      allowed: (url) =>
-          url.host == 'novalpie.cc' || url.host == 'images.novelpia.com',
-    );
-  }
-
-  static Future<Uint8List> _publicImage(
-    Uri uri, {
-    bool Function(Uri)? allowed,
-  }) async {
+  static Future<Uint8List> _publicImage(Uri uri) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
       for (var attempt = 0; attempt < 4; attempt++) {
-        if (!_validImageUrl(uri) || allowed?.call(uri) == false) break;
+        if (!_validImageUrl(uri)) break;
         final request = await client.getUrl(uri);
         request.followRedirects = false;
         final response = await request.close().timeout(
@@ -92,9 +77,7 @@ abstract final class LegacyCover {
           continue;
         }
         final contentType = response.headers.contentType;
-        final binaryCover =
-            (uri.host == 'images.novelpia.com' || uri.host == 'novalpie.cc') &&
-            contentType?.mimeType == 'application/octet-stream';
+        final binaryCover = contentType?.mimeType == 'application/octet-stream';
         if (response.statusCode != HttpStatus.ok ||
             (contentType?.primaryType != 'image' && !binaryCover)) {
           break;
@@ -118,7 +101,7 @@ abstract final class LegacyCover {
     }
   }
 
-  // Novelpia's CDN serves valid raster images as .file / octet-stream.
+  // Some image hosts serve valid raster images as octet-stream.
   static bool _hasRasterSignature(Uint8List bytes) {
     if (bytes.length < 12) return false;
     return (bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff) ||

@@ -9,16 +9,17 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import 'book_import_limits.dart';
 import 'source_driver.dart';
+import 'source_web_account.dart';
 
 typedef NovalPieChapterBody = ({String? heading, List<String> paragraphs});
 
 abstract interface class NovalPieClient {
   Future<dynamic> get(String path, [Map<String, String>? query]);
-  Future<void> favorite(int book, String type, bool selected);
+
   Future<NovalPieChapterBody> chapter(int book, int chapter);
 }
 
-class NovalPieSession implements NovalPieClient {
+class NovalPieSession implements NovalPieClient, BrowserAccount {
   NovalPieSession(this._prefs);
 
   SourceDriver? Function()? configuration;
@@ -33,18 +34,18 @@ class NovalPieSession implements NovalPieClient {
   static const _savedAccount = 'novalpieAccountName';
   static const _signedOut = 'novalpieLocalSignOut';
   static const _vault = MethodChannel('org.mewx.wenku8/novalpie_session');
-  static const origin = 'https://novalpie.cc';
-  static Uri page(String path) => Uri.parse(origin).resolve(path);
-  static bool _onsite(String url) {
+  String get origin => _driver.base.origin;
+  Uri page(String path) => Uri.parse(origin).resolve(path);
+  bool _onsite(String url) {
     final uri = Uri.tryParse(url);
     return uri?.scheme == 'https' &&
-        uri?.host == 'novalpie.cc' &&
+        uri?.host == _driver.base.host &&
         uri!.userInfo.isEmpty &&
         !uri.hasPort;
   }
 
   final SharedPreferences _prefs;
-  final account = ValueNotifier<String?>(null);
+  final ValueNotifier<String?> account = ValueNotifier<String?>(null);
   Future<WebViewController>? _view;
   Future<void> _queue = Future.value();
   int _requestId = 0;
@@ -181,7 +182,8 @@ class NovalPieSession implements NovalPieClient {
     if (_readerOwner == owner) _readerOwner = null;
   }
 
-  Future<bool> verify() => _run(_verify);
+  @override
+  Future<bool> verifyLogin(WebViewController browser) => _run(_verify);
 
   Future<bool> _verify(WebViewController browser) async {
     if (!_loginOpen && _prefs.getBool(_signedOut) == true) return false;
@@ -347,7 +349,7 @@ class NovalPieSession implements NovalPieClient {
       if (_readerOwner != null) throw const FormatException('请先返回 Reading 阅读器');
       await browser.loadRequest(page(_route('home')));
     }
-    const ready =
+    final ready =
         '''
       location.origin === "$origin" && document.readyState !== 'loading'
           ? 'true' : false
@@ -441,51 +443,20 @@ class NovalPieSession implements NovalPieClient {
   Future<dynamic> get(String path, [Map<String, String>? query]) =>
       _run((browser) => _request(browser, path, query: query));
 
-  Future<void> postComment({
-    required int book,
-    required String content,
-    int? chapter,
-    int? replyTo,
-  }) => _run((browser) async {
-    if (account.value == null) throw const FormatException('请先登录 NovalPie');
-    final result = await _request(
+  Future<Object?> perform(
+    String method,
+    String path,
+    Map<String, String> query,
+    Map<String, Object>? body,
+  ) => _run(
+    (browser) => _request(
       browser,
-      replyTo == null
-          ? _route('comments')
-          : _route('replies', {'reply': replyTo}),
-      method: 'POST',
-      body: {
-        'content': content,
-        if (replyTo == null) ...{
-          'type': chapter == null ? 'book' : 'chapter',
-          'book_id': book,
-          if (chapter != null) 'chapter_id': chapter,
-        },
-      },
-    );
-    if (result is Map && result['success'] == false) {
-      throw const FormatException('NovalPie 未能发表评论，请稍后重试');
-    }
-  });
-
-  @override
-  Future<void> favorite(int book, String type, bool selected) =>
-      _run((browser) async {
-        final data = await _request(
-          browser,
-          _route('favorites'),
-          method: 'POST',
-          body: {
-            'object_id': book,
-            'favorite_type': type,
-            'action': selected ? 'add' : 'remove',
-            'group_id': 0,
-          },
-        );
-        if (data is Map && data['success'] == false) {
-          throw const FormatException('NovalPie 收藏操作失败');
-        }
-      });
+      path,
+      method: method,
+      query: query.isEmpty ? null : query,
+      body: body,
+    ),
+  );
 
   @override
   Future<NovalPieChapterBody> chapter(int book, int chapter) => _run((
@@ -554,7 +525,7 @@ class NovalPieEpubExport {
   int _loadStamp = 0;
 
   String get _onBook =>
-      'location.origin === "${NovalPieSession.origin}" && '
+      'location.origin === "${_driver.base.origin}" && '
       'location.pathname === ${jsonEncode(page.path)}';
   String get _onExport =>
       '($_onBook) && window.__readingNovalPieExport?.id === $_id';

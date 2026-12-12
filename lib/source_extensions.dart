@@ -11,6 +11,7 @@ import 'book_search.dart';
 import 'catalog.dart';
 import 'reader_rich_content.dart';
 import 'source_driver.dart';
+import 'source_community.dart';
 import 'source_extension_http.dart';
 import 'source_web_account.dart';
 
@@ -134,6 +135,8 @@ class InstalledSourceExtension {
         !const {'json', 'html', 'connector'}.contains(format)) {
       throw const FormatException('书源描述格式不兼容');
     }
+    SourceCommunity.validate(value['community']);
+    SourceCommunity.validate(value['volumeCommunity']);
     if (connector case final managed?) {
       if (index.toString() != readingSourcesIndex ||
           manifest.origin != index.origin ||
@@ -146,8 +149,22 @@ class InstalledSourceExtension {
         throw const FormatException('账号书源必须来自 Reading 书源仓库');
       }
       if (version > 1 || value.containsKey('driver')) {
+        Uri endpoint(String key, String legacyPrefix) {
+          if (managed != ReadingSourceConnector.novelia) return base;
+          final expected = Uri.https(
+            '$legacyPrefix.${base.host.split('.').skip(1).join('.')}',
+          );
+          if (value[key] != null &&
+              sourceHttps(_text(value[key])).origin != expected.origin)
+            throw const FormatException('受保护账户服务域名不匹配');
+          return expected;
+        }
+
         driver = SourceDriver(
           value['driver'],
+          base: base,
+          auth: endpoint('authOrigin', 'auth'),
+          reviews: endpoint('reviewOrigin', 'forum'),
           browser: managed == ReadingSourceConnector.novalPie,
         );
       }
@@ -164,7 +181,15 @@ class InstalledSourceExtension {
       ]) {
         _text(selectors[field], 256);
       }
-      for (final field in ['title', 'author', 'cover', 'summary']) {
+      for (final field in [
+        'title',
+        'author',
+        'cover',
+        'summary',
+        'tags',
+        'bookId',
+        'chapterId',
+      ]) {
         if (selectors[field] != null) _text(selectors[field], 256);
       }
       for (final field in [
@@ -226,8 +251,18 @@ class InstalledSourceExtension {
         fields[entry.key] = _text(entry.value, 256);
       }
     }
+    if (value['queries'] != null) {
+      for (final params in _object(value['queries']).values) {
+        sourceQuery(_object(params), {
+          'page': '1',
+          'page0': '0',
+          'query': 'example',
+          'mode': 'search',
+        });
+      }
+    }
     if (value['search'] case final String path) {
-      if (!path.contains('{query}')) {
+      if (!path.contains('{query}') && value['queries']?['search'] is! Map) {
         throw const FormatException('搜索地址需要 {query}');
       }
       sourceRelative(path.replaceAll('{query}', 'example'), base);
@@ -394,7 +429,7 @@ class SourceExtensions extends ChangeNotifier {
   /// those installs once without changing which accounts were enabled.
   Future<void> upgradeLegacyConnectors() async {
     final legacy = installed
-        .where((source) => source.connector != null && source.driver == null)
+        .where((source) => source.connector != null && source.version < 3)
         .toList();
     final url = Uri.parse(readingSourcesIndex);
     if (legacy.isEmpty || !_indexes.contains(url)) return;
@@ -597,6 +632,37 @@ class ExtensionNovelRepository extends NovelRepository {
   final SourceExtensions _owner;
   final String id;
   final _chapters = <int, Map<int, Uri>>{};
+  final _variables = <int, Map<String, Object>>{};
+  final _remoteChapters = <int, Map<int, Object>>{};
+  Object? chapterKey(int book, int id) => _remoteChapters[book]?[id];
+  SourceCommunity? community(int book) {
+    final manifest = _manifest;
+    final schema = manifest.document['community'];
+    if (schema is! Map || !_variables.containsKey(book)) return null;
+    final session = _owner.webAccountFor(id);
+    return SourceCommunity(
+      schema,
+      _variables[book]!,
+      () => session?.account.value,
+      (method, path, query, body) async {
+        if (!identical(_owner.installedById(id), manifest))
+          throw const FormatException('请重新打开图书');
+        final uri = sourceRelative(
+          path,
+          manifest.base,
+        ).replace(queryParameters: query.isEmpty ? null : query);
+        final raw = method == 'GET'
+            ? await _load(uri)
+            : await (session ?? (throw const FormatException('请先登录书源'))).submit(
+                uri,
+                method,
+                body,
+              );
+        return raw.trim().isEmpty ? null : jsonDecode(raw);
+      },
+    );
+  }
+
   final _actions = <int, List<SourceBookAction>>{};
   List<SourceBookAction> actionsFor(int book) => _actions[book] ?? const [];
   Future<Uint8List> download(SourceBookAction action) async {
@@ -637,7 +703,9 @@ class ExtensionNovelRepository extends NovelRepository {
       id: id,
       title: _text(data['title'], 256),
       author: _optional(data['author'], 256) ?? '',
-      genre: _optional(data['genre'], 256) ?? manifest.name,
+      genre: data['tags'] is List
+          ? (data['tags'] as List).whereType<String>().take(80).join(' / ')
+          : _optional(data['tags'] ?? data['genre'], 2048) ?? '',
       summary: _optional(data['summary']) ?? '',
       isComplete: data['complete'] == true,
       coverUrl: cover == null
@@ -759,7 +827,13 @@ class ExtensionNovelRepository extends NovelRepository {
         _owner.webAccountFor(id)?.account.value == null)
       throw const FormatException('请先登录此书源');
     final template = useSearch ? search : group?.path ?? manifest.catalog;
-    final paged = template.contains('{page}') && (query.isEmpty || useSearch);
+    final params = manifest
+        .document['queries']?[useSearch ? 'search' : section ?? 'catalog'];
+    final paged =
+        (template.contains('{page}') ||
+            (params is Map &&
+                params.values.any((v) => v == '{page}' || v == '{page0}'))) &&
+        (query.isEmpty || useSearch);
     if (page < 1 || (!paged && page > 1))
       return NovelPage(items: const [], page: page, totalPages: 1);
     final address = sourceRelative(
@@ -768,7 +842,21 @@ class ExtensionNovelRepository extends NovelRepository {
           .replaceAll('{query}', Uri.encodeComponent(query)),
       manifest.base,
     );
-    final content = await _load(address);
+    final args = params;
+    final request = args is Map
+        ? address.replace(
+            queryParameters: {
+              ...address.queryParameters,
+              ...sourceQuery(args, {
+                'page': '$page',
+                'page0': '${page - 1}',
+                'query': query,
+                'mode': useSearch ? 'search' : 'browse',
+              }),
+            },
+          )
+        : address;
+    final content = await _load(request);
     final rows = manifest.format == 'json'
         ? _items(
             _read(jsonDecode(content), manifest.fields['books'] ?? 'books'),
@@ -818,6 +906,11 @@ class ExtensionNovelRepository extends NovelRepository {
       yield {
         'url': link.attributes['href'],
         'title': link.text.trim(),
+        if (selectors['tags'] case final String tags)
+          'tags': item
+              .querySelectorAll(tags)
+              .map((e) => e.text.trim())
+              .toList(),
         'author': _value(item, selectors['author']),
         'cover': _cover(item, selectors['cover']),
         'summary': _value(item, selectors['summary']),
@@ -885,6 +978,13 @@ class ExtensionNovelRepository extends NovelRepository {
             (novel.title.isNotEmpty
                 ? novel.title
                 : document.querySelector('title')?.text),
+        if (selectors['tags'] case final String tags)
+          'tags': root
+              .querySelectorAll(tags)
+              .map((e) => e.text.trim())
+              .toList(),
+        'genre': novel.genre,
+        'id': _value(root, selectors['bookId']),
         'author': _value(root, selectors['author']) ?? novel.author,
         'summary': _value(root, selectors['summary']) ?? novel.summary,
         'cover': _cover(root, selectors['cover']) ?? novel.coverUrl,
@@ -896,7 +996,11 @@ class ExtensionNovelRepository extends NovelRepository {
             final link = item.localName == 'a'
                 ? item
                 : _select(item, selectors['chapterLink']);
-            return {'title': link?.text, 'url': link?.attributes['href']};
+            return {
+              'title': link?.text,
+              'url': link?.attributes['href'],
+              'id': _value(item, selectors['chapterId']),
+            };
           })
           .where(
             (row) =>
@@ -921,6 +1025,15 @@ class ExtensionNovelRepository extends NovelRepository {
           epub: entry.value.epub,
         ));
     }
+    final current = SourceCommunity.field(
+      data,
+      manifest.document['community']?['favorite']?['current'],
+    );
+    _variables[novel.id] = {
+      'book': data['id'] ?? address.pathSegments.last,
+      'current': current ?? '',
+    };
+    final remote = _remoteChapters[novel.id] = <int, Object>{};
     _actions[novel.id] = actions;
     final chapters = <NovelChapter>[];
     final links = <int, Uri>{};
@@ -940,6 +1053,7 @@ class ExtensionNovelRepository extends NovelRepository {
       while (links.containsKey(key)) {
         key++;
       }
+      remote[key] = row['id'] ?? url.pathSegments.last;
       links[key] = url;
       chapters.add(NovelChapter(_text(row['title'], 256), '', id: key));
     }

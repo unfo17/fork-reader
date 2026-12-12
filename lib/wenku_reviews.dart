@@ -34,12 +34,15 @@ class OnlineReviewSource {
     required this.publish,
     required this.accountName,
     this.chapterId,
+    this.canPublish = true,
+    this.canReply = true,
   });
 
   final ReviewPageReader read;
   final Future<void> Function(String content, int? replyTo) publish;
   final String? Function() accountName;
   final int? chapterId;
+  final bool canPublish, canReply;
 }
 
 class WenkuReviewFeed extends ChangeNotifier {

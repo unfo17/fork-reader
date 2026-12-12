@@ -14,13 +14,15 @@ class NoveliaSession {
     Uri? authority,
     Future<String?> Function()? readVault,
     Future<void> Function(String?)? writeVault,
-  }) : _authority = authority ?? Uri.https('auth.novelia.cc'),
+  }) : _override = authority,
        _readVault = readVault ?? (() => _vault.invokeMethod<String>('read')),
        _writeVault =
            writeVault ?? ((value) => _vault.invokeMethod<void>('write', value));
 
   static const _vault = MethodChannel('org.mewx.wenku8/novelia_session');
-  final Uri _authority;
+  final Uri? _override;
+  Uri get _authority => _override ?? _driver.auth;
+  Uri get website => _driver.base;
   SourceDriver? Function()? configuration;
   SourceDriver get _driver =>
       configuration?.call() ?? (throw const FormatException('请先安装或更新机翻机器人书源'));

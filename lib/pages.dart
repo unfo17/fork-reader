@@ -118,6 +118,7 @@ import 'auto_novel_repository.dart';
 import 'source_account_page.dart';
 import 'source_extension_page.dart';
 import 'source_extensions.dart';
+import 'source_community.dart';
 import 'auto_novel_downloads.dart';
 import 'glass_choices.dart';
 import 'recent_searches.dart';
@@ -957,7 +958,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                       2 => '03 / LOCAL ARCHIVE',
                       _ => _autoNovel == null
                           ? 'WENKU8 / READING ARCHIVE'
-                          : 'AUTO NOVEL / 机翻机器人',
+                          : _autoNovel!.discoveryTitle,
                     },
                     brand: _searchScope == 0,
                   ),
@@ -1194,21 +1195,13 @@ class DiscoverPage extends StatelessWidget {
 
   void _openConnector(BuildContext context, InstalledSourceExtension entry) {
     final source = _autoNovel;
-    final connector = entry.connector;
-    if (source != null && source.extensions.webAccountFor(entry.id) != null) {
-      unawaited(openSourceAccount(context, source, entry, reduceMotion: state.reduceMotion));
-      return;
-    }
-    if (source == null || connector == null || !source.connectorInstalled(connector)) {
+    if (source == null || source.accountFor(entry) == null) {
       showNovelFeedback(context, '当前平台无法打开此书源');
       return;
     }
-    final pie = connector == ReadingSourceConnector.novalPie;
-    if (pie ? source.hasNovalPie : source.hasNovelia) {
-      onOpenConnectorCatalogue?.call(
-        context,
-        pie ? AutoNovelCatalogue.novalPie : AutoNovelCatalogue.web,
-      );
+    if (entry.connector case final connector? when source.accountFor(entry)?.value != null) {
+      final root = source.catalogues.where((item) => item.name == connector.defaultCatalogue).firstOrNull;
+      if (root != null) onOpenConnectorCatalogue?.call(context, root);
       return;
     }
     unawaited(openSourceAccount(
@@ -1224,9 +1217,7 @@ class DiscoverPage extends StatelessWidget {
             listenable: Listenable.merge([source.catalogueChanges, source.discoveryAccount]),
             builder: (context, _) => ArchiveMasthead(
               title: appDisplayName,
-              code: source.selectedExtension?.name ??
-                  (!source.hasBrowsableSources ? '书源扩展' :
-                  source.catalogue.isNovalPie ? 'NOVALPIE' : 'AUTO NOVEL / 机翻机器人'),
+              code: source.discoveryTitle,
               brand: true,
             ),
           ),
@@ -1695,7 +1686,7 @@ class DiscoverPage extends StatelessWidget {
         if (!context.mounted) return;
         final folder = await _catalogueChoice<String>(
           context,
-          title: '机翻机器人收藏夹',
+          title: '官网收藏夹',
           value: source.favoredFolder,
           options: {'all': '全部收藏', for (final folder in folders) folder.id: folder.title},
         );
@@ -4495,7 +4486,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                         downloadInHeader: !_canCacheChapters,
                                         reduceMotion: _reduceMotion,
                                         onReviews: () => _openBookReviews(
-                                          online.source.bookReviews(novel.id),
+                                          online.source.community(novel.id)!.reviews(),
                                         ),
                                         onRead: (book) => unawaited(
                                           pushNovelPage<void>(
@@ -4518,20 +4509,20 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                       ))
                                     if (extensions.sourceForBook(novel.id) case final source?)
                                       SourceDetailActions(
-                                        source: source, book: novel, local: local,
+                                        source: source, book: novel, local: local, onReviews:_openBookReviews,
                                         reduceMotion: _reduceMotion,
                                       ),
                                   if (_novalPieBook case final online?)
                                     Padding(
                                       padding: const EdgeInsets.only(top: 24),
-                                      child: NovalPieBookActions(
-                                        key: ValueKey(novel.id),
-                                        source: online.source,
-                                        bookId: novel.id,
-                                        onDownload: _openNovalPieDownload,
-                                        onReviews: () => _openBookReviews(
-                                          online.source.reviews(novel.id),
-                                        ),
+                                      child: SourceActionBar(
+                                        key:ValueKey(novel.id),
+                                        community:_onlineCommunity,
+                                        website:online.source.sitePage(novel.id),
+                                        showDownload:true,
+                                        onDownload:online.source.canExport(novel.id)?_openNovalPieDownload:null,
+                                        onReviews:()=>_openBookReviews(_onlineCommunity!.reviews()),
+                                        reduceMotion:_reduceMotion,
                                       ),
                                     ),
                                   if (!isLocalBook(novel.id) &&
@@ -5549,6 +5540,11 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       ],
     );
   }
+
+  SourceCommunity? get _onlineCommunity=>switch(repository){
+    OfflineNovelRepository(remote:final AutoNovelRepository source)=>source.community(novel.id),
+    _=>null,
+  };
 
   void _openBookReviews(OnlineReviewSource source) => unawaited(
     pushNovelPage<void>(
@@ -10141,22 +10137,18 @@ class _ReaderPageState extends State<ReaderPage>
 
   Widget _readerReviewAction(AutoNovelRepository source) {
     final book = _sourceBook;
-    final pie = source.novalPie?.owns(book.id) == true ? source.novalPie : null;
+    final community=source.community(book.id)!;
+    final chapter=community.hasChapterReviews && book.chapters.isNotEmpty && _chapter>=0 && _chapter<book.chapters.length?book.chapters[_chapter].id:null;
     return _readerHeaderAction(
       context,
       layerKey: const ValueKey('reader-chrome-reviews'),
       child: ReaderHeaderActionChip(
         key: const ValueKey('reader-reviews'),
         icon: CupertinoIcons.text_bubble,
-        label: pie == null ? '作品评论' : '本章评论',
+        label: chapter == null ? '作品评论' : '本章评论',
         onPressed: () {
-          if (pie != null && _sourceBook.chapters.isEmpty) return;
-          final reviews = pie == null
-              ? source.bookReviews(book.id)
-              : pie.reviews(
-                  book.id,
-                  chapterId: _sourceBook.chapters[_chapter].id,
-                );
+          if(chapter==null && !community.hasReviews)return;
+          final reviews=community.reviews(chapterId:chapter,chapter:chapter==null?null:source.extensions.sourceForBook(book.id)?.chapterKey(book.id,chapter));
           _contentTapSurface.commitPreview();
           unawaited(
             pushNovelPage<void>(
@@ -11099,8 +11091,8 @@ class _ReaderPageState extends State<ReaderPage>
               ),
             )
           else if (_readerOnlineSource case final source?
-              when source.owns(widget.novel.id) ||
-                  source.novalPie?.owns(widget.novel.id) == true)
+              when source.community(_sourceBook.id)?.hasReviews==true ||
+                  source.community(_sourceBook.id)?.hasChapterReviews==true)
             _readerReviewAction(source),
           Align(
             alignment: Alignment.bottomCenter,
@@ -11548,6 +11540,7 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   bool get _usesOnlineChapterTitles =>
+      SourceExtensions.owns(widget.novel.id) ||
       AutoNovelRepository.isBookId(widget.novel.id) ||
       NovalPieRepository.isBookId(widget.novel.id);
 

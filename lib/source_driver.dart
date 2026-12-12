@@ -1,10 +1,17 @@
 /// Versioned protocol data for the two account-bearing Reading extensions.
 /// Credentials and HTTP/WebView ownership stay with the host app.
 class SourceDriver {
-  SourceDriver(Object? document, {required bool browser}) {
+  SourceDriver(
+    Object? document, {
+    required bool browser,
+    required this.base,
+    required this.auth,
+    required this.reviews,
+  }) {
     if (document is! Map || document['api'] != 1) {
       throw const FormatException('书源规则版本不兼容');
     }
+    queries = Map<String, dynamic>.from(document['queries'] ?? {});
     _routes = _strings(document['routes'], 512);
     _values = _strings(document['values'], 4096);
     _fields = _strings(document['fields'], 512);
@@ -35,6 +42,14 @@ class SourceDriver {
     }
   }
 
+  late final Map<String, dynamic> queries;
+  Map<String, String> query(String key, Map<String, String> args) {
+    final rules = queries[key];
+    if (rules is! Map) throw const FormatException('请在书源仓库更新扩展');
+    return sourceQuery(rules, args);
+  }
+
+  final Uri base, auth, reviews;
   late final Map<String, String> _routes,
       _values,
       _fields,
@@ -263,4 +278,26 @@ class SourceDriver {
 
   static String _get(Map<String, String> map, String key) =>
       map[key] ?? (throw FormatException('书源规则缺少 $key'));
+}
+
+/// Expand a bounded set of query parameters without evaluating source code.
+Map<String, String> sourceQuery(Map rules, Map<String, String> values) {
+  final result = <String, String>{};
+  if (rules.length > 64) throw const FormatException('书源请求参数过多');
+  for (final entry in rules.entries) {
+    dynamic value = entry.value;
+    for (var n = 0; n < 4 && value is Map; n++) {
+      value = value[values[value['by']]] ?? value['default'];
+    }
+    if (value is! String || entry.key is! String)
+      throw const FormatException('书源请求参数无效');
+    final match = RegExp(r'^\{([A-Za-z0-9]+)(\?)?\}$').firstMatch(value);
+    if (match != null) {
+      value = values[match[1]];
+      if (match[2] != null && (value == null || value == '')) continue;
+      if (value == null) throw const FormatException('缺少书源请求参数');
+    }
+    result[entry.key] = value;
+  }
+  return result;
 }

@@ -1,14 +1,14 @@
 import 'package:webview_flutter/webview_flutter.dart';
-import 'source_web_account.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
 
 import 'app_interactions.dart';
 import 'app_ui.dart';
 import 'archive_feature_ui.dart';
 import 'auto_novel_repository.dart';
-import 'novalpie_page.dart';
 import 'novelia_account_page.dart';
 import 'source_extensions.dart';
+import 'source_web_account.dart';
 
 Future<void> openSourceAccount(
   BuildContext context,
@@ -16,33 +16,20 @@ Future<void> openSourceAccount(
   InstalledSourceExtension source, {
   required bool reduceMotion,
 }) async {
-  final connector = source.connector;
-  if (connector == null) {
-    final session = repository.extensions.webAccountFor(source.id);
-    if (session == null) return;
-    await pushNovelPage<void>(
-      context,
-      _WebsiteAccountPage(session: session, name: source.name),
-      reduceMotion: reduceMotion,
-      slot: ('source-account', source.id),
-    );
-    return;
-  }
-  if (!repository.connectorInstalled(connector)) return;
+  final browser = repository.browserAccount(source);
+  if (repository.accountFor(source) == null) return;
   await pushNovelPage<void>(
     context,
     ArchiveFeaturePage(
       title: source.name,
       code: source.base.host,
-      child: switch (connector) {
-        ReadingSourceConnector.novelia => NoveliaAccountPage(
-          session: repository.session,
-        ),
-        ReadingSourceConnector.novalPie => NovalPieAccountPage(
-          session: repository.novalPieSession!,
-          reduceMotion: reduceMotion,
-        ),
-      },
+      child: browser == null
+          ? NoveliaAccountPage(session: repository.session)
+          : _BrowserAccountPage(
+              session: browser,
+              source: source,
+              reduceMotion: reduceMotion,
+            ),
     ),
     reduceMotion: reduceMotion,
     slot: ('source-account', source.id),
@@ -66,19 +53,11 @@ class SourceAccountPage extends StatelessWidget {
     title: '账户管理',
     code: 'SYSTEM / ACCOUNTS',
     child: ListenableBuilder(
-      listenable: Listenable.merge([
-        repository.extensions,
-        repository.session.account,
-        repository.novalPieSession?.account,
-      ]),
+      listenable: repository.extensions,
       builder: (context, _) {
-        final sources = [
-          for (final connector in ReadingSourceConnector.values)
-            if (repository.connectorInstalled(connector))
-              repository.extensions.managed(connector)!,
-          for (final source in repository.standaloneSources)
-            if (repository.extensions.webAccountFor(source.id) != null) source,
-        ];
+        final sources = repository.extensions.installed.where(
+          (s) => repository.accountFor(s) != null,
+        );
         return Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
@@ -108,16 +87,10 @@ class SourceAccountPage extends StatelessWidget {
   );
 
   Widget _entry(BuildContext context, InstalledSourceExtension source) {
-    final web = repository.extensions.webAccountFor(source.id);
-    if (web != null)
-      return ValueListenableBuilder<String?>(
-        valueListenable: web.account,
-        builder: (context, name, _) => _tile(context, source, name),
-      );
-    final account = source.connector == ReadingSourceConnector.novelia
-        ? repository.session.account.value
-        : repository.novalPieSession?.account.value;
-    return _tile(context, source, account);
+    return ValueListenableBuilder<String?>(
+      valueListenable: repository.accountFor(source)!,
+      builder: (context, name, _) => _tile(context, source, name),
+    );
   }
 
   Widget _tile(
@@ -140,73 +113,129 @@ class SourceAccountPage extends StatelessWidget {
   }
 }
 
-class _WebsiteAccountPage extends StatefulWidget {
-  const _WebsiteAccountPage({required this.session, required this.name});
-  final SourceWebAccount session;
-  final String name;
+class _BrowserAccountPage extends StatelessWidget {
+  const _BrowserAccountPage({
+    required this.session,
+    required this.source,
+    required this.reduceMotion,
+  });
+
+  final BrowserAccount session;
+  final InstalledSourceExtension source;
+  final bool reduceMotion;
+
   @override
-  State<_WebsiteAccountPage> createState() => _WebsiteAccountState();
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: session.account,
+    builder: (context, account, _) => ListView(
+      padding: featurePadding(context),
+      children: [
+        FeatureEntry(
+          key: const ValueKey('source-login'),
+          title: account == null ? '登录 ${source.name}' : '已登录 · $account',
+          subtitle: account == null ? '在官网完成验证后返回确认登录' : '管理登录会话',
+          icon: CupertinoIcons.person_crop_circle,
+          onTap: () => pushNovelPage<void>(
+            context,
+            _BrowserLogin(session: session, source: source),
+            reduceMotion: reduceMotion,
+          ),
+        ),
+        if (account != null) ...[
+          const SizedBox(height: 14),
+          FeatureEntry(
+            key: const ValueKey('source-logout'),
+            title: '退出登录',
+            icon: CupertinoIcons.square_arrow_right,
+            onTap: () async {
+              try {
+                await session.logout();
+              } catch (_) {
+                if (context.mounted) {
+                  showNovelFeedback(context, '退出失败，请重试');
+                }
+              }
+            },
+          ),
+        ],
+      ],
+    ),
+  );
 }
 
-class _WebsiteAccountState extends State<_WebsiteAccountPage> {
-  late final _browser = widget.session.openLogin();
-  bool _busy = false;
+class _BrowserLogin extends StatefulWidget {
+  const _BrowserLogin({required this.session, required this.source});
+  final BrowserAccount session;
+  final InstalledSourceExtension source;
 
-  Future<void> _submit(bool signedIn) async {
-    if (_busy) return;
-    setState(() => _busy = true);
+  @override
+  State<_BrowserLogin> createState() => _BrowserLoginState();
+}
+
+class _BrowserLoginState extends State<_BrowserLogin> {
+  late Future<WebViewController> _browser = widget.session.openLogin();
+  bool _verifying = false;
+
+  Future<void> _verify() async {
+    if (_verifying) return;
+    setState(() => _verifying = true);
     try {
-      if (signedIn) {
-        await widget.session.logout();
-      } else if (!await widget.session.verify(await _browser)) {
-        if (mounted) showNovelFeedback(context, '请先在官网完成登录');
-        return;
+      final verified = await widget.session.verifyLogin(await _browser);
+      if (!mounted) return;
+      if (verified) {
+        Navigator.pop(context);
+      } else {
+        showNovelFeedback(context, '请先在官网完成登录和验证');
       }
-      if (mounted) Navigator.pop(context);
-    } catch (_) {
-      if (mounted)
-        showNovelFeedback(context, signedIn ? '退出失败，请重试' : '无法验证登录状态，请稍后重试');
+    } catch (error) {
+      if (mounted) {
+        showNovelFeedback(
+          context,
+          error is FormatException ? error.message.toString() : '暂时无法确认登录状态',
+        );
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _verifying = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    final name = widget.session.account.value;
-    return ArchiveFeaturePage(
-      title: widget.name,
-      code: widget.session.spec.base.host,
-      child: Padding(
-        padding: featurePadding(context),
-        child: Column(
-          children: [
-            FeatureEntry(
-              title: _busy
-                  ? '正在确认…'
-                  : name == null
-                  ? '已完成官网登录'
-                  : '退出登录',
-              subtitle: name ?? widget.session.spec.login.host,
-              icon: CupertinoIcons.person_crop_circle,
-              onTap: () => _submit(name != null),
-            ),
-            if (name == null)
-              Expanded(
-                child: FutureBuilder<WebViewController>(
-                  future: _browser,
-                  builder: (context, snapshot) {
-                    if (snapshot.hasError)
-                      return const Center(child: AppText('官网加载失败，请重新打开'));
-                    if (!snapshot.hasData)
-                      return const Center(child: CupertinoActivityIndicator());
-                    return WebViewWidget(controller: snapshot.requireData);
-                  },
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
+  void dispose() {
+    widget.session.closeLogin();
+    super.dispose();
   }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: AppText(widget.source.base.host),
+      actions: [
+        TextButton(
+          key: const ValueKey('source-verify-login'),
+          onPressed: _verifying ? null : _verify,
+          child: AppText(_verifying ? '正在确认' : '完成登录'),
+        ),
+      ],
+    ),
+    body: SafeArea(
+      child: FutureBuilder<WebViewController>(
+        future: _browser,
+        builder: (context, snapshot) {
+          if (snapshot.data case final controller?) {
+            return WebViewWidget(controller: controller);
+          }
+          if (snapshot.hasError) {
+            return Center(
+              child: GlassTextButton(
+                onPressed: () =>
+                    setState(() => _browser = widget.session.openLogin()),
+                child: const AppText('重试打开登录页'),
+              ),
+            );
+          }
+          return const Center(child: CircularProgressIndicator());
+        },
+      ),
+    ),
+  );
 }

@@ -12,6 +12,8 @@ import 'catalog.dart';
 import 'feature_pages.dart' show confirmNovelAction;
 import 'loading_ui.dart';
 import 'source_extensions.dart';
+import 'source_community.dart';
+import 'wenku_reviews.dart';
 
 typedef OpenExtensionBook = void Function(BuildContext context, Novel book);
 typedef OpenConnector =
@@ -527,11 +529,13 @@ class SourceDetailActions extends StatefulWidget {
     required this.source,
     required this.book,
     required this.local,
+    required this.onReviews,
     required this.reduceMotion,
   });
   final ExtensionNovelRepository source;
   final Novel book;
   final LocalBookStore local;
+  final ValueChanged<OnlineReviewSource> onReviews;
   final bool reduceMotion;
   @override
   State<SourceDetailActions> createState() => _SourceDetailActionsState();
@@ -584,32 +588,187 @@ class _SourceDetailActionsState extends State<SourceDetailActions> {
   @override
   Widget build(BuildContext context) {
     final actions = widget.source.actionsFor(widget.book.id);
-    if (actions.isEmpty) return const SizedBox.shrink();
+    final community = widget.source.community(widget.book.id);
+    if (actions.isEmpty &&
+        community?.hasReviews != true &&
+        community?.hasFavorite != true)
+      return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(top: 24),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
+      child: SourceActionBar(
+        key: ValueKey(widget.book.id),
+        community: community,
+        onReviews: () => widget.onReviews(community!.reviews()),
+        reduceMotion: widget.reduceMotion,
+        extra: [
           for (final action in actions)
-            GlassTextButton(
+            BookSourceAction(
+              label: pending == action ? '处理中…' : action.label,
+              icon: action.epub
+                  ? CupertinoIcons.arrow_down_to_line
+                  : CupertinoIcons.globe,
               onPressed: pending == null ? () => _open(action) : null,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    action.epub
-                        ? CupertinoIcons.cloud_download
-                        : CupertinoIcons.link,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 6),
-                  AppText(pending == action ? '处理中…' : action.label),
-                ],
-              ),
             ),
         ],
       ),
     );
   }
+}
+
+class SourceActionBar extends StatefulWidget {
+  const SourceActionBar({
+    super.key,
+    required this.community,
+    required this.reduceMotion,
+    this.website,
+    this.showDownload = false,
+    this.busy = false,
+    this.onDownload,
+    this.onReviews,
+    this.extra = const [],
+  });
+  final SourceCommunity? community;
+  final bool reduceMotion, showDownload, busy;
+  final Uri? website;
+  final VoidCallback? onDownload, onReviews;
+  final List<Widget> extra;
+  @override
+  State<SourceActionBar> createState() => _SourceActionBarState();
+}
+
+class _SourceActionBarState extends State<SourceActionBar> {
+  String? _saved;
+  bool _working = false, _loaded = false;
+  int _revision = 0;
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  @override
+  void didUpdateWidget(SourceActionBar old) {
+    super.didUpdateWidget(old);
+    if (old.community?.hasFavorite != widget.community?.hasFavorite ||
+        old.community?.values['book'] != widget.community?.values['book'] ||
+        old.community?.values['current'] != widget.community?.values['current'])
+      _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final rev = ++_revision;
+    _loaded = false;
+    final api = widget.community;
+    if (api == null || !api.hasFavorite) return;
+    try {
+      final current = await api.favorite();
+      if (mounted && rev == _revision)
+        setState(() {
+          _saved = current;
+          _loaded = true;
+        });
+    } catch (_) {
+      if (mounted && rev == _revision)
+        showNovelFeedback(context, '读取收藏状态失败，点击收藏重试');
+    }
+  }
+
+  Future<void> _toggle() async {
+    if (_working) return;
+    final api = widget.community!;
+    setState(() => _working = true);
+    try {
+      if (!_loaded) {
+        await _refresh();
+        return;
+      }
+      String? next = _saved == null ? '1' : null;
+      if (api.grouped) {
+        final folders = await api.folders();
+        if (!mounted) return;
+        final selected = await showJellySheet<String>(
+          context: context,
+          reduceMotion: widget.reduceMotion,
+          maxHeight: MediaQuery.sizeOf(context).height * .68,
+          builder: (sheet) => ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.all(16),
+            children: [
+              const AppText('官网收藏夹'),
+              for (final folder in folders)
+                ListTile(
+                  title: AppText(folder.title),
+                  selected: _saved == folder.id,
+                  onTap: () => Navigator.pop(sheet, folder.id),
+                ),
+              if (_saved != null)
+                ListTile(
+                  title: const AppText('取消官网收藏'),
+                  onTap: () => Navigator.pop(sheet, ''),
+                ),
+            ],
+          ),
+        );
+        if (!mounted || selected == null) return;
+        next = selected.isEmpty ? null : selected;
+      }
+      await api.setFavorite(_saved, next);
+      if (mounted) setState(() => _saved = next);
+    } catch (_) {
+      if (mounted) showNovelFeedback(context, '官网收藏更新失败，请重试');
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  Future<void> _open() async {
+    try {
+      if (await launchUrl(
+        widget.website!,
+        mode: LaunchMode.externalApplication,
+      ))
+        return;
+    } catch (_) {}
+    if (mounted) showNovelFeedback(context, '无法打开官网');
+  }
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: 10,
+    runSpacing: 4,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      if (widget.community?.hasFavorite == true)
+        BookSourceAction(
+          icon: _saved == null
+              ? CupertinoIcons.bookmark
+              : CupertinoIcons.bookmark_fill,
+          label: _saved == null
+              ? '官网收藏'
+              : widget.community!.grouped
+              ? '管理官网收藏'
+              : '取消官网收藏',
+          onPressed: _working ? null : _toggle,
+        ),
+      if (widget.showDownload)
+        BookSourceAction(
+          icon: CupertinoIcons.arrow_down_to_line,
+          label: widget.busy ? '正在下载…' : '下载 EPUB',
+          onPressed: widget.onDownload,
+        ),
+      if (widget.website != null)
+        BookSourceAction(
+          icon: CupertinoIcons.globe,
+          label: '查看官网',
+          onPressed: _open,
+        ),
+      ...widget.extra,
+      if (widget.community?.hasReviews == true)
+        BookSourceAction(
+          icon: CupertinoIcons.text_bubble,
+          label: '评论',
+          onPressed: widget.onReviews,
+        ),
+    ],
+  );
 }

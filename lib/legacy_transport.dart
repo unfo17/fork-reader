@@ -1,5 +1,5 @@
 import 'dart:typed_data';
-import 'legacy_cover.dart';
+
 import 'source_extension_http.dart';
 
 /// Optional image-provider boundary for the public, local-reading build.
@@ -11,9 +11,6 @@ abstract final class LegacyTransport {
     String url, {
     bool cacheForViewing = true,
   }) {
-    final host = Uri.tryParse(url)?.host;
-    return host == 'novalpie.cc' || host == 'images.novelpia.com'
-        ? LegacyCover.novalPieImage(url)
-        : illustrationReader(url);
+    return illustrationReader(url);
   }
 }

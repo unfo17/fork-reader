@@ -1,13 +1,14 @@
+import 'archive_feature_ui.dart' show BookSourceAction;
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'source_extension_page.dart' show SourceActionBar;
 
 import 'app_ui.dart';
 import 'app_interactions.dart';
-import 'archive_feature_ui.dart' show BookSourceAction;
+
 import 'auto_novel_repository.dart';
 import 'catalog.dart';
 import 'local_books.dart';
@@ -40,7 +41,7 @@ typedef _EpubSelection = ({AutoNovelDownload file, bool read});
 
 class AutoNovelDownloadsState extends State<AutoNovelDownloads> {
   bool _busy = false;
-  bool _updatingFavorite = false;
+
   String? _failure;
 
   Future<void> openDownloads() async {
@@ -110,65 +111,6 @@ class AutoNovelDownloadsState extends State<AutoNovelDownloads> {
     }
   }
 
-  Future<void> _favorite() async {
-    final source = widget.source;
-    final id = widget.novel.id;
-    if (_updatingFavorite || source.session.account.value == null) return;
-    setState(() => _updatingFavorite = true);
-    try {
-      final folders = await source.favoriteFolders(wenku: source.isWenku(id));
-      if (!mounted) return;
-      final selected = await showJellySheet<String>(
-        context: context,
-        reduceMotion: widget.reduceMotion,
-        maxHeight: MediaQuery.sizeOf(context).height * .68,
-        builder: (sheet) => ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.all(16),
-          children: [
-            const AppText('机翻机器人收藏夹'),
-            for (final folder in folders)
-              ListTile(
-                title: AppText(folder.title),
-                selected: source.favoriteFolder(id) == folder.id,
-                onTap: () => Navigator.pop(sheet, folder.id),
-              ),
-            if (source.favoriteFolder(id) != null)
-              ListTile(
-                title: const AppText('取消官网收藏'),
-                onTap: () => Navigator.pop(sheet, ''),
-              ),
-          ],
-        ),
-      );
-      if (!mounted || selected == null) return;
-      await source.setFavorite(id, selected.isEmpty ? null : selected);
-    } catch (error) {
-      if (mounted) {
-        showNovelFeedback(
-          context,
-          error is FormatException ? error.message.toString() : '官网收藏更新失败，请重试',
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _updatingFavorite = false);
-    }
-  }
-
-  Future<void> _openWebsite() async {
-    try {
-      if (await launchUrl(
-        widget.source.sitePage(widget.novel.id),
-        mode: LaunchMode.externalApplication,
-      )) {
-        return;
-      }
-    } catch (_) {
-      // Show the same feedback when the system has no available browser.
-    }
-    if (mounted) showNovelFeedback(context, '无法打开浏览器');
-  }
-
   @override
   Widget build(BuildContext context) {
     final files = widget.source.downloads(widget.novel);
@@ -177,41 +119,16 @@ class AutoNovelDownloadsState extends State<AutoNovelDownloads> {
       children: [
         ValueListenableBuilder<String?>(
           valueListenable: widget.source.session.account,
-          builder: (context, account, _) {
-            final saved = widget.source.favoriteFolder(widget.novel.id) != null;
-            return Wrap(
-              spacing: 10,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                if (account != null)
-                  BookSourceAction(
-                    icon: saved
-                        ? CupertinoIcons.bookmark_fill
-                        : CupertinoIcons.bookmark,
-                    label: saved ? '管理官网收藏' : '官网收藏',
-                    onPressed: _updatingFavorite ? null : _favorite,
-                  ),
-                if (!widget.downloadInHeader && files.isNotEmpty)
-                  BookSourceAction(
-                    icon: CupertinoIcons.arrow_down_to_line,
-                    label: _busy ? '正在下载…' : '下载 EPUB',
-                    onPressed: _busy ? null : openDownloads,
-                  ),
-                BookSourceAction(
-                  icon: CupertinoIcons.globe,
-                  label: '查看官网',
-                  onPressed: _openWebsite,
-                ),
-                if (widget.onReviews != null)
-                  BookSourceAction(
-                    icon: CupertinoIcons.text_bubble,
-                    label: '评论',
-                    onPressed: widget.onReviews,
-                  ),
-              ],
-            );
-          },
+          builder: (context, name, _) => SourceActionBar(
+            key: ValueKey((widget.novel.id, name)),
+            community: widget.source.community(widget.novel.id),
+            website: widget.source.sitePage(widget.novel.id),
+            onReviews: widget.onReviews,
+            reduceMotion: widget.reduceMotion,
+            showDownload: !widget.downloadInHeader && files.isNotEmpty,
+            onDownload: _busy ? null : openDownloads,
+            busy: _busy,
+          ),
         ),
         if (_failure != null || files.isEmpty) ...[
           const SizedBox(height: 8),

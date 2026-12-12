@@ -61,7 +61,7 @@ class _NoveliaAccountPageState extends State<NoveliaAccountPage> {
   Future<void> _website() async {
     try {
       if (await launchUrl(
-        Uri.https('n.novelia.cc'),
+        widget.session.website,
         mode: LaunchMode.externalApplication,
       )) {
         return;

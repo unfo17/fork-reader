@@ -353,6 +353,7 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
                                 ),
                               ),
                               const SizedBox(width: 12),
+                              if ((widget.thread==null?widget.source?.canPublish:widget.source?.canReply)??true)
                               GlassTextButton(
                                 key: const ValueKey('review-compose'),
                                 compact: true,
