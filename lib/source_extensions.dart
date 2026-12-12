@@ -760,6 +760,22 @@ class ExtensionNovelRepository extends NovelRepository {
   final String id;
   final _chapters = <int, Map<int, Uri>>{};
   final _variables = <int, Map<String, Object>>{};
+  // Reuse the page already fetched for reading. Explicit refresh goes online.
+  final _reviewPages = <(Uri, String?), String>{};
+  Future<String> _readDocument(Uri address, String kind) async {
+    final key = (address, _owner.webAccountFor(id)?.account.value);
+    final raw = await _load(address);
+    if (_manifest.document['htmlReviews']?[kind] != null &&
+        raw.length <= 512 * 1024) {
+      _reviewPages.remove(key);
+      _reviewPages[key] = raw;
+      while (_reviewPages.length > 6) {
+        _reviewPages.remove(_reviewPages.keys.first);
+      }
+    }
+    return raw;
+  }
+
   final _remoteChapters = <int, Map<int, Object>>{};
   Object? chapterKey(int book, int id) => _remoteChapters[book]?[id];
   SourceCommunity? community(int book) {
@@ -807,7 +823,8 @@ class ExtensionNovelRepository extends NovelRepository {
                   : _chapters[book]?[chapter];
               if (uri == null) throw const FormatException('未找到当前章节地址');
               final document = html.parse(
-                await _load(sourceRelative(uri.toString(), manifest.base)),
+                _reviewPages.remove((uri, session?.account.value)) ??
+                    await _load(sourceRelative(uri.toString(), manifest.base)),
               );
               if (!identical(_owner.installedById(id), manifest))
                 throw const FormatException('请重新打开图书');
@@ -1183,7 +1200,7 @@ class ExtensionNovelRepository extends NovelRepository {
   Future<Novel> detail(Novel novel) async {
     final manifest = _manifest;
     final address = _bookAddress(novel.id, manifest);
-    final raw = await _load(address);
+    final raw = await _readDocument(address, 'reviews');
     final Map<String, dynamic> data;
     dom.Element? detailRoot;
     final Iterable<Map<String, dynamic>> rows;
@@ -1323,7 +1340,10 @@ class ExtensionNovelRepository extends NovelRepository {
       address = _chapters[novelId]?[chapter.id];
     }
     if (address == null) throw const FormatException('书源未找到此章节');
-    final raw = await _load(sourceRelative(address.toString(), manifest.base));
+    final raw = await _readDocument(
+      sourceRelative(address.toString(), manifest.base),
+      'chapterReviews',
+    );
     final List<String> paragraphs;
     if (manifest.format == 'json') {
       paragraphs = [
