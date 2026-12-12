@@ -229,7 +229,7 @@ class AutoNovelRepository extends NovelRepository {
           yield (name: source.name, options: choices);
           continue;
         }
-        choices[source.id] = source.name;
+        choices[source.id] = source.catalogLabel;
         for (final name in source.sections.keys) {
           final key = (id: source.id, section: name);
           if (_available(key)) choices[key] = name;
@@ -267,6 +267,19 @@ class AutoNovelRepository extends NovelRepository {
       }
     }
     return choices;
+  }
+
+  List<BookSearchField> get searchModes {
+    final source = selectedSource;
+    if (source != null && source.searchModes.isNotEmpty)
+      return source.searchModes;
+    return [
+      const BookSearchField('all', '综合', '搜索书名、作者或标签'),
+      if (source?.connector != null) ...[
+        BookSearchField.tags,
+        const BookSearchField('id', 'ID', '输入书籍 ID'),
+      ],
+    ];
   }
 
   Object get searchSource =>
@@ -361,6 +374,10 @@ class AutoNovelRepository extends NovelRepository {
     }
     final visible = [
       ...catalogues.map((value) => value.name),
+      for (final source in extensions.installed.where(
+        (s) => s.connector != null,
+      ))
+        '${source.id}:${source.version}',
       ...standaloneSources.map(
         (source) =>
             '${source.id}:${source.version}:${extensions.webAccountFor(source.id)?.account.value}',
@@ -431,19 +448,28 @@ class AutoNovelRepository extends NovelRepository {
   }
 
   bool isWenku(int id) => _keys[id]?.provider == 'wenku';
-  List<NovelSort> get sorts => [
-    NovelSort.lastUpdate,
-    if (selectedExtension == null &&
-        catalogue == AutoNovelCatalogue.novalPie) ...[
-      NovelSort.postDate,
-      NovelSort.allVisit,
-      NovelSort.goodNum,
-    ],
-    if (selectedExtension == null && catalogue == AutoNovelCatalogue.web) ...[
-      NovelSort.allVisit,
-      NovelSort.fullFlag,
-    ],
-  ];
+  List<SourceFilter> get discoveryFilters =>
+      selectedExtension?.filters[selectedSection] ?? const [];
+  List<NovelSort> get sorts {
+    final keys = selectedExtension == null ? catalogue.menu['sorts'] : null;
+    return [
+      NovelSort.lastUpdate,
+      if (selectedSource?.version == 4 && selectedExtension == null)
+        ...switch (catalogue.name) {
+          'web' => [NovelSort.allVisit, NovelSort.fullFlag],
+          'novalPie' => [
+            NovelSort.postDate,
+            NovelSort.allVisit,
+            NovelSort.goodNum,
+          ],
+          _ => <NovelSort>[],
+        },
+      if (keys is List)
+        for (final option in NovelSort.values)
+          if (option != NovelSort.lastUpdate && keys.contains(option.name))
+            option,
+    ];
+  }
 
   static int _fingerprint(String text) {
     final bytes = sha256.convert(utf8.encode(text)).bytes;
@@ -754,8 +780,10 @@ class AutoNovelRepository extends NovelRepository {
         query.trim(),
         page: page,
         section: collection ? selectedSection : null,
+        discovery: collection,
       );
     }
+    if (!sorts.contains(sort)) sort = NovelSort.lastUpdate;
     if (catalogue.isNovalPie && novalPie != null) {
       return novalPie!.browse(
         page,
@@ -839,7 +867,9 @@ class AutoNovelRepository extends NovelRepository {
     bool refresh = false,
   }) {
     if (selectedExtension != null)
-      return searchPage(query, page: page, refresh: refresh);
+      return extensions
+          .source(selectedExtension!.id)
+          .readPage(query.trim(), page: page, field: field);
     if (catalogue.isNovalPie && novalPie != null) {
       return novalPie!.browse(
         page,
@@ -891,7 +921,12 @@ class AutoNovelRepository extends NovelRepository {
     String author, {
     int page = 1,
     bool refresh = false,
-  }) => searchPage(author, page: page, refresh: refresh);
+  }) => searchFilteredPage(
+    author,
+    field: BookSearchField.author,
+    page: page,
+    refresh: refresh,
+  );
 
   @override
   Future<List<Novel>> list() async => (await browse()).items;

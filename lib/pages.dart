@@ -184,9 +184,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     _ => null,
   };
   late final _searchFeed = NovelFeedController(widget.repository, search: true)
-    ..searchField = _autoNovel == null
-        ? BookSearchField.title
-        : BookSearchField.all;
+    ..searchField = _autoNovel?.searchModes.first ?? BookSearchField.title;
   LocalBookStore? get _localBooks => widget.repository is OfflineNovelRepository
       ? (widget.repository as OfflineNovelRepository).local
       : null;
@@ -283,9 +281,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       feed: _catalog,
       onOpenConnectorCatalogue: _openConnectorCatalogue,
       onSourceChanged: () {
-        if (_autoNovel?.selectedExtension != null) {
-          _searchFeed.searchField = BookSearchField.all;
-        }
+        if (_autoNovel case final source?) _syncSearchMode(source);
         _searchStarted = false;
         unawaited(_searchFeed.reloadSource(load: false));
       },
@@ -387,14 +383,20 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     _searchFeed.setBlockedTags(widget.state.blockedTags);
   }
 
+  void _syncSearchMode(AutoNovelRepository source) {
+    final modes = source.searchModes;
+    _searchFeed.searchField = modes.where((mode) => mode == _searchFeed.searchField).firstOrNull ?? modes.first;
+  }
+
   void _onlineAccountChanged() {
     final source = _autoNovel;
     if (source == null) return;
     final available = source.hasBrowsableSources;
-    if (source.selectedExtension != null) _searchFeed.searchField = BookSearchField.all;
+    _syncSearchMode(source);
     _catalogStarted = available && _tab == 0 && _navigation.tabs.contains(0);
     _searchStarted = available && _searchOpen && _searchScope == 0;
     if (!available && _searchOpen && _searchScope == 0) _closeSearch();
+    if (mounted && _searchMounted && _searchScope == 0) setState(() {});
     unawaited(_catalog.reloadSource(load: _catalogStarted));
     unawaited(_searchFeed.reloadSource(load: _searchStarted));
   }
@@ -425,6 +427,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     }
     if (_searchOpen) _closeSearch();
     source.catalogue = catalogue;
+    _syncSearchMode(source);
     _catalogStarted = true;
     _searchStarted = false;
     unawaited(_catalog.reloadSource());
@@ -499,6 +502,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   void _openSearch() {
     _searchFocus.canRequestFocus = true;
     _searchScope = _tab;
+    if (_searchScope == 0 && _autoNovel != null) _syncSearchMode(_autoNovel!);
     final feed = _activeSearch;
     _searchText.value = TextEditingValue(
       text: feed.query,
@@ -1019,13 +1023,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
           inputKey: const ValueKey('expanded-search-input'),
           embedded: true,
           showLeading: false,
-          hint: _searchScope == 0 && _autoNovel != null
-              ? switch (_activeSearch.searchField) {
-                  BookSearchField.id => '来源/书号或文库 ID',
-                  BookSearchField.all => '搜索书名、作者或标签',
-                  final field => field.hint,
-                }
-              : _activeSearch.searchField.hint,
+          hint: _activeSearch.searchField.hint,
           controller: _searchText,
           focusNode: _searchFocus,
           onSubmitted: (query) {
@@ -1058,33 +1056,41 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     ],
   );
 
-  bool get _showSearchTabs =>
-      _searchScope != 0 || _autoNovel?.selectedExtension == null;
+  List<BookSearchField> get _visibleFields => _searchScope == 0 && _autoNovel != null
+      ? _autoNovel!.searchModes
+      : const [BookSearchField.title, BookSearchField.author, BookSearchField.tags, BookSearchField.id];
+  bool get _showSearchTabs => _visibleFields.length > 1;
 
   double _searchTabsHeight(BuildContext context) => !_showSearchTabs ? 0 :
       math.max(48, MediaQuery.textScalerOf(context).scale(14) * 1.4 + 12) + 16;
 
-  Widget _searchTabs(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 4, bottom: 4),
-    child: AppControls.segments<BookSearchField>(
+  Widget _searchTabs(BuildContext context) {
+    final fields = _visibleFields;
+    final online = _searchScope == 0 && _autoNovel != null;
+    String label(BookSearchField field) => !online && field == BookSearchField.id ? 'ID' : field.label;
+    final tabs = AppControls.segments<BookSearchField>(
       context,
       key: const ValueKey('home-search-tabs'),
       groupValue: _activeSearch.searchField,
-      children: {
-        if (_searchScope == 0 && _autoNovel != null)
-          BookSearchField.all: Text(appText(context, '综合'))
-        else ...{
-          BookSearchField.title: Text(appText(context, '书名')),
-          BookSearchField.author: Text(appText(context, '作者')),
-        },
-        BookSearchField.tags: Text(appText(context, '标签')),
-        BookSearchField.id: Text(appText(context, 'ID')),
-      },
+      children: {for (final field in fields) field: Text(appText(context, label(field)))},
       onValueChanged: (field) {
         if (field != null) _selectSearchField(field);
       },
-    ),
-  );
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: LayoutBuilder(builder: (context, constraints) {
+        final length = fields.map((f) => label(f).runes.length).reduce(math.max);
+        final width = fields.length.toDouble() * math.max(60.0, MediaQuery.textScalerOf(context).scale(14) * length + 24);
+        if (width <= constraints.maxWidth) return tabs;
+        return SingleChildScrollView(
+          key: ValueKey(fields.map((f) => f.name).join(',')),
+          scrollDirection: Axis.horizontal,
+          child: SizedBox(width: width, child: tabs),
+        );
+      }),
+    );
+  }
 
   Future<void> _selectSearchField(BookSearchField field) async {
     if (_activeSearch.searchField == field) return;
@@ -1112,9 +1118,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     );
     if (!mounted || selected == null || selected == source.searchSource ||
         !source.selectDiscoverySource(selected)) return;
-    if (source.selectedExtension != null) {
-      _searchFeed.searchField = BookSearchField.all;
-    }
+    _syncSearchMode(source);
     _catalogStarted = false;
     _searchStarted = true;
     setState(() {});
@@ -1578,7 +1582,7 @@ class DiscoverPage extends StatelessWidget {
 
   String get _lowerCategory =>
       _autoNovel?.selectedSection ??
-      _autoNovel?.selectedExtension?.name ??
+      _autoNovel?.selectedExtension?.catalogLabel ??
       _autoNovel?.catalogue.label ??
       categoryTitle ??
       feed?.publication?.name ??
@@ -1604,6 +1608,8 @@ class DiscoverPage extends StatelessWidget {
             : () => _chooseSort(context),
         onFilter: onChooseCategory != null
             ? () => onChooseCategory!(context)
+            : _autoNovel != null && _autoNovel!.discoveryFilters.isNotEmpty
+            ? () => _sourceFilters(context, _autoNovel!)
             : _autoNovel != null && _autoNovel!.selectedExtension == null &&
                   !_autoNovel!.catalogue.isNovalPie &&
                   _autoNovel!.catalogue != AutoNovelCatalogue.web
@@ -1614,6 +1620,45 @@ class DiscoverPage extends StatelessWidget {
         onView: () => _chooseView(context),
         loading: feed?.loading == true && feed?.hasLoaded != true,
       );
+
+  Future<void> _sourceFilters(BuildContext context, AutoNovelRepository source) async {
+    final filters = source.discoveryFilters;
+    final selected = await showJellySheet<Map<String, String>>(
+      context: context,
+      reduceMotion: state.reduceMotion,
+      maxHeight: MediaQuery.sizeOf(context).height * .7,
+      builder: (sheet) {
+        final values = {for (final filter in filters) filter.parameter: filter.selected};
+        return StatefulBuilder(builder: (context, update) => SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            for (final filter in filters)
+              GlassChoiceGroup<String>(
+                name: 'source-filter-${filter.parameter}',
+                label: filter.name,
+                value: values[filter.parameter]!,
+                options: filter.options,
+                onChanged: (value) => update(() => values[filter.parameter] = value),
+              ),
+            GlassTextButton(
+              onPressed: () => Navigator.pop(sheet, values),
+              child: const AppText('应用筛选'),
+            ),
+            GlassTextButton(
+              onPressed: () => Navigator.pop(sheet, <String, String>{}),
+              child: const AppText('更多筛选'),
+            ),
+          ]),
+        ));
+      },
+    );
+    if (!context.mounted || selected == null || !identical(filters, source.discoveryFilters)) return;
+    if (selected.isEmpty) return _chooseSort(context);
+    for (final filter in filters) {
+      filter.selected = selected[filter.parameter]!;
+    }
+    await feed!.reloadSource();
+  }
 
   Future<void> _chooseSource(
     BuildContext context,

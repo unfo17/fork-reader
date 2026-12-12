@@ -100,6 +100,24 @@ class SourceExtensionIndex {
   final List<SourceExtensionEntry> entries;
 }
 
+class SourceFilter {
+  SourceFilter(Map<String, dynamic> raw)
+    : name = _text(raw['name'], 48),
+      parameter = _text(raw['parameter'], 64) {
+    if (!RegExp(r'^[A-Za-z][A-Za-z0-9_.-]*$').hasMatch(parameter))
+      throw const FormatException('筛选参数无效');
+    for (final option in _object(raw['options']).entries) {
+      options[_text(option.key, 128)] = _text(option.value, 64);
+    }
+    if (options.isEmpty || options.length > 64)
+      throw const FormatException('筛选选项数量无效');
+    selected = options.keys.first;
+  }
+  final String name, parameter;
+  final options = <String, String>{};
+  late String selected;
+}
+
 class InstalledSourceExtension {
   InstalledSourceExtension(
     this.index,
@@ -120,6 +138,28 @@ class InstalledSourceExtension {
     if (value['schema'] != 1 ||
         !const {'json', 'html', 'connector'}.contains(format)) {
       throw const FormatException('书源描述格式不兼容');
+    }
+    if (value['catalogLabel'] != null) _text(value['catalogLabel'], 48);
+    if (value['searchModes'] != null) {
+      for (final raw in _items(value['searchModes'], 24)) {
+        final mode = _object(raw);
+        final id = _text(mode['id'], 48);
+        if (!RegExp(r'^[a-zA-Z][a-zA-Z0-9_-]*$').hasMatch(id) ||
+            searchModes.any((f) => f.name == id))
+          throw const FormatException('搜索方式编号无效或重复');
+        final label = _text(mode['name'], 24);
+        searchModes.add(
+          BookSearchField(id, label, _text(mode['hint'] ?? '搜索$label', 100)),
+        );
+        if (mode['path'] != null) {
+          final path = _text(mode['path']);
+          if (!path.contains('{query}'))
+            throw const FormatException('搜索路径缺少关键词');
+          sourceRelative(path.replaceAll('{query}', 'test'), base);
+          searchPaths[id] = path;
+        }
+      }
+      if (searchModes.isEmpty) throw const FormatException('请至少声明一种搜索方式');
     }
     SourceCommunity.validate(value['community']);
     SourceCommunity.validate(value['volumeCommunity']);
@@ -175,6 +215,18 @@ class InstalledSourceExtension {
       }
       return;
     }
+    void parseFilters(String? section, Object? rules) {
+      if (rules == null) return;
+      final list = filters[section] = <SourceFilter>[];
+      for (final raw in _items(rules, 12)) {
+        final filter = SourceFilter(_object(raw));
+        if (list.any((existing) => existing.parameter == filter.parameter))
+          throw const FormatException('筛选参数重复');
+        list.add(filter);
+      }
+    }
+
+    parseFilters(null, value['filters']);
     sourceRelative(catalog, base);
     if (format == 'html') {
       for (final field in [
@@ -221,13 +273,14 @@ class InstalledSourceExtension {
         final title = _text(section['name'], 48);
         final path = _text(section['path']);
         sourceRelative(path.replaceAll('{page}', '1'), base);
-        if (sections.containsKey(title) || title == name)
+        if (sections.containsKey(title) || title == catalogLabel)
           throw const FormatException('书源栏目重名');
         if (section['requiresLogin'] != null &&
             section['requiresLogin'] is! bool)
           throw const FormatException('栏目登录设置无效');
         if (section['requiresLogin'] == true && webAccount == null)
           throw const FormatException('登录栏目需要声明账户');
+        parseFilters(title, section['filters']);
         sections[title] = (
           path: path,
           requiresLogin: section['requiresLogin'] == true,
@@ -288,6 +341,7 @@ class InstalledSourceExtension {
           'page': '1',
           'page0': '0',
           'query': 'example',
+          'field': 'all',
           'mode': 'search',
         });
       }
@@ -306,6 +360,10 @@ class InstalledSourceExtension {
   final String id, name, format, catalog;
   final int version;
   final ReadingSourceConnector? connector;
+  final filters = <String?, List<SourceFilter>>{};
+  final searchModes = <BookSearchField>[];
+  final searchPaths = <String, String>{};
+  String get catalogLabel => document['catalogLabel'] ?? name;
   final sections = <String, ({String path, bool requiresLogin})>{};
   final actions = <String, ({String field, bool epub})>{};
   final projections = <String, SourceProjection>{};
@@ -464,7 +522,7 @@ class SourceExtensions extends ChangeNotifier {
   /// those installs once without changing which accounts were enabled.
   Future<void> upgradeLegacyConnectors() async {
     final legacy = installed
-        .where((source) => source.connector != null && source.version < 4)
+        .where((source) => source.connector != null && source.version < 5)
         .toList();
     final url = Uri.parse(readingSourcesIndex);
     if (legacy.isEmpty || !_indexes.contains(url)) return;
@@ -879,9 +937,17 @@ class ExtensionNovelRepository extends NovelRepository {
     String query, {
     int page = 1,
     String? section,
+    BookSearchField field = BookSearchField.all,
+    bool discovery = false,
   }) async {
     final manifest = _manifest;
-    final search = manifest.document['search'] as String?;
+    final selected =
+        manifest.searchModes.where((m) => m == field).firstOrNull ??
+        manifest.searchModes.firstOrNull ??
+        field;
+    final search =
+        manifest.searchPaths[selected.name] ??
+        manifest.document['search'] as String?;
     final useSearch = search != null && query.isNotEmpty;
     final group = section == null ? null : manifest.sections[section];
     if (section != null && group == null)
@@ -902,6 +968,7 @@ class ExtensionNovelRepository extends NovelRepository {
     final address = sourceRelative(
       template
           .replaceAll('{page}', '$page')
+          .replaceAll('{field}', selected.name)
           .replaceAll('{query}', Uri.encodeComponent(query)),
       manifest.base,
     );
@@ -915,18 +982,28 @@ class ExtensionNovelRepository extends NovelRepository {
                 'page0': '${page - 1}',
                 'query': query,
                 'mode': useSearch ? 'search' : 'browse',
+                'field': selected.name,
               }),
             },
           )
         : address;
-    final content = await _load(request);
+    final filters = discovery ? manifest.filters[section] : null;
+    final target = filters == null || filters.isEmpty
+        ? request
+        : request.replace(
+            queryParameters: {
+              ...request.queryParametersAll,
+              for (final filter in filters) filter.parameter: filter.selected,
+            },
+          );
+    final content = await _load(target);
     final rows = manifest.format == 'json'
         ? _items(
             _read(jsonDecode(content), manifest.fields['books'] ?? 'books'),
             1000,
           ).map((item) => _mapRow(item, 'book'))
         : _htmlBooks(content, manifest.selectors);
-    final pattern = BookSearch(query);
+    final pattern = BookSearch(query, field: selected);
     final books = <int, Novel>{};
     for (final row in rows) {
       final bookAddress = manifest.document['methods']?['detail'] != null
