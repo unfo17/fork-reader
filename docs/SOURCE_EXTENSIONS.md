@@ -51,10 +51,14 @@
 }
 ```
 
-`books` 匹配列表条目，`bookLink` 在条目内提取标题与链接。`chapters` 匹配目录行，`chapterLink` 在行内定位章节链接。若目录选择器直接匹配链接，应用会直接读取该链接。`content` 匹配正文容器。填写 `search` 后，`{query}` 会自动编码为搜索关键词。省略 `search` 时在当前书源列表中搜索。正文提取段落文字。可填写 `selectors.title` 指定详情页书名，省略时优先读取 `h1`。当正文使用 `<br>` 分段时，可设置 `preserveLineBreaks: true`。
+`books` 匹配列表条目，`bookLink` 在条目内提取标题与链接。`chapters` 匹配目录行，`chapterLink` 在行内定位章节链接。若目录选择器直接匹配链接，应用会直接读取该链接。`content` 匹配正文容器。填写 `search` 后，`{query}` 会自动编码为搜索关键词。省略 `search` 时在当前书源列表中搜索。正文提取段落文字。可填写 `selectors.title` 指定详情页书名，省略时优先读取 `h1`。当正文使用 `<br>` 分段时，可设置 `preserveLineBreaks: true`。开启 `includeImages` 可提取正文图片，开启 `allowExternalCovers` 可加载站外公开 HTTPS 封面。
 
 ## 发布与兼容
 
 - 仓库索引及描述文件必须使用同一 HTTPS 站点。书源可通过 `baseUrl` 声明另一个 HTTPS 站点，安装前会显示该域名。目录、书籍、正文和封面应保持在此站点。
 - 第一版支持公开的 JSON 接口和静态 HTML，适合自建站点及有权限使用的图书接口。插件使用声明式配置，兼容描述格式由 Reading 的 `schema` 字段标识。
 - 保持书源 ID 和书籍、章节地址稳定，可继续使用已保存的阅读位置。第三方书源的界面与系统更新相互独立。
+
+### 官网账户
+
+Reading 官方仓库的 HTML 扩展可声明 `webAccount`。其中 `login`、`profile`、`logout` 为同源路径，`account` 是个人资料页中用户名的 CSS 选择器。未登录时此元素应为空。Android 和 iOS 通过官网 WebView 登录，账户管理保存显示名称，已登录的书目和正文请求使用网站会话。未声明此字段的 HTML 扩展仍可直接在发现页使用。

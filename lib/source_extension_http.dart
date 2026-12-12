@@ -70,10 +70,11 @@ Future<Uint8List> fetchSourceBytes(Uri url, int byteLimit) async {
   sourceHttps(url.toString());
   const timeout = Duration(seconds: 10);
   final client = HttpClient()..connectionTimeout = timeout;
-  // This fixed GitHub repository can use the system's VPN/proxy DNS. Fake-IP
+  // Only vetted HTTPS origins can use the system's VPN/proxy DNS. Fake-IP
   // DNS answers otherwise look like private addresses before TLS starts.
   final readingRepository = _readingRepositoryFile(url);
-  if (!readingRepository) {
+  const websiteHosts = {'www.esjzone.one', 'img.ketiv.net'};
+  if (!readingRepository && !websiteHosts.contains(url.host)) {
     client.findProxy = (_) => 'DIRECT';
     client.connectionFactory = (uri, proxyHost, proxyPort) async {
       if (uri.origin != url.origin || proxyHost != null) {

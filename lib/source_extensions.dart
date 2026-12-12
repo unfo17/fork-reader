@@ -12,6 +12,7 @@ import 'catalog.dart';
 import 'reader_rich_content.dart';
 import 'source_driver.dart';
 import 'source_extension_http.dart';
+import 'source_web_account.dart';
 
 export 'source_extension_http.dart' show readingSourcesIndex;
 
@@ -166,9 +167,20 @@ class InstalledSourceExtension {
       for (final field in ['title', 'author', 'cover', 'summary']) {
         if (selectors[field] != null) _text(selectors[field], 256);
       }
-      if (value['preserveLineBreaks'] != null &&
-          value['preserveLineBreaks'] is! bool) {
-        throw const FormatException('书源的正文换行设置无效');
+      for (final field in [
+        'preserveLineBreaks',
+        'includeImages',
+        'allowExternalCovers',
+      ]) {
+        if (value[field] != null && value[field] is! bool) {
+          throw FormatException('书源的 $field 设置无效');
+        }
+      }
+      if (value['webAccount'] != null) {
+        if (index.toString() != readingSourcesIndex) {
+          throw const FormatException('网页登录扩展请从 Reading 书源仓库安装');
+        }
+        webAccount = SourceWebAccountSpec(base, _object(value['webAccount']));
       }
     }
     if (value['search'] case final String path) {
@@ -186,6 +198,7 @@ class InstalledSourceExtension {
   final int version;
   final ReadingSourceConnector? connector;
   SourceDriver? driver;
+  SourceWebAccountSpec? webAccount;
   final Map<String, dynamic> document;
   Set<String> get catalogues => _items(
     document['catalogues'],
@@ -248,6 +261,7 @@ class SourceExtensions extends ChangeNotifier {
   final _installed = <String, InstalledSourceExtension>{};
   final _references = <int, (String, String)>{};
   final _sources = <String, ExtensionNovelRepository>{};
+  final _webAccounts = <String, SourceWebAccount>{};
   Future<void> _writes = Future.value();
   Future<void>? _checkingUpdates;
 
@@ -298,6 +312,20 @@ class SourceExtensions extends ChangeNotifier {
   }
 
   InstalledSourceExtension? installedById(String id) => _installed[id];
+
+  SourceWebAccount? webAccountFor(String id) {
+    final spec = _installed[id]?.webAccount;
+    if (!SourceWebAccount.supported || spec == null) return null;
+    return _webAccounts.putIfAbsent(
+      id,
+      () => SourceWebAccount(spec, _preferences, id),
+    );
+  }
+
+  Future<void> restoreWebAccounts() => Future.wait([
+    for (final source in installed)
+      if (webAccountFor(source.id) case final account?) account.restore(),
+  ]);
   InstalledSourceExtension? managed(ReadingSourceConnector connector) {
     final source = _installed[connector.id];
     return source?.connector == connector && source?.driver != null
@@ -445,6 +473,7 @@ class SourceExtensions extends ChangeNotifier {
     );
     _installed[source.id] = source;
     _sources.remove(source.id);
+    _webAccounts.remove(source.id);
     notifyListeners();
   });
 
@@ -456,6 +485,7 @@ class SourceExtensions extends ChangeNotifier {
     );
     _installed.remove(id);
     _sources.remove(id);
+    _webAccounts.remove(id);
     notifyListeners();
   });
 
@@ -509,8 +539,13 @@ class ExtensionNovelRepository extends NovelRepository {
 
   InstalledSourceExtension get _manifest =>
       _owner.installedById(id) ?? (throw const FormatException('请重新安装此书源'));
-  Future<String> _load(Uri uri) async =>
-      utf8.decode(await _owner._fetch(uri, _contentLimit));
+  Future<String> _load(Uri uri) async {
+    final account = _owner.webAccountFor(id);
+    return account?.account.value == null
+        ? utf8.decode(await _owner._fetch(uri, _contentLimit))
+        : account!.load(uri, _contentLimit);
+  }
+
   String? _optional(Object? value, [int limit = 4096]) =>
       value == null || value == '' ? null : _text(value, limit);
 
@@ -528,14 +563,23 @@ class ExtensionNovelRepository extends NovelRepository {
       genre: _optional(data['genre'], 256) ?? manifest.name,
       summary: _optional(data['summary']) ?? '',
       isComplete: data['complete'] == true,
-      coverUrl: cover == null ? null : _asset(cover, address),
+      coverUrl: cover == null
+          ? null
+          : _asset(
+              cover,
+              address,
+              allowExternal: manifest.document['allowExternalCovers'] == true,
+            ),
       colors: const [Color(0xff4d6457), Color(0xff252d30)],
     );
   }
 
-  String? _asset(String address, Uri base) {
+  String? _asset(String address, Uri base, {bool allowExternal = false}) {
     try {
-      return sourceRelative(address, base).toString();
+      return (allowExternal
+              ? sourceHttps(address, relativeTo: base)
+              : sourceRelative(address, base))
+          .toString();
     } on FormatException {
       return null;
     }
@@ -561,17 +605,41 @@ class ExtensionNovelRepository extends NovelRepository {
 
   static final _htmlWhitespace = RegExp(r'[\t\r\n\f ]+');
 
-  List<String> _htmlLines(dom.Element element) {
+  List<String> _htmlLines(
+    dom.Element element,
+    Uri address, {
+    required bool keepBreaks,
+    required bool images,
+  }) {
     final text = StringBuffer();
     void append(dom.Node node) {
       if (node is dom.Text) {
         text.write(node.data.replaceAll(_htmlWhitespace, ' '));
-      } else if (node is dom.Element && node.localName == 'br') {
+      } else if (keepBreaks && node is dom.Element && node.localName == 'br') {
         text.writeln();
+      } else if (images && node is dom.Element && node.localName == 'img') {
+        final raw = node.attributes['data-src'] ?? node.attributes['src'];
+        final image = raw == null
+            ? null
+            : _asset(raw, address, allowExternal: true);
+        if (image != null) text.writeln('\n<!--image-->$image<!--image-->');
       } else {
+        final block =
+            node is dom.Element &&
+            const {
+              'p',
+              'div',
+              'section',
+              'li',
+              'blockquote',
+              'h2',
+              'h3',
+            }.contains(node.localName);
+        if (block) text.writeln();
         for (final child in node.nodes) {
           append(child);
         }
+        if (block) text.writeln();
       }
     }
 
@@ -768,11 +836,14 @@ class ExtensionNovelRepository extends NovelRepository {
         item.remove();
       }
       final keepBreaks = manifest.document['preserveLineBreaks'] == true;
+      final images = manifest.document['includeImages'] == true;
       final blocks = content.querySelectorAll('p, h2, h3, blockquote');
-      paragraphs = (blocks.isEmpty ? [content] : blocks)
-          .expand(
-            (element) => keepBreaks ? _htmlLines(element) : [element.text],
-          )
+      final lines = keepBreaks || images
+          ? _htmlLines(content, address, keepBreaks: keepBreaks, images: images)
+          : (blocks.isEmpty ? [content] : blocks).map(
+              (element) => element.text,
+            );
+      paragraphs = lines
           .map((text) => text.trim())
           .where((text) => text.isNotEmpty)
           .toList();

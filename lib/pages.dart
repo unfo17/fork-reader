@@ -282,6 +282,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       feed: _catalog,
       onOpenConnectorCatalogue: _openConnectorCatalogue,
       onSourceChanged: () {
+        if (_autoNovel?.selectedExtension != null) {
+          _searchFeed.searchField = BookSearchField.all;
+        }
         _searchStarted = false;
         unawaited(_searchFeed.reloadSource(load: false));
       },
@@ -367,7 +370,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
 
   void _ensureCatalog() {
     if (_tab != 0 || !_visibleTabs.contains(0)) return;
-    if (_autoNovel case final source? when source.catalogues.isEmpty) return;
+    if (_autoNovel case final source? when !source.hasBrowsableSources) return;
     if (!_catalogStarted) {
       _catalogStarted = true;
       _catalog.loadInitial();
@@ -386,10 +389,11 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   void _onlineAccountChanged() {
     final source = _autoNovel;
     if (source == null) return;
-    final builtIn = source.catalogues.isNotEmpty;
-    _catalogStarted = builtIn && _tab == 0 && _navigation.tabs.contains(0);
-    _searchStarted = builtIn && _searchOpen && _searchScope == 0;
-    if (!builtIn && _searchOpen && _searchScope == 0) _closeSearch();
+    final available = source.hasBrowsableSources;
+    if (source.selectedExtension != null) _searchFeed.searchField = BookSearchField.all;
+    _catalogStarted = available && _tab == 0 && _navigation.tabs.contains(0);
+    _searchStarted = available && _searchOpen && _searchScope == 0;
+    if (!available && _searchOpen && _searchScope == 0) _closeSearch();
     unawaited(_catalog.reloadSource(load: _catalogStarted));
     unawaited(_searchFeed.reloadSource(load: _searchStarted));
   }
@@ -403,7 +407,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     }
     final session = source.novalPieSession;
     if (session == null || !await session.restore() || !mounted ||
-        !source.catalogue.isNovalPie) {
+        (source.selectedExtension != null || !source.catalogue.isNovalPie)) {
       return;
     }
     if (_tab == 0 && _catalog.error != null) unawaited(_catalog.retry());
@@ -1028,14 +1032,14 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
           },
         ),
       ),
-      if (_autoNovel case final source? when _searchScope == 0 && source.hasNovelia)
+      if (_autoNovel case final source? when _searchScope == 0 && source.searchSources.length > 1)
         SizedBox(
           width: 44,
           height: 44,
           child: ArchiveIconButton(
             key: const ValueKey('online-search-source'),
             icon: const ArchiveIcon(CupertinoIcons.globe, size: 19),
-            tooltip: '搜索书源 · ${_searchCatalogue(source).label}',
+            tooltip: '搜索书源 · ${source.searchSources[source.searchSource] ?? '搜索书源'}',
             onPressed: () => _chooseSearchSource(source),
           ),
         ),
@@ -1085,39 +1089,27 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     await pending;
   }
 
-  AutoNovelCatalogue _searchCatalogue(AutoNovelRepository source) =>
-      source.catalogue.isNovalPie
-      ? AutoNovelCatalogue.novalPie
-      : source.catalogue.isWeb
-      ? AutoNovelCatalogue.web
-      : AutoNovelCatalogue.wenku;
-
   Future<void> _chooseSearchSource(AutoNovelRepository source) async {
     _dismissSearchKeyboard();
-    final selected = await showJellySheet<AutoNovelCatalogue>(
+    final selected = await showJellySheet<Object>(
       context: context,
       reduceMotion: _reduceMotion,
       builder: (sheet) => Padding(
         padding: const EdgeInsets.all(24),
-        child: GlassChoiceGroup<AutoNovelCatalogue>(
+        child: GlassChoiceGroup<Object>(
           name: 'online-search-source',
           label: '搜索书源',
-          value: _searchCatalogue(source),
-          options: {
-            if (source.hasNovelia) ...{
-              AutoNovelCatalogue.web: '机翻机器人 · 网络小说',
-              AutoNovelCatalogue.wenku: '机翻机器人 · 文库小说',
-            },
-            if (source.hasNovalPie) AutoNovelCatalogue.novalPie: 'NovalPie',
-          },
-          onChanged: (catalogue) => Navigator.pop(sheet, catalogue),
+          value: source.searchSource,
+          options: source.searchSources,
+          onChanged: (entry) => Navigator.pop(sheet, entry),
         ),
       ),
     );
-    if (!mounted || selected == null || selected == _searchCatalogue(source)) {
-      return;
+    if (!mounted || selected == null || selected == source.searchSource ||
+        !source.selectDiscoverySource(selected)) return;
+    if (source.selectedExtension != null) {
+      _searchFeed.searchField = BookSearchField.all;
     }
-    source.catalogue = selected;
     _catalogStarted = false;
     _searchStarted = true;
     setState(() {});
@@ -1220,13 +1212,13 @@ class DiscoverPage extends StatelessWidget {
     children: [
       Expanded(
         child: switch (_autoNovel) {
-          final source? => ValueListenableBuilder<AutoNovelCatalogue>(
-            valueListenable: source.catalogueChanges,
-            builder: (context, catalogue, _) => ArchiveMasthead(
+          final source? => ListenableBuilder(
+            listenable: Listenable.merge([source.catalogueChanges, source.discoveryAccount]),
+            builder: (context, _) => ArchiveMasthead(
               title: appDisplayName,
-              code: source.catalogues.isEmpty
-                  ? '书源扩展'
-                  : catalogue.isNovalPie ? 'NOVALPIE' : 'AUTO NOVEL / 机翻机器人',
+              code: source.selectedExtension?.name ??
+                  (!source.hasBrowsableSources ? '书源扩展' :
+                  source.catalogue.isNovalPie ? 'NOVALPIE' : 'AUTO NOVEL / 机翻机器人'),
               brand: true,
             ),
           ),
@@ -1243,7 +1235,7 @@ class DiscoverPage extends StatelessWidget {
           label: '书源扩展',
           onPressed: () => openExtensions(context),
         ),
-      if (_autoNovel?.catalogues.isNotEmpty != false)
+      if (_autoNovel?.hasBrowsableSources != false)
         GlassIconButton(
           icon: CupertinoIcons.search,
           label: '搜索',
@@ -1267,7 +1259,7 @@ class DiscoverPage extends StatelessWidget {
   );
 
   Widget _buildContent(BuildContext context, List<Novel> books) {
-    if (_autoNovel case final source? when source.catalogues.isEmpty) {
+    if (_autoNovel case final source? when !source.hasBrowsableSources) {
       return GlassHeaderLayout(
         showHeader: showHeader,
         header: buildHeader(context),
@@ -1499,6 +1491,7 @@ class DiscoverPage extends StatelessWidget {
                                   : _autoNovel?.catalogue.rankProvider != null
                                   ? '官网暂未返回此榜单的数据，可切换周期重试'
                                   : _autoNovel?.catalogue.isFavorites == true ||
+                                        _autoNovel?.selectedExtension == null &&
                                         _autoNovel?.catalogue == AutoNovelCatalogue.novalPieFavorites
                                   ? '此收藏夹暂无书籍'
                                   : '暂无书籍',
@@ -1585,6 +1578,7 @@ class DiscoverPage extends StatelessWidget {
   }
 
   String get _lowerCategory =>
+      _autoNovel?.selectedExtension?.name ??
       _autoNovel?.catalogue.label ??
       categoryTitle ??
       feed?.publication?.name ??
@@ -1610,7 +1604,8 @@ class DiscoverPage extends StatelessWidget {
             : () => _chooseSort(context),
         onFilter: onChooseCategory != null
             ? () => onChooseCategory!(context)
-            : _autoNovel != null && !_autoNovel!.catalogue.isNovalPie &&
+            : _autoNovel != null && _autoNovel!.selectedExtension == null &&
+                  !_autoNovel!.catalogue.isNovalPie &&
                   _autoNovel!.catalogue != AutoNovelCatalogue.web
             ? () => _chooseCatalogueOptions(context, _autoNovel!, _autoNovel!.catalogue)
             : feed == null
@@ -1624,8 +1619,25 @@ class DiscoverPage extends StatelessWidget {
     BuildContext context,
     AutoNovelRepository source,
   ) async {
-    final catalogues = source.catalogues.toList();
-    final selected = await showJellySheet<AutoNovelCatalogue>(
+    final loggedOut = {
+      if (source.connectorInstalled(ReadingSourceConnector.novelia) && !source.hasNovelia)
+        AutoNovelCatalogue.web: source.extensions.managed(ReadingSourceConnector.novelia)!,
+      if (source.connectorInstalled(ReadingSourceConnector.novalPie) && !source.hasNovalPie)
+        AutoNovelCatalogue.novalPie: source.extensions.managed(ReadingSourceConnector.novalPie)!,
+    };
+    final groups = <String, Map<Object, String>>{
+      for (final (site, pie) in [('机翻机器人', false), ('NovalPie', true)])
+        site: {
+          for (final type in source.catalogues)
+            if (type.isNovalPie == pie) type: type.label,
+          for (final item in loggedOut.entries)
+            if (item.key.isNovalPie == pie) item.key: '登录',
+        },
+      '扩展书源': {
+        for (final entry in source.standaloneSources) entry.id: entry.name,
+      },
+    };
+    final selected = await showJellySheet<Object>(
       context: context,
       reduceMotion: state.reduceMotion,
       maxHeight: MediaQuery.sizeOf(context).height * .7,
@@ -1634,32 +1646,33 @@ class DiscoverPage extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const AppText(
-              '在线书源',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-            ),
-            for (final (site, isNovalPie) in [
-              ('机翻机器人', false),
-              ('NovalPie', true),
-            ])
-              if (catalogues.any((type) => type.isNovalPie == isNovalPie))
-                GlassChoiceGroup<AutoNovelCatalogue>(
-                  name: 'auto-novel-catalogue',
-                  label: site,
-                  value: source.catalogue,
-                  options: {
-                    for (final type in catalogues)
-                      if (type.isNovalPie == isNovalPie) type: type.label,
-                  },
-                  optionName: (type) => type.name,
-                  onChanged: (type) => Navigator.pop(sheet, type),
+            const AppText('在线书源', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            for (final group in groups.entries)
+              if (group.value.isNotEmpty)
+                GlassChoiceGroup<Object>(
+                  name: 'auto-novel-catalogue-${group.key}',
+                  label: group.key,
+                  value: source.discoverySource,
+                  options: group.value,
+                  onChanged: (value) => Navigator.pop(sheet, value),
                 ),
           ],
         ),
       ),
     );
     if (!context.mounted || selected == null) return;
-    if (selected == source.catalogue) {
+    if (loggedOut[selected] case final entry?) {
+      await openSourceAccount(context, source, entry, reduceMotion: state.reduceMotion);
+      return;
+    }
+    if (selected is! AutoNovelCatalogue) {
+      if (selected != source.discoverySource && source.selectDiscoverySource(selected)) {
+        onSourceChanged?.call();
+        await feed!.reloadSource();
+      }
+      return;
+    }
+    if (selected == source.discoverySource) {
       if (!selected.isNovalPie && selected != AutoNovelCatalogue.web) {
         await _chooseCatalogueOptions(context, source, selected);
       }
@@ -1673,7 +1686,7 @@ class DiscoverPage extends StatelessWidget {
   }
 
   Future<void> _setCatalogue(AutoNovelRepository source, AutoNovelCatalogue selected) async {
-    source.catalogue = selected;
+    if (!source.selectDiscoverySource(selected)) return;
     onSourceChanged?.call();
     await feed!.reloadSource();
   }

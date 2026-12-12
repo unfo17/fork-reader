@@ -151,6 +151,46 @@ class AutoNovelRepository extends NovelRepository {
     );
   }
 
+  Iterable<InstalledSourceExtension> get standaloneSources =>
+      extensions.installed.where((source) => source.connector == null);
+
+  bool get hasBrowsableSources =>
+      catalogues.isNotEmpty || standaloneSources.isNotEmpty;
+
+  InstalledSourceExtension? get selectedExtension => _selection.value is String
+      ? extensions.installedById(_selection.value as String)
+      : null;
+
+  Map<Object, String> get searchSources => {
+    if (hasNovelia) ...{
+      AutoNovelCatalogue.web: '机翻机器人 · 网络小说',
+      AutoNovelCatalogue.wenku: '机翻机器人 · 文库小说',
+    },
+    if (hasNovalPie) AutoNovelCatalogue.novalPie: 'NovalPie',
+    for (final source in standaloneSources) source.id: source.name,
+  };
+
+  Object get searchSource =>
+      selectedExtension?.id ??
+      (catalogue.isNovalPie
+          ? AutoNovelCatalogue.novalPie
+          : catalogue.isWeb
+          ? AutoNovelCatalogue.web
+          : AutoNovelCatalogue.wenku);
+
+  bool selectDiscoverySource(Object source) {
+    if (source is AutoNovelCatalogue && catalogues.contains(source)) {
+      catalogue = source;
+      return true;
+    }
+    if (source is String &&
+        standaloneSources.any((entry) => entry.id == source)) {
+      _selection.value = source;
+      return true;
+    }
+    return false;
+  }
+
   bool _restoringSessions = false;
   Future<void> restoreInstalledSessions() async {
     _restoringSessions = true;
@@ -160,6 +200,7 @@ class AutoNovelRepository extends NovelRepository {
       _restoringSessions = false;
     }
     await Future.wait<void>([
+      extensions.restoreWebAccounts(),
       if (connectorInstalled(ReadingSourceConnector.novelia)) session.restore(),
       if (connectorInstalled(ReadingSourceConnector.novalPie))
         novalPieSession!.restore().then<void>((_) {}),
@@ -195,13 +236,22 @@ class AutoNovelRepository extends NovelRepository {
   }
 
   void _updateDiscoveryAccount() {
-    if (!catalogues.contains(catalogue)) {
+    if (selectedExtension == null &&
+        (_selection.value is String || !catalogues.contains(catalogue))) {
       catalogue = hasNovalPie
           ? AutoNovelCatalogue.novalPie
           : AutoNovelCatalogue.web;
+      if (catalogues.isEmpty) {
+        if (standaloneSources.firstOrNull case final source?) {
+          _selection.value = source.id;
+        }
+      }
       favoredFolder = 'all';
     }
-    final visible = catalogues.map((value) => value.name).join(',');
+    final visible = [
+      ...catalogues.map((value) => value.name),
+      ...standaloneSources.map((source) => '${source.id}:${source.version}'),
+    ].join(',');
     discoveryAccount.value = visible.isNotEmpty
         ? visible
         : extensions.installed.isEmpty
@@ -238,10 +288,16 @@ class AutoNovelRepository extends NovelRepository {
   final _pinned = <int>{};
   final _metadata = <int, Map<String, dynamic>>{};
   final _chapters = <int, Map<int, String>>{};
-  final _catalogue = ValueNotifier(AutoNovelCatalogue.web);
-  ValueListenable<AutoNovelCatalogue> get catalogueChanges => _catalogue;
-  AutoNovelCatalogue get catalogue => _catalogue.value;
-  set catalogue(AutoNovelCatalogue value) => _catalogue.value = value;
+  final _selection = ValueNotifier<Object>(AutoNovelCatalogue.web);
+  ValueListenable<Object> get catalogueChanges => _selection;
+  Object get discoverySource => _selection.value;
+  var _catalogue = AutoNovelCatalogue.web;
+  AutoNovelCatalogue get catalogue => _catalogue;
+  set catalogue(AutoNovelCatalogue value) {
+    _catalogue = value;
+    _selection.value = value;
+  }
+
   Set<String> blockedTags = const {};
 
   static bool isBookId(int id) => id >= _idStart && id < _idEnd;
@@ -289,12 +345,12 @@ class AutoNovelRepository extends NovelRepository {
   bool isWenku(int id) => _keys[id]?.provider == 'wenku';
   List<NovelSort> get sorts => [
     NovelSort.lastUpdate,
-    if (catalogue == AutoNovelCatalogue.novalPie) ...[
+    if (selectedExtension == null && catalogue == AutoNovelCatalogue.novalPie) ...[
       NovelSort.postDate,
       NovelSort.allVisit,
       NovelSort.goodNum,
     ],
-    if (catalogue == AutoNovelCatalogue.web) ...[
+    if (selectedExtension == null && catalogue == AutoNovelCatalogue.web) ...[
       NovelSort.allVisit,
       NovelSort.fullFlag,
     ],
@@ -649,6 +705,15 @@ class AutoNovelRepository extends NovelRepository {
     NovelSort sort, {
     bool collection = false,
   }) async {
+    if (selectedExtension case final extension?) {
+      final source = extensions.source(extension.id);
+      final books = page != 1
+          ? const <Novel>[]
+          : query.isEmpty
+          ? await source.list()
+          : await source.search(query);
+      return NovelPage(items: books, page: page, totalPages: 1);
+    }
     if (catalogue.isNovalPie && novalPie != null) {
       return novalPie!.browse(
         page,
@@ -743,6 +808,8 @@ class AutoNovelRepository extends NovelRepository {
     int page = 1,
     bool refresh = false,
   }) {
+    if (selectedExtension != null)
+      return searchPage(query, page: page, refresh: refresh);
     if (catalogue.isNovalPie && novalPie != null) {
       return novalPie!.browse(
         page,
