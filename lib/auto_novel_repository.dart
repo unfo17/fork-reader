@@ -232,7 +232,12 @@ class AutoNovelRepository extends NovelRepository {
         choices[source.id] = source.catalogLabel;
         for (final name in source.sections.keys) {
           final key = (id: source.id, section: name);
-          if (_available(key)) choices[key] = name;
+          if (_available(key)) {
+            choices[key] = name;
+          } else if (source.sections[name]?.requiresLogin == true &&
+              extensions.webAccountFor(source.id) != null) {
+            choices[key] = '$name（需登录）';
+          }
         }
         final session = extensions.webAccountFor(source.id);
         if (session != null && session.account.value == null)

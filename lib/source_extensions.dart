@@ -13,6 +13,7 @@ import 'reader_rich_content.dart';
 import 'source_driver.dart';
 import 'source_projection.dart';
 import 'source_community.dart';
+import 'wenku_reviews.dart';
 import 'source_extension_http.dart';
 import 'source_web_account.dart';
 
@@ -160,6 +161,26 @@ class InstalledSourceExtension {
         }
       }
       if (searchModes.isEmpty) throw const FormatException('请至少声明一种搜索方式');
+    }
+    if (value['htmlReviews'] != null) {
+      if (format != 'html') throw const FormatException('网页评论需要 HTML 书源');
+      for (final entry in _object(value['htmlReviews']).entries) {
+        if (!const {'reviews', 'chapterReviews'}.contains(entry.key) ||
+            value['community']?[entry.key] != null)
+          throw const FormatException('评论配置重复或无效');
+        final rule = _object(entry.value);
+        for (final key in [
+          'items',
+          'content',
+          'user',
+          'timestamp',
+          'quote',
+          'ready',
+        ]) {
+          if (key == 'items' || key == 'content' || rule[key] != null)
+            html.parse('').querySelector(_text(rule[key], 256));
+        }
+      }
     }
     SourceCommunity.validate(value['community']);
     SourceCommunity.validate(value['volumeCommunity']);
@@ -743,12 +764,18 @@ class ExtensionNovelRepository extends NovelRepository {
   Object? chapterKey(int book, int id) => _remoteChapters[book]?[id];
   SourceCommunity? community(int book) {
     final manifest = _manifest;
-    final schema = manifest.document['community'];
-    if (schema is! Map || !_variables.containsKey(book)) return null;
+    final rules = manifest.document['htmlReviews'] as Map?;
+    final schema = <String, dynamic>{
+      if (_variables.containsKey(book))
+        ...?manifest.document['community'] as Map<String, dynamic>?,
+      if (rules != null)
+        for (final key in rules.keys) key: {'html': true},
+    };
+    if (schema.isEmpty) return null;
     final session = _owner.webAccountFor(id);
     return SourceCommunity(
       schema,
-      _variables[book]!,
+      _variables[book] ?? {},
       () => session?.account.value,
       (method, path, query, body) async {
         if (!identical(_owner.installedById(id), manifest))
@@ -766,11 +793,72 @@ class ExtensionNovelRepository extends NovelRepository {
               );
         return raw.trim().isEmpty ? null : jsonDecode(raw);
       },
+      htmlRead: rules == null
+          ? null
+          : (chapter, page) async {
+              if (!identical(_owner.installedById(id), manifest))
+                throw const FormatException('请重新打开图书');
+              final rule =
+                  rules[chapter == null ? 'reviews' : 'chapterReviews'] as Map;
+              if (chapter != null && _chapters[book]?[chapter] == null)
+                await chapters(book);
+              final uri = chapter == null
+                  ? _bookAddress(book, manifest)
+                  : _chapters[book]?[chapter];
+              if (uri == null) throw const FormatException('未找到当前章节地址');
+              final document = html.parse(
+                await _load(sourceRelative(uri.toString(), manifest.base)),
+              );
+              if (!identical(_owner.installedById(id), manifest))
+                throw const FormatException('请重新打开图书');
+              if (rule['ready'] != null &&
+                  document.querySelector(rule['ready']) == null)
+                throw const FormatException('官网未返回评论区，请检查登录状态或更新书源');
+              final items = <WenkuReview>[];
+              for (final row
+                  in document.querySelectorAll(rule['items']).take(5000)) {
+                String text(String key) {
+                  if (rule[key] == null) return '';
+                  final node = row.querySelector(rule[key]);
+                  if (node == null) return '';
+                  for (final br in node.querySelectorAll('br')) {
+                    br.replaceWith(dom.Text('\n'));
+                  }
+                  return node.text.trim();
+                }
+
+                final content = text('content');
+                if (content.isEmpty) continue;
+                final quote = text('quote');
+                items.add(
+                  WenkuReview(
+                    id: items.length + 1,
+                    user: text('user'),
+                    userId: 0,
+                    title: '',
+                    content: quote.isEmpty ? content : '「$quote」\n$content',
+                    timestamp: text('timestamp'),
+                    replies: 0,
+                  ),
+                );
+              }
+              return WenkuReviewPage(items, 1);
+            },
     );
   }
 
   final _actions = <int, List<SourceBookAction>>{};
-  List<SourceBookAction> actionsFor(int book) => _actions[book] ?? const [];
+  List<SourceBookAction> actionsFor(int book) {
+    final manifest = _manifest;
+    final saved = _actions[book];
+    if (saved != null) return saved;
+    return [
+      for (final entry in manifest.actions.entries)
+        if (entry.value.field == '@book')
+          (label: entry.key, url: _bookAddress(book, manifest), epub: false),
+    ];
+  }
+
   Future<Uint8List> download(SourceBookAction action) async {
     if (!action.epub) throw const FormatException('不是 EPUB 下载操作');
     final uri = sourceRelative(action.url.toString(), _manifest.base);

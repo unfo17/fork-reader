@@ -1693,6 +1693,14 @@ class DiscoverPage extends StatelessWidget {
       await openSourceAccount(context, source, selected, reduceMotion: state.reduceMotion);
       return;
     }
+    if (selected is SourceSection) {
+      final entry = source.extensions.installedById(selected.id);
+      if (entry == null) return;
+      if (entry.sections[selected.section]?.requiresLogin == true && source.accountFor(entry)?.value == null) {
+        await openSourceAccount(context, source, entry, reduceMotion: state.reduceMotion);
+        if (!context.mounted || source.accountFor(entry)?.value == null) return;
+      }
+    }
     if (selected is! AutoNovelCatalogue) {
       if (selected != source.discoverySource && source.selectDiscoverySource(selected)) {
         onSourceChanged?.call();

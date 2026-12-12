@@ -17,8 +17,10 @@ class SourceCommunity {
     this.account,
     this.call, {
     this.reviewCall,
+    this.htmlRead,
     this.onFavorite,
   });
+  final Future<WenkuReviewPage> Function(int? chapter, int page)? htmlRead;
   final SourceCall? reviewCall;
   final void Function(String?)? onFavorite;
   final Map schema;
@@ -181,6 +183,26 @@ class SourceCommunity {
   OnlineReviewSource reviews({int? chapterId, Object? chapter}) {
     final rule =
         schema[chapterId == null ? 'reviews' : 'chapterReviews'] as Map;
+    if (rule['html'] == true && htmlRead != null) {
+      var loaded = <WenkuReview>[];
+      return OnlineReviewSource(
+        chapterId: chapterId,
+        accountName: account,
+        canPublish: false,
+        canReply: false,
+        read: (id, page, replies) async {
+          if (replies)
+            return WenkuReviewPage(
+              loaded.where((item) => item.id == id).toList(),
+              1,
+            );
+          final result = await htmlRead!(chapterId, page);
+          loaded = result.items;
+          return result;
+        },
+        publish: (_, _) async => throw const FormatException('此评论区仅支持查看'),
+      );
+    }
     final vars = <String, Object>{
       if (chapterId != null) 'chapter': chapter ?? chapterId,
     };
