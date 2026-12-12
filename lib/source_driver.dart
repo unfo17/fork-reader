@@ -1,3 +1,5 @@
+import 'source_projection.dart';
+
 /// Versioned protocol data for the two account-bearing Reading extensions.
 /// Credentials and HTTP/WebView ownership stay with the host app.
 class SourceDriver {
@@ -11,24 +13,28 @@ class SourceDriver {
     if (document is! Map || document['api'] != 1) {
       throw const FormatException('书源规则版本不兼容');
     }
+    for (final e in (document['returns'] as Map? ?? {}).entries) {
+      returns[e.key] = SourceProjection(e.value);
+    }
     queries = Map<String, dynamic>.from(document['queries'] ?? {});
     _routes = _strings(document['routes'], 512);
     _values = _strings(document['values'], 4096);
     _fields = _strings(document['fields'], 512);
     _parameters = _strings(document['parameters'] ?? const {}, 128);
     _scripts = browser ? _strings(document['scripts'], 32768) : const {};
-    for (final key in browser ? _browserRoutes : _httpRoutes) {
-      _get(_routes, key);
-    }
-    for (final key in browser ? _browserValues : _httpValues) {
-      _get(_values, key);
-    }
-    for (final key in browser ? _browserFields : _httpFields) {
-      _get(_fields, key);
-    }
-    if (browser) {
-      for (final key in _browserScripts) {
-        _get(_scripts, key);
+    final required = document['required'] ?? const {};
+    if (required is! Map) throw const FormatException('扩展依赖格式错误');
+    for (final entry in {
+      'routes': _routes,
+      'fields': _fields,
+      'values': _values,
+      'scripts': _scripts,
+    }.entries) {
+      final keys = required[entry.key] ?? const [];
+      if (keys is! List) throw const FormatException('扩展依赖需要列表');
+      for (final key in keys) {
+        if (key is! String) throw const FormatException('扩展依赖需要字段名');
+        _get(entry.value, key);
       }
     }
     for (final template in _routes.values) {
@@ -42,6 +48,9 @@ class SourceDriver {
     }
   }
 
+  final returns = <String, SourceProjection>{};
+  Map<String, dynamic> project(String type, Map data) =>
+      (returns[type] ?? (throw const FormatException('请更新书源扩展'))).apply(data);
   late final Map<String, dynamic> queries;
   Map<String, String> query(String key, Map<String, String> args) {
     final rules = queries[key];
@@ -55,150 +64,6 @@ class SourceDriver {
       _fields,
       _scripts,
       _parameters;
-
-  static const _httpRoutes = [
-    'login',
-    'refresh',
-    'logout',
-    'web',
-    'wenku',
-    'rank',
-    'folders',
-    'webFavorites',
-    'wenkuFavorites',
-    'webFavorite',
-    'wenkuFavorite',
-    'webBook',
-    'wenkuBook',
-    'webDetail',
-    'wenkuDetail',
-    'chapter',
-    'webEpub',
-    'wenkuEpub',
-    'review',
-    'replies',
-  ];
-  static const _browserRoutes = [
-    'home',
-    'login',
-    'profile',
-    'refresh',
-    'logout',
-    'search',
-    'favorites',
-    'favoriteStatus',
-    'book',
-    'chapter',
-    'detail',
-    'toc',
-    'comments',
-    'replies',
-  ];
-  static const _httpValues = [
-    'app',
-    'authorizationPrefix',
-    'loginMethod',
-    'refreshMethod',
-    'logoutMethod',
-    'appField',
-    'usernameField',
-    'passwordField',
-    'tokenFormat',
-    'catalogueAgeDays',
-    'catalogueRoles',
-    'providers',
-    'translators',
-    'downloadMode',
-    'downloadTranslations',
-    'downloadFilename',
-    'downloadType',
-    'downloadKind',
-    'priorityMode',
-    'parallelMode',
-    'privateLevel',
-    'publicLevel',
-    'levelField',
-    'translationList',
-    'favoredField',
-    'translatedParagraphs',
-    'languagechinese',
-    'languagechineseJapanese',
-    'languagejapaneseChinese',
-    'languagejapanese',
-  ];
-  static const _browserValues = ['apiPrefix', 'tokenKey'];
-  static const _httpFields = [
-    'account',
-    'expires',
-    'created',
-    'role',
-    'items',
-    'pages',
-    'providerId',
-    'webId',
-    'wenkuId',
-    'toc',
-    'chapterId',
-    'originalTitle',
-    'translatedTitle',
-    'wenkuTitle',
-    'paragraphs',
-    'authors',
-    'authorName',
-    'cover',
-    'updated',
-    'keywords',
-    'warnings',
-    'wenkuSummary',
-    'originalSummary',
-    'translatedSummary',
-    'type',
-    'total',
-    'volumes',
-    'volumeId',
-    'token',
-    'webFolders',
-    'wenkuFolders',
-  ];
-  static const _browserFields = [
-    'result',
-    'user',
-    'accountId',
-    'accountName',
-    'results',
-    'total',
-    'pages',
-    'limit',
-    'chapters',
-    'chapterId',
-    'translatedTitle',
-    'chapterTitle',
-    'chapterNumber',
-    'downloadAllowed',
-    'platform',
-    'favorite',
-    'wrappedBook',
-    'bookId',
-    'favoriteId',
-    'fallbackId',
-    'title',
-    'tags',
-    'summary',
-    'cover',
-    'author',
-    'chapterCount',
-    'updated',
-    'status',
-    'spans',
-  ];
-  static const _browserScripts = [
-    'request',
-    'chapter',
-    'prepareExport',
-    'quote',
-    'submit',
-    'fileInfo',
-  ];
 
   String value(String key) => _get(_values, key);
 

@@ -21,26 +21,26 @@ import 'source_web_account.dart';
 
 typedef SourceSection = ({String id, String section});
 
-enum AutoNovelCatalogue {
-  web('网络小说'),
-  wenku('文库小说'),
-  syosetuRank('成为小说家吧榜单'),
-  kakuyomuRank('Kakuyomu 榜单'),
-  webFavorites('网络小说收藏'),
-  wenkuFavorites('文库小说收藏'),
-  novalPie('NovalPie 书目'),
-  novalPieFavorites('NovalPie 收藏');
-
-  const AutoNovelCatalogue(this.label);
-  final String label;
-  bool get isWeb => this != wenku && this != wenkuFavorites;
-  bool get isFavorites => this == webFavorites || this == wenkuFavorites;
+class AutoNovelCatalogue {
+  const AutoNovelCatalogue(this.name, [this.menu = const {}]);
+  static const web = AutoNovelCatalogue('web'),
+      wenku = AutoNovelCatalogue('wenku'),
+      novalPie = AutoNovelCatalogue('novalPie'),
+      novalPieFavorites = AutoNovelCatalogue('novalPieFavorites');
+  final String name;
+  final Map menu;
+  String get label => menu['label'] ?? '书目';
+  bool get isWeb => name != 'wenku' && name != 'wenkuFavorites';
+  bool get isFavorites => name == 'webFavorites' || name == 'wenkuFavorites';
   bool get isNovalPie => this == novalPie || this == novalPieFavorites;
-  String? get rankProvider => switch (this) {
-    syosetuRank => 'syosetu',
-    kakuyomuRank => 'kakuyomu',
-    _ => null,
-  };
+  String? get rankProvider => menu['provider'];
+  bool get singlePage => menu['singlePage'] == true;
+  List<String> get periods => (menu['periods'] as List).cast<String>();
+  @override
+  bool operator ==(Object other) =>
+      other is AutoNovelCatalogue && other.name == name;
+  @override
+  int get hashCode => name.hashCode;
 }
 
 typedef _BookKey = ({String provider, String id});
@@ -160,9 +160,10 @@ class AutoNovelRepository extends NovelRepository {
     for (final source in extensions.installed) {
       if (source.connector == null || accountFor(source)?.value == null)
         continue;
-      yield* AutoNovelCatalogue.values.where(
-        (type) => source.catalogues.contains(type.name),
-      );
+      if (!connectorInstalled(source.connector!)) continue;
+      for (final key in source.catalogues) {
+        yield AutoNovelCatalogue(key, source.document['menus'][key]);
+      }
     }
   }
 
@@ -405,7 +406,8 @@ class AutoNovelRepository extends NovelRepository {
   ValueListenable<Object> get catalogueChanges => _selection;
   Object get discoverySource => _selection.value;
   var _catalogue = AutoNovelCatalogue.web;
-  AutoNovelCatalogue get catalogue => _catalogue;
+  AutoNovelCatalogue get catalogue =>
+      catalogues.where((item) => item == _catalogue).firstOrNull ?? _catalogue;
   set catalogue(AutoNovelCatalogue value) {
     _catalogue = value;
     _selection.value = value;
@@ -673,27 +675,17 @@ class AutoNovelRepository extends NovelRepository {
   }
 
   static String _text(Object? value) => value is String ? value.trim() : '';
-  static String _prefer(Object? translated, Object? original) =>
-      _text(translated).isEmpty ? _text(original) : _text(translated);
   static List<dynamic> _array(Object? value) =>
       value is List ? value : const [];
-  static Iterable<String> _strings(Object? value) =>
-      _array(value).whereType<String>();
 
   Novel _novel(int id, Map<String, dynamic> data, {bool full = false}) {
     final wenku = isWenku(id);
-    final authors = _array(_driver.read(data, 'authors'))
-        .map(
-          (author) => _text(
-            author is Map ? _driver.read(author, 'authorName') : author,
-          ),
-        )
-        .where((name) => name.isNotEmpty);
-    final coverReference = _text(_driver.read(data, 'cover'));
+    final result = _driver.project(wenku ? 'volume' : 'book', data);
+    final coverReference = _text(result['cover']);
     final cover = coverReference.isEmpty
         ? null
         : _endpoint.resolveUri(Uri.tryParse(coverReference) ?? Uri());
-    final timestamp = _driver.read(data, 'updated');
+
     final chapters = <NovelChapter>[];
     if (full && !wenku) {
       final source = <int, String>{};
@@ -701,11 +693,9 @@ class AutoNovelRepository extends NovelRepository {
       var volume = '';
       var volumeId = 0;
       for (final row in _array(_driver.read(data, 'toc')).whereType<Map>()) {
-        final remoteId = _text(_driver.read(row, 'chapterId'));
-        final title = _prefer(
-          _driver.read(row, 'translatedTitle'),
-          _driver.read(row, 'originalTitle'),
-        );
+        final item = _driver.project('chapter', row);
+        final remoteId = _text(item['id']);
+        final title = _text(item['title']);
         if (remoteId.isEmpty) {
           volume = title;
           volumeId++;
@@ -731,21 +721,10 @@ class AutoNovelRepository extends NovelRepository {
     }
     return Novel(
       id: id,
-      title: _prefer(
-        _driver.read(data, 'translatedTitle'),
-        _driver.read(data, wenku ? 'wenkuTitle' : 'originalTitle'),
-      ),
-      author: authors.join('、'),
-      genre: [
-        ..._strings(_driver.read(data, 'keywords')),
-        ..._strings(_driver.read(data, 'warnings')),
-      ].join(' '),
-      summary: wenku
-          ? _text(_driver.read(data, 'wenkuSummary'))
-          : _prefer(
-              _driver.read(data, 'translatedSummary'),
-              _driver.read(data, 'originalSummary'),
-            ),
+      title: _text(result['title']),
+      author: _text(result['author']),
+      genre: _text(result['tags']),
+      summary: _text(result['summary']),
       colors: const [],
       coverUrl:
           cover?.scheme == 'https' &&
@@ -754,14 +733,10 @@ class AutoNovelRepository extends NovelRepository {
               cover.path.isNotEmpty
           ? cover.toString()
           : null,
-      isComplete: ['已完结', '短篇'].contains(_driver.read(data, 'type')),
-      lastUpdate: timestamp is int
-          ? DateTime.fromMillisecondsSinceEpoch(
-              timestamp * 1000,
-            ).toIso8601String()
-          : null,
+      isComplete: result['complete'] == true,
+      lastUpdate: result['updated'] as String?,
       chapterCount: chapters.isEmpty
-          ? (_driver.read(data, 'total') as int? ?? 0)
+          ? (result['chapterCount'] as int? ?? 0)
           : chapters.length,
       chapters: chapters,
     );
@@ -794,7 +769,7 @@ class AutoNovelRepository extends NovelRepository {
     final web = catalogue.isWeb;
     final provider = collection ? catalogue.rankProvider : null;
     final favorites = collection && catalogue.isFavorites;
-    if (provider == 'kakuyomu' && page > 1) {
+    if (provider != null && catalogue.singlePage && page > 1) {
       return NovelPage(items: const [], page: page, totalPages: 1);
     }
     final route = provider != null
@@ -836,7 +811,7 @@ class AutoNovelRepository extends NovelRepository {
     return NovelPage(
       items: books,
       page: page,
-      totalPages: provider == 'kakuyomu'
+      totalPages: provider != null && catalogue.singlePage
           ? 1
           : _driver.read(result, 'pages') as int?,
     );

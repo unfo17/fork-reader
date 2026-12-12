@@ -11,6 +11,7 @@ import 'book_search.dart';
 import 'catalog.dart';
 import 'reader_rich_content.dart';
 import 'source_driver.dart';
+import 'source_projection.dart';
 import 'source_community.dart';
 import 'source_extension_http.dart';
 import 'source_web_account.dart';
@@ -22,27 +23,12 @@ const _contentLimit = 2 * 1024 * 1024;
 const _maxReferences = 4000;
 
 enum ReadingSourceConnector {
-  novelia('cc.novelia.reading', 'n.novelia.cc', {
-    'web',
-    'wenku',
-    'syosetuRank',
-    'kakuyomuRank',
-    'webFavorites',
-    'wenkuFavorites',
-  }, 'web'),
-  novalPie('cc.novalpie.reading', 'novalpie.cc', {
-    'novalPie',
-    'novalPieFavorites',
-  }, 'novalPie');
+  // Origin pins protect credentials already stored by older releases.
+  novelia('cc.novelia.reading', 'n.novelia.cc'),
+  novalPie('cc.novalpie.reading', 'novalpie.cc');
 
-  const ReadingSourceConnector(
-    this.id,
-    this.host,
-    this.catalogues,
-    this.defaultCatalogue,
-  );
-  final String id, host, defaultCatalogue;
-  final Set<String> catalogues;
+  const ReadingSourceConnector(this.id, this.host);
+  final String id, host;
 
   static ReadingSourceConnector parse(Object? value) =>
       values.where((connector) => connector.name == value).firstOrNull ??
@@ -142,11 +128,30 @@ class InstalledSourceExtension {
           manifest.origin != index.origin ||
           id != managed.id ||
           base != Uri.https(managed.host) ||
-          !catalogues.contains(managed.defaultCatalogue) ||
-          !managed.catalogues.containsAll(catalogues) ||
+          catalogues.isEmpty ||
           value['search'] != null ||
           value['selectors'] != null) {
         throw const FormatException('账号书源必须来自 Reading 书源仓库');
+      }
+      if (version >= 4) {
+        for (final key in catalogues) {
+          final menu = _object(_object(value['menus'])[key]);
+          _text(menu['label'], 100);
+          if (menu['provider'] != null) {
+            _text(menu['provider'], 64);
+            for (final item in _items(menu['periods'], 32)) {
+              _text(item, 48);
+            }
+          }
+        }
+        final types = _object(_object(value['driver'])['returns']);
+        for (final key in [
+          'book',
+          'chapter',
+          if (managed == ReadingSourceConnector.novelia) 'volume',
+        ]) {
+          _object(types[key]);
+        }
       }
       if (version > 1 || value.containsKey('driver')) {
         Uri endpoint(String key, String legacyPrefix) {
@@ -251,6 +256,14 @@ class InstalledSourceExtension {
         fields[entry.key] = _text(entry.value, 256);
       }
     }
+    if (value['returns'] != null) {
+      if (format != 'json') throw const FormatException('返回规则需要 JSON 书源');
+      for (final entry in _object(value['returns']).entries) {
+        if (!const {'book', 'detail', 'chapter'}.contains(entry.key))
+          throw const FormatException('未知返回类型');
+        projections[entry.key] = SourceProjection(entry.value);
+      }
+    }
     if (value['methods'] != null) {
       if (format != 'json') throw const FormatException('请求方法需要 JSON 书源');
       for (final entry in _object(value['methods']).entries) {
@@ -295,6 +308,7 @@ class InstalledSourceExtension {
   final ReadingSourceConnector? connector;
   final sections = <String, ({String path, bool requiresLogin})>{};
   final actions = <String, ({String field, bool epub})>{};
+  final projections = <String, SourceProjection>{};
   final fields = <String, String>{};
   SourceDriver? driver;
   SourceWebAccountSpec? webAccount;
@@ -438,7 +452,10 @@ class SourceExtensions extends ChangeNotifier {
   ]);
   InstalledSourceExtension? managed(ReadingSourceConnector connector) {
     final source = _installed[connector.id];
-    return source?.connector == connector && source?.driver != null
+    return source?.connector == connector &&
+            source?.driver != null &&
+            source!.version >= 4 &&
+            source.driver!.returns.isNotEmpty
         ? source
         : null;
   }
@@ -447,7 +464,7 @@ class SourceExtensions extends ChangeNotifier {
   /// those installs once without changing which accounts were enabled.
   Future<void> upgradeLegacyConnectors() async {
     final legacy = installed
-        .where((source) => source.connector != null && source.version < 3)
+        .where((source) => source.connector != null && source.version < 4)
         .toList();
     final url = Uri.parse(readingSourcesIndex);
     if (legacy.isEmpty || !_indexes.contains(url)) return;
@@ -851,6 +868,7 @@ class ExtensionNovelRepository extends NovelRepository {
     final fields = _manifest.fields;
     return {
       ...data,
+      ...?_manifest.projections[kind]?.apply(data),
       for (final entry in fields.entries)
         if (entry.key.startsWith('$kind.'))
           entry.key.substring(kind.length + 1): _read(data, entry.value),

@@ -694,6 +694,7 @@ lib/settings_page.dart
 lib/source_account_page.dart
 lib/source_community.dart
 lib/source_driver.dart
+lib/source_projection.dart
 lib/source_extension_http.dart
 lib/source_extension_page.dart
 lib/source_extensions.dart

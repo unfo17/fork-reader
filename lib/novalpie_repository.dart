@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:html/parser.dart' as html;
 
 import 'book_search.dart';
 import 'catalog.dart';
@@ -18,9 +17,6 @@ class NovalPieRepository {
   String _route(String key, [Map<String, Object> arguments = const {}]) =>
       _driver.route(key, arguments);
   Object? _field(Object? object, String key) => _driver.read(object, key);
-  String _textField(Object? object, String key) =>
-      _firstText(_driver.readAll(object, key).toList());
-
   final NovalPieClient client;
   static const _baseId = 0x20000000;
   static const _endId = 0x40000000;
@@ -138,17 +134,16 @@ class NovalPieRepository {
     final translations = <int, String>{};
     final seen = <int>{};
     for (final entry in rows.whereType<Map>()) {
-      final chapterId = _integer(_field(entry, 'chapterId'));
+      final item = _driver.project('chapter', entry);
+      final chapterId = _integer(item['id']);
       if (chapterId == null || chapterId <= 0 || !seen.add(chapterId)) continue;
-      final translated = _textField(entry, 'translatedTitle');
+      final translated = _text(item['translation']);
       if (translated.isNotEmpty) translations[chapterId] = translated;
-      final title = translated.isEmpty
-          ? _textField(entry, 'chapterTitle')
-          : translated;
+      final title = translated.isEmpty ? _text(item['title']) : translated;
       chapters.add(
         NovelChapter(
           title.isEmpty
-              ? '第 ${_field(entry, 'chapterNumber') ?? chapters.length + 1} 章'
+              ? '第 ${item['number'] ?? chapters.length + 1} 章'
               : title,
           '',
           id: chapterId,
@@ -205,7 +200,8 @@ class NovalPieRepository {
           _field(entry, 'favoriteId') ??
           _field(row, 'fallbackId'),
     );
-    final title = _textField(row, 'title');
+    final result = _driver.project('book', row);
+    final title = _text(result['title']);
     if (siteId == null ||
         siteId <= 0 ||
         siteId >= _endId - _baseId ||
@@ -213,46 +209,31 @@ class NovalPieRepository {
         title.isEmpty) {
       return null;
     }
-    final tags = _field(row, 'tags');
-    final description = _text(_field(row, 'summary'));
-    final cover = _cover(row);
     return Novel(
       id: _baseId + siteId,
       title: title,
-      author: _text(_field(row, 'author')),
-      genre: tags is List
-          ? tags.map(_text).where((tag) => tag.isNotEmpty).join(' / ')
-          : _text(tags),
-      summary: description.isEmpty
-          ? ''
-          : html.parseFragment(description).text?.trim() ?? '',
+      author: _text(result['author']),
+      genre: _text(result['tags']),
+      summary: _text(result['summary']),
       colors: const [Color(0xFF5644AC), Color(0xFF34267A)],
-      coverUrl: cover,
-      chapterCount: _integer(_field(row, 'chapterCount')) ?? 0,
-      lastUpdate: _text(_field(row, 'updated')),
-      isComplete:
-          _field(row, 'status') == 'completed' ||
-          _text(_field(row, 'spans')).contains('完结'),
+      coverUrl: _cover(result['cover']),
+      chapterCount: _integer(result['chapterCount']) ?? 0,
+      lastUpdate: _text(result['updated']),
+      isComplete: result['complete'] == true,
     );
   }
 
-  String? _cover(Map row) {
-    final origin = _driver.base;
-    for (final value in _driver.readAll(row, 'cover')) {
-      final link = Uri.tryParse(_text(value));
-      if (link == null || link.toString().isEmpty) continue;
-      final cover = origin.resolveUri(link);
-      if (cover.scheme == 'https' && cover.host.isNotEmpty) {
-        return cover.toString();
-      }
-    }
-    return null;
+  String? _cover(Object? value) {
+    final link = Uri.tryParse(_text(value));
+    if (link == null || link.toString().isEmpty) return null;
+    final uri = _driver.base.resolveUri(link);
+    return uri.scheme == 'https' && uri.host.isNotEmpty && uri.userInfo.isEmpty
+        ? uri.toString()
+        : null;
   }
 
   dynamic _unwrap(dynamic value) => _field(value, 'result') ?? value;
   static int? _integer(dynamic value) =>
       value is int ? value : int.tryParse('$value');
   static String _text(dynamic value) => value is String ? value.trim() : '';
-  static String _firstText(List<dynamic> values) =>
-      values.map(_text).firstWhere((text) => text.isNotEmpty, orElse: () => '');
 }

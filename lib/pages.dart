@@ -1199,8 +1199,8 @@ class DiscoverPage extends StatelessWidget {
       showNovelFeedback(context, '当前平台无法打开此书源');
       return;
     }
-    if (entry.connector case final connector? when source.accountFor(entry)?.value != null) {
-      final root = source.catalogues.where((item) => item.name == connector.defaultCatalogue).firstOrNull;
+    if (entry.connector != null && source.accountFor(entry)?.value != null) {
+      final root = source.catalogues.where((item) => item.name == entry.catalogues.first).firstOrNull;
       if (root != null) onOpenConnectorCatalogue?.call(context, root);
       return;
     }
@@ -1703,13 +1703,13 @@ class DiscoverPage extends StatelessWidget {
         }
         return;
       }
-    } else if (selected.rankProvider case final provider?) {
+    } else if (selected.rankProvider != null) {
       final period = await _catalogueChoice<String>(
         context,
         title: '榜单周期',
         value: source.rankPeriod,
         options: {
-          for (final period in ['总计', '每年', if (provider == 'syosetu') '季度', '每月', '每周', '每日'])
+          for (final period in selected.periods)
             period: period,
         },
       );

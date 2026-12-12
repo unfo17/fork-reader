@@ -409,10 +409,7 @@ class NovalPieSession implements NovalPieClient, BrowserAccount {
     final result =
         await _poll(
               browser,
-              '''
-      location.origin === "$origin" && window.__readingNovalPieRequest === $id
-        ? (window.__readingNovalPieResponse || false) : false
-    ''',
+              driver.script('response', {'origin': origin, 'id': id}),
               timeout: search
                   ? const Duration(seconds: 38)
                   : const Duration(seconds: 18),
@@ -528,22 +525,20 @@ class NovalPieEpubExport {
       'location.origin === "${_driver.base.origin}" && '
       'location.pathname === ${jsonEncode(page.path)}';
   String get _onExport =>
-      '($_onBook) && window.__readingNovalPieExport?.id === $_id';
+      _driver.script('exportReady', {'onBook': _onBook, 'id': _id});
 
   Future<WebViewController> _open(WebViewController view) async {
     if (_closed) return view;
     final stamp = ++_loadStamp;
-    await view.runJavaScript('''
-      if ($_onBook) {
-        window.__readingNovalPieExport?.close();
-        window.__readingNovalPiePreviousDocument = $stamp;
-      }
-    ''');
+    await view.runJavaScript(
+      _driver.script('beforeExport', {'onBook': _onBook, 'stamp': stamp}),
+    );
     await view.loadRequest(page);
-    await _session._poll(view, '''
-      $_onBook && window.__readingNovalPiePreviousDocument !== $stamp &&
-        document.readyState !== 'loading' ? 'true' : false
-    ''', cancelled: () => _closed);
+    await _session._poll(
+      view,
+      _driver.script('documentReady', {'onBook': _onBook, 'stamp': stamp}),
+      cancelled: () => _closed,
+    );
     await view.runJavaScript(
       _driver.script('prepareExport', {
         'onBook': _onBook,
@@ -665,24 +660,16 @@ class NovalPieEpubExport {
       for (var offset = 0; offset < length; offset += chunkSize) {
         if (_closed) throw const FormatException('NovalPie 下载已取消');
         final end = (offset + chunkSize).clamp(0, length);
-        await view.runJavaScript('''
-          (() => {
-            if (!($_onExport)) return;
-            const job = window.__readingNovalPieExport;
-            job.chunk = null;
-            const reader = new FileReader();
-            reader.onload = () => {
-              job.chunk = JSON.stringify({offset:$offset,
-                data:reader.result.split(',')[1]});
-            };
-            reader.readAsDataURL(job.blob.slice($offset, $end));
-          })();
-        ''');
+        await view.runJavaScript(
+          _driver.script('readChunk', {
+            'onExport': _onExport,
+            'offset': offset,
+            'end': end,
+          }),
+        );
         final chunk = await _session._poll(
           view,
-          '''
-          $_onExport ? (window.__readingNovalPieExport.chunk || false) : false
-        ''',
+          _driver.script('chunk', {'onExport': _onExport}),
           interval: const Duration(milliseconds: 16),
           cancelled: () => _closed,
         );
@@ -713,9 +700,7 @@ class NovalPieEpubExport {
     try {
       final view = await browser;
       await view
-          .runJavaScript('''
-        if ($_onExport) window.__readingNovalPieExport.close();
-      ''')
+          .runJavaScript(_driver.script('closeExport', {'onExport': _onExport}))
           .timeout(const Duration(seconds: 3));
     } on Exception {
       // Navigating away already removes the export hooks.

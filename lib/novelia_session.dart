@@ -73,11 +73,10 @@ class NoveliaSession {
     final generation = _generation;
     final result = await _post(
       'login',
-      body: {
-        _driver.value('usernameField'): username.trim(),
-        _driver.value('passwordField'): password,
-        _driver.value('appField'): _driver.value('app'),
-      },
+      body: _driver.query('login', {
+        'username': username.trim(),
+        'password': password,
+      }),
     );
     if (generation != _generation) return;
     _cookies.clear();
@@ -141,7 +140,7 @@ class NoveliaSession {
     try {
       final result = await _post(
         'refresh',
-        query: {_driver.value('appField'): _driver.value('app')},
+        query: _driver.query('refresh', const {}),
         cookies: _cookies,
       );
       if (generation != _generation) return null;
