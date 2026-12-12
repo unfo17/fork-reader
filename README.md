@@ -1,158 +1,51 @@
-# Light Novel Library · Wenku8 Flutter
+# Reading
 
-<p>
-  <a href="README.md" title="English · Current language"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/language-en-active-dark.svg" /><img src="docs/images/language-en-active-light.svg" width="124" height="36" alt="English (current language)" /></picture></a><a href="README_ZH.md" title="切换到简体中文"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/language-zh-inactive-dark.svg" /><img src="docs/images/language-zh-inactive-light.svg" width="124" height="36" alt="简体中文" /></picture></a>
-</p>
+**Android 阅读器 · 本地书库 · Readium EPUB 排版 · 可选书源扩展**
 
-<a href="https://afdian.com/a/mikufoxxx">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/sponsor-en-dark.svg" />
-    <img src="docs/images/sponsor-en-light.svg" width="640" alt="Buy me a coffee on AFDIAN" />
-  </picture>
-</a>
+[下载最新版 APK](https://github.com/unfo17/fork-reader/releases/latest) · [更新记录](https://github.com/unfo17/fork-reader/releases) · [书源仓库](https://github.com/unfo17/reading-sources) · [English](README_EN.md)
 
-Voluntary support. All features remain free.
+Reading 可以直接导入本地图书，无需注册或安装书源。想在线追更时，可以按需添加书源，把章节缓存到本机，离线继续阅读。
 
-[Project website →](https://mikufoxxx.github.io/Wenku8_Flutter/)
+## 安装与更新
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-cover-dark.svg" />
-    <img src="docs/images/readme-cover-light.svg" width="100%" alt="Light Novel Library · Keep your stories close. A light novel reader for Android, iOS, and HarmonyOS." />
-  </picture>
-</p>
+正式版面向 **Android 7.0 及以上的 ARM64 设备**。在发行页的 Assets 中下载以 `arm64-v8a.apk` 结尾的文件。已有 Reading 的用户可直接覆盖安装。
 
-<p align="center">
-  <a href="https://github.com/mikufoxxx/Wenku8_Flutter/actions/workflows/flutter-ci.yml"><img src="https://github.com/mikufoxxx/Wenku8_Flutter/actions/workflows/flutter-ci.yml/badge.svg?branch=master&amp;event=push" alt="Source checks" /></a>
-  <a href="https://github.com/mikufoxxx/Wenku8_Flutter/releases/latest"><img src="https://img.shields.io/github/v/release/mikufoxxx/Wenku8_Flutter?style=flat-square&amp;logo=github&amp;color=blue" alt="Release" /></a>
-  <a href="https://github.com/mikufoxxx/Wenku8_Flutter/releases"><img src="https://img.shields.io/github/downloads/mikufoxxx/Wenku8_Flutter/total?style=flat-square&amp;label=GitHub%20Downloads&amp;color=brightgreen" alt="GitHub Release downloads" /></a>
-  <img src="https://img.shields.io/badge/Android-signed-3DDC84?style=flat-square&amp;logo=android&amp;logoColor=white" alt="Android · Signed release" />
-  <img src="https://img.shields.io/badge/iOS-self--sign-555555?style=flat-square&amp;logo=apple&amp;logoColor=white" alt="iOS · Self-signing required" />
-  <img src="https://img.shields.io/badge/HarmonyOS-self--sign-3157D5?style=flat-square" alt="HarmonyOS · Self-signing required" />
-  <img src="https://img.shields.io/badge/Android_build-2277-65756E?style=flat-square" alt="Android build 2277" />
-  <a href="assets/licenses/GPL-3.0.txt"><img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square&amp;logo=gnu&amp;logoColor=white" alt="GPL 3.0" /></a>
-</p>
+当前正式版为 [1.0.1](https://github.com/unfo17/fork-reader/releases/tag/v1.0.1%2B2444)。新安装默认关闭应用自动检查更新，可在设置中手动检查。书源扩展单独更新，应用启动时会检查已添加的仓库。
 
-Milky glass, editorial typography, and a three-dimensional bookshelf. Discover a book, organize your local library, then settle into offline reading or text-to-speech.
+## 从一本书开始
 
-> [!IMPORTANT]
-> **This is a third-party reading client for reading and managing local books. It does not operate an online library, publish novels, or bundle novel files. Online content and availability are determined by Wenku8; the app does not provide online access to books withdrawn for copyright reasons.**
->
-> **The app is entirely free.** We do not sell memberships, activation codes, or feature unlocks. Please beware of anyone charging for access in the name of this project or its developer.
->
-> **Only Wenku8 and local imports are supported. Other sources and custom book sources are no longer supported.** The app supports Android, iOS, and HarmonyOS and is not an official Wenku8 app.
+1. 在本地书库选择「导入」，选中 EPUB、TXT 或包含多本书的 ZIP。PDF、Kindle、FB2、Word、RTF、HTML 和 Markdown 等文档会先转换为 EPUB，排版可能与原文件有差异。
+2. 打开图书详情，点击「开始阅读」。已有记录的图书可以选择「继续阅读」或「从头开始」。
+3. 轻点阅读页中央打开菜单。在「外观」中调整字体、段落、屏幕和主题。默认只修改当前书，开启「应用全部」后同步到其他书籍。
 
-## A look inside
+| 想做什么 | 操作 |
+| --- | --- |
+| 整理书库 | 切换立体书架、列表或宫格。点击图书旁的更多按钮可移动分类、配置或删除书籍。 |
+| 浏览长篇 EPUB | 通过多级目录或书内链接跳转，点击脚注查看文字和图片。长按上一章或下一章可直达书首或书尾。 |
+| 换设备继续读 | 两台 Android 设备连接同一 Wi-Fi，在设置中启用「局域网续读」并配对，再从阅读菜单选择「在其他设备上续读」。 |
+| 管理离线章节 | 在「设置 → 数据与存储 → 离线阅读 → 缓存任务」查看进度、取消或继续任务。 |
 
-<p align="center">
-  <img src="docs/images/discovery.png" width="30%" alt="Discover · Three-dimensional shelves and book discovery" />
-  &nbsp;
-  <img src="docs/images/reader.png" width="30%" alt="Read · Horizontal, vertical, and immersive reading" />
-  &nbsp;
-  <img src="docs/images/settings.png" width="30%" alt="Personalize · Colors and reading preferences" />
-</p>
+## 添加在线书源
 
-<p align="center"><sub>Discover stories / Read without distractions / Make it your own<br />The screenshots use demo book data. The app interface is in Chinese.</sub></p>
+1. 打开「我的 → 设置 → 书源扩展」，点击「添加 Reading 书源仓库」。也可以手动添加可信仓库。
+2. 选择需要的扩展，核对访问域名和功能后安装。Reading 仓库提供机翻机器人、NovalPie 和 ESJ Zone。
+3. 在「发现」切换书源。需要登录时，前往「设置 → 账户管理」。如果看不到「发现」，请检查是否已安装书源、是否开启了本地阅读模式。
 
-## Read your way
+搜索方式、个人收藏、作品评论、本章评论和 EPUB 下载等功能由各书源提供。遇到栏目或正文加载异常时，可先刷新仓库、更新扩展，再检查登录状态。
 
-- **Horizontal, vertical, or scrolling:** Two-page spreads on larger screens, with curved pages that follow your finger and unfold from the spine. Choose paragraph-continuation, slide, cover, or no animation, and adjust page-turn speed.
-- **A layout for every book:** Save fonts, size, weight, letter spacing, line height, and all four margins per book. Preview indentation, alignment, and background opacity with a transparent settings panel.
-- **Colors and type that work together:** Use system Monet colors, choose an accent, or extract colors from an image. Set reader-specific colors and backgrounds. Download reading fonts on demand, use them offline, and remove them whenever you like; reading font libraries are not preinstalled. Import TTF/OTF files and choose fonts separately for the app and reader.
-- **Find your place:** Volume-based contents, chapter and whole-book progress, in-chapter and whole-book search, volume-key page turns, auto-reading, and continuous chapter transitions. Pinch to zoom into covers and illustrations, or save the original images.
-- **Bilingual reading:** Preserve the book's lighter text styling and choose the displayed language per book. Select spoken languages separately, with a voice for each language; languages without a matching voice model are skipped.
+**手动添加仓库时可复制以下地址**
 
-## Turn your reading history into something to keep
+```text
+https://github.com/unfo17/reading-sources
+```
 
-- **Distinct views for different records:** Explore the overview, reading rhythm, books, marks, and touch activity. Choose a preset period or custom date range; fields and charts without data are omitted.
-- **More than a change of color:** Eight distinct report layouts, with optional reading calendars, rhythms, companion book lists, progress, and excerpts. Previews and exports use the same content.
-- **A page for a favorite line:** Bookmarks, annotations, excerpt images, and reading keepsakes. Seasonal illustrations follow the current season, and saving an image shows a brief confirmation.
+## 源码与反馈
 
-## Your reading life, on your home screen
+- [1.0.1 正式版源码](https://github.com/unfo17/fork-reader/tree/v1.0.1%2B2444) · [当前开发分支](https://github.com/unfo17/fork-reader/tree/codex/reader-catalogue-search) · [书源开发指南](https://github.com/unfo17/reading-sources/blob/main/AUTHORING.md)
+- [反馈应用问题](https://github.com/unfo17/fork-reader/issues)时，请附上应用版本、Android 版本和复现步骤。书源问题请注明扩展名称及版本，切勿上传密码、Cookie 或登录凭据。
 
-Today's reading, weekly heatmaps, reading calendars, keepsakes, and excerpt cards, with five visual styles including seasonal journals. Configure each widget's content and appearance independently and place several at once. Small, medium, and large sizes support light and dark mode.
+Reading 基于 [Wenku8 Flutter](https://github.com/mikufoxxx/Wenku8_Flutter) 开发，使用 [Readium](https://github.com/readium/kotlin-toolkit) 解析和渲染 EPUB。感谢原作者和开源社区。
 
-Tap statistics to open your reading stats, tap a recent book to resume, or cycle directly to another excerpt. Android uses in-app configuration, iOS uses WidgetKit's system editing controls, and HarmonyOS uses form configuration.
+应用免费，不附带小说文件。第三方网站自行管理内容、账号、积分和下载权限。请仅访问和保存有权使用的内容。
 
-## A library you can organize your way
-
-- **Three-dimensional shelves or lists:** A looping carousel with inertial snapping and haptics, or a straightforward list. Filter by category, reading status, and source. Keep the local library separate or merge it with your bookshelf.
-- **Choose before importing:** Select multiple files, scan shared storage, or scan a chosen folder. Review the results before importing, and confirm how volumes in the same series should be merged.
-- **Link original files by default:** Linking is available across the supported formats; copying into the app is an explicit option. TXT uses a contents index, EPUB resources are read on demand, and other formats retain necessary converted files and caches. Keep linked originals in place. If a file moves or access expires, relink it without losing progress or bookmarks.
-- **Keep the details:** EPUB ruby text, note pop-ups, common alignment, separators, and mixed horizontal/vertical text. Customize TXT contents rules. Online books support chapter and illustration caching, not whole-book file downloads or exports.
-- **Less repetitive housekeeping:** Select multiple books to move between categories, remove from a shelf, or delete. Replace covers or restore originals. Manually upgrade older EPUB layouts and consolidate duplicate resources while preserving original books, contents, progress, and bookmarks.
-
-<details>
-<summary><b>Supported formats and cloud imports</b></summary>
-
-TXT, EPUB, MOBI/AZW/AZW3/PRC, FB2, PDF, DOC/DOCX, RTF, HTML, Markdown, and ZIP. Edit titles, authors, covers, and volume order.
-
-Import through OpenList/WebDAV or Quark Drive (experimental). Access OneDrive, Google Drive, and similar services through the system document picker. Manually merge and sync original books and reading records.
-
-[Cloud import guide (Chinese) →](docs/CLOUD_IMPORT.md)
-
-</details>
-
-## Pick up where you left off
-
-- **Continue over your local network:** Discover devices on the same Wi-Fi, confirm on both devices the first time, and reconnect automatically afterward. Choose a device under **Contents → Chapter progress → Continue on another device (目录 → 章节进度 → 在其他设备上续读)**. Transfer the book if it is missing; send only the reading position if it is already there.
-- **S3 cloud sync:** Manually merge original books, reading progress, bookmarks, and categories through S3 or compatible storage. Import connections and sync destinations are configured separately.
-- **Offline dictionaries:** Import MDict, StarDict, or Kindle dictionaries for local lookups while reading.
-- **Bookmark and category sync:** With both apps in the foreground, automatically continue from the newer reading position and incrementally sync bookmarks and categories. Resolve simultaneous edits on the conflict page.
-- **Keep a favorite passage:** Long-press to select a sentence or paragraph, copy it, add a bookmark, or view the current volume's illustrations. Categorize bookmarks, jump to highlighted passages, or share them as images with the app's icon watermark.
-- **Listen instead:** Use natural online voices, a custom Microsoft SSML endpoint, or a system TTS engine installed on your device. Supports 0.5–3× speed, paragraph following, sleep timers, background playback, and lock-screen controls. Offline availability depends on the engine and voice.
-
-<details>
-<summary><b>More: discovery, accounts, and reading preferences</b></summary>
-
-- **Book discovery:** Browse categories, rankings, and publishing labels; search by title, author, or tag. Tap an author or tag to explore related works. [Search guide (Chinese) →](docs/SEARCH.md)
-- **Accounts and community:** Wenku8 accounts, cloud bookshelves, reviews, and replies.
-- **Reading controls:** Configure tap zones, including turning to the next page from either side. Set books in Discover, Bookshelf, and Local to resume directly, then open book details from the reader.
-- **Offline and backup:** Resume failed cache jobs, manage caches, view reading history, and make local backups.
-- **Themed icons:** Independently enable home-screen icons that follow system theme colors.
-- **Chinese language support:** Simplified Chinese, Hong Kong Traditional Chinese, and Taiwan Traditional Chinese, following the system or selected manually.
-- **Orientation and offline use:** Lock the app to portrait without affecting rotation in other apps. Keep offline-readable books available without a connection; reader modes follow your separate or merged local-library settings.
-- **Performance and motion:** Frame-rate preferences and a low-performance mode, with separate controls for glass refraction, blur, transitions, animated icons, and three-dimensional shelves. Haptics have a master switch, category switches for buttons and shelves, intensity controls, and a test vibration.
-
-</details>
-
-## Content and responsible use
-
-Online listings and content come from Wenku8. Local books are imported by the user. Novels, covers, and illustrations belong to their respective rights holders; the source-code license does not grant rights to that content. Access only content you are entitled to use and follow the source website's rules. Do not bypass access restrictions, break DRM, or copy, distribute, or sell content without permission.
-
-Third-party services may change, rate-limit requests, or become unavailable. Never include passwords, cookies, or tokens in issue reports.
-
-## Development and contributions
-
-Report bugs through [Issues](https://github.com/mikufoxxx/Wenku8_Flutter/issues) or contribute through pull requests. Include the app version, device, operating-system version, and steps to reproduce.
-
-<details>
-<summary><b>About the source snapshot</b></summary>
-
-This repository shares selected implementation code for reference. It contains references to modules not included in the snapshot, cannot be built independently, and is not the complete corresponding source for the release packages. Previously distributed release packages included the full app functionality. GitHub's automatically generated “Source code” archives are not app installers.
-
-[Source checks](https://github.com/mikufoxxx/Wenku8_Flutter/actions/workflows/flutter-ci.yml) validate only the public file inventory and publication boundaries. They do not build or modify release packages.
-
-[Build guide (Chinese) →](docs/RELEASING.md)
-
-</details>
-
-## Acknowledgments and licenses
-
-Thanks to the open-source component and font authors whose work this project uses. Each component retains its own copyright and license.
-
-- **Public source code:** The repository's existing [LICENSE](LICENSE) and [GPL v3 notice](assets/licenses/GPL-3.0.txt).
-- **Downloadable fonts:** Their respective SIL OFL 1.1 licenses.
-- **Online voice integration:** [rany2/edge-tts](https://github.com/rany2/edge-tts), [LGPL v3](assets/licenses/edge-tts.txt).
-
-[NOTICE](NOTICE) · [Third-party components (Chinese)](docs/THIRD_PARTY.md) · [LINUX DO community](https://linux.do/)
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=mikufoxxx%2Fwenku8_flutter&type=date&releases=&legend=bottom-right">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=mikufoxxx/wenku8_flutter&type=date&theme=dark&legend=top-left" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=mikufoxxx/wenku8_flutter&type=date&legend=top-left" />
-    <img src="https://api.star-history.com/chart?repos=mikufoxxx/wenku8_flutter&type=date&legend=top-left" width="100%" alt="Star History chart" />
-  </picture>
-</a>
+[许可文本](LICENSE) · [正式版版权与许可声明](https://github.com/unfo17/fork-reader/blob/v1.0.1%2B2444/NOTICE) · [第三方组件](https://github.com/unfo17/fork-reader/blob/v1.0.1%2B2444/docs/THIRD_PARTY.md)
