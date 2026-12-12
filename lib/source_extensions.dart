@@ -169,6 +169,41 @@ class InstalledSourceExtension {
             value['community']?[entry.key] != null)
           throw const FormatException('评论配置重复或无效');
         final rule = _object(entry.value);
+        if (rule.containsKey('nativeForm')) {
+          final forms = _object(rule['nativeForm']);
+          if (forms.isEmpty ||
+              value['webAccount'] == null ||
+              value['webAccount']['format'] == 'json' ||
+              rule['user'] == null) {
+            throw const FormatException('原生评论需要网页账户和作者选择器');
+          }
+          for (final action in forms.entries) {
+            final reply = action.key == 'reply';
+            if (reply ? rule['replyPrefix'] == null : action.key != 'publish')
+              throw const FormatException('评论操作或回复编号配置无效');
+            final config = _object(action.value);
+            final requiredKeys = {
+              'form',
+              'editor',
+              'submit',
+              if (reply) ...{'trigger', 'target', 'attribute'},
+            };
+            if (!config.keys.toSet().containsAll(requiredKeys))
+              throw const FormatException('评论表单配置不完整');
+            for (final field in config.entries) {
+              final selector = _text(field.value, 256);
+              if (field.key == 'attribute' && reply) {
+                if (!RegExp(r'^data-[a-zA-Z0-9_-]+$').hasMatch(selector))
+                  throw const FormatException('回复目标属性无效');
+              } else if (requiredKeys.contains(field.key) ||
+                  field.key == 'mirror') {
+                html.parse('').querySelector(selector);
+              } else {
+                throw const FormatException('未知评论表单字段');
+              }
+            }
+          }
+        }
         for (final key in ['composeAnchor', 'replyPrefix']) {
           if (rule[key] != null &&
               (value['webAccount'] == null ||
@@ -848,6 +883,28 @@ class ExtensionNovelRepository extends NovelRepository {
         _variables[book]?['current'] = current ?? '';
       },
       htmlPage: rules == null ? null : reviewPage,
+      htmlPublish: rules == null
+          ? null
+          : (chapter, reply, content) async {
+              final name = session?.account.value;
+              if (session == null || name == null)
+                throw const FormatException('请先登录书源');
+              final uri = await reviewPage(chapter);
+              final rule =
+                  rules[chapter == null ? 'reviews' : 'chapterReviews'] as Map;
+              try {
+                await session.submitReview(
+                  uri,
+                  rule,
+                  content,
+                  reply,
+                  name,
+                  () => identical(_owner.installedById(id), manifest),
+                );
+              } finally {
+                _reviewPages.remove((uri, name));
+              }
+            },
       htmlRead: rules == null
           ? null
           : (chapter, page) async {

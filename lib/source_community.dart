@@ -18,12 +18,15 @@ class SourceCommunity {
     this.call, {
     this.reviewCall,
     this.htmlRead,
+    this.htmlPublish,
     this.htmlPage,
     this.prepare,
     this.onFavorite,
   });
   final Future<WenkuReviewPage> Function(int? chapter, int page)? htmlRead;
   final Future<Uri> Function(int? chapter)? htmlPage;
+  final Future<void> Function(int? chapter, int? reply, String content)?
+  htmlPublish;
   final Future<Map<String, Object>> Function(int? chapter)? prepare;
   final SourceCall? reviewCall;
   final void Function(String?)? onFavorite;
@@ -197,12 +200,20 @@ class SourceCommunity {
       var loaded = <WenkuReview>[];
       final compose = rule['composeAnchor'] as String?;
       final prefix = rule['replyPrefix'] as String?;
-      final target = htmlPage;
+      final forms = rule['nativeForm'] as Map?;
+      final target = forms == null ? htmlPage : null;
+      final send = htmlPublish;
+      var sending = false;
       return OnlineReviewSource(
         chapterId: chapterId,
         accountName: account,
-        canPublish: target != null && compose != null,
-        canReply: target != null && prefix != null,
+        flat: true,
+        canPublish: forms == null
+            ? target != null && compose != null
+            : send != null && forms.containsKey('publish'),
+        canReply: forms == null
+            ? target != null && prefix != null
+            : send != null && forms.containsKey('reply') && prefix != null,
         webComposer: target == null || (compose == null && prefix == null)
             ? null
             : (reply) async {
@@ -228,9 +239,33 @@ class SourceCommunity {
           loaded = result.items;
           return result;
         },
-        publish: (_, _) async => throw FormatException(
-          compose != null || prefix != null ? '请在官网编辑器中确认发送' : '此评论区仅支持查看',
-        ),
+        publish: (text, reply) async {
+          if (forms == null ||
+              send == null ||
+              !forms.containsKey(reply == null ? 'publish' : 'reply')) {
+            throw FormatException(
+              target != null && (compose != null || prefix != null)
+                  ? '请在官网编辑器中确认发送'
+                  : '此评论区不支持该操作',
+            );
+          }
+          if (reply != null &&
+              (prefix == null ||
+                  reply <= 0 ||
+                  !loaded.any((item) => item.id == reply))) {
+            throw const FormatException('未找到对应的官网评论，请刷新后重试');
+          }
+          if (sending) throw const FormatException('正在发送，请勿重复提交');
+          if (account()?.trim().isNotEmpty != true)
+            throw const FormatException('请先登录书源');
+          if (text.trim().isEmpty) throw const FormatException('请输入评论内容');
+          sending = true;
+          try {
+            await send(chapterId, reply, text.trim());
+          } finally {
+            sending = false;
+          }
+        },
       );
     }
     final vars = <String, Object>{

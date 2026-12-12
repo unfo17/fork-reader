@@ -285,6 +285,133 @@ class SourceWebAccount implements BrowserAccount {
     throw const FormatException('官网未能完成账户请求，请检查网络或登录状态');
   }
 
+  bool _submittingReview = false;
+
+  // A separate page keeps the site's own editor, form state and verification
+  // intact. Only read-only probes may run more than once.
+  Future<void> submitReview(
+    Uri page,
+    Map rule,
+    String content,
+    int? reply,
+    String name,
+    bool Function() installed,
+  ) async {
+    if (_submittingReview) throw const FormatException('已有评论正在发送');
+    if (!_onsite('$page') || name.isEmpty || spec.json)
+      throw const FormatException('请检查书源登录状态');
+    _submittingReview = true;
+    WebViewController? view;
+    var attempted = false;
+    try {
+      final browser = view = await _createBrowser(page);
+      final args = {
+        'url': page.toString(),
+        'account': spec.account,
+        'name': name,
+        'rule': rule,
+        'reply': reply,
+      };
+      String script(String op, [Map extra = const {}]) =>
+          '($_reviewDom)(${jsonEncode({...args, ...extra, 'op': op})})';
+      void check() {
+        if (!installed() || account.value != name)
+          throw const FormatException('书源或账户已更改，请重新打开评论区');
+      }
+
+      Future<String> once(String op, [Map extra = const {}]) async {
+        check();
+        final result = await browser
+            .runJavaScriptReturningResult(script(op, extra))
+            .timeout(const Duration(seconds: 4));
+        final text = result.toString();
+        return text.startsWith('"') ? jsonDecode(text) as String : text;
+      }
+
+      await _poll(browser, script('ready'));
+      final before = jsonDecode(await once('prepare'));
+      if (before is! Map || before['ids'] == null)
+        throw const FormatException('请检查官网登录状态和回复目标');
+      await _poll(browser, script('editor', before));
+      attempted = true;
+      final sent = await once('send', {...before, 'content': content});
+      if (sent != 'submitted') throw const FormatException('未能确认官网表单，请刷新评论区');
+      await _poll(browser, script('confirm', {...before, 'content': content}));
+    } on Exception {
+      if (attempted)
+        throw const FormatException('尚未确认发送结果，草稿已保留。请先刷新评论区核对，避免重复发送');
+      throw const FormatException('未发送。请检查网页登录状态、评论权限及回复目标，或更新书源');
+    } finally {
+      _submittingReview = false;
+      try {
+        await view?.loadHtmlString('<html></html>');
+      } on Exception {
+        // The transient browser may already have closed.
+      }
+    }
+  }
+
+  static const _reviewDom = r'''
+    a => {
+      const d = document, r = a.rule, replying = a.reply != null;
+      const cfg = r.nativeForm[replying ? 'reply' : 'publish'];
+      const expected = new URL(a.url);
+      if (location.origin !== expected.origin || location.pathname !== expected.pathname ||
+          location.search !== expected.search || d.readyState !== 'complete') return false;
+      const one = (root, selector) => {
+        const found = root.querySelectorAll(selector);
+        return found.length === 1 ? found[0] : null;
+      };
+      const rows = Array.from(d.querySelectorAll(r.items));
+      const clean = t => (t || '').replace(/\s+/g,'');
+      const text = (row, selector) => row.querySelector(selector)?.textContent?.trim();
+      if (a.op === 'ready') return d.querySelector(a.account) ? 'ready' : false;
+      if (text(d,a.account) !== a.name) return false;
+      if (a.op === 'confirm') {
+        const previous = new Set(a.ids);
+        return rows.some(row => row.id && !previous.has(row.id) &&
+          text(row,r.user) === a.name &&
+          clean(text(row,r.content)) === clean(a.content)) ? 'confirmed' : false;
+      }
+      if (a.op === 'prepare') {
+        const ids = rows.map(row => row.id);
+        if (!replying) return JSON.stringify({ids});
+        const matches = rows.filter(row => row.id === r.replyPrefix + a.reply);
+        const trigger = matches.length === 1 && one(matches[0],cfg.trigger);
+        if (!trigger || (trigger.getAttribute('href') || '').replace(/^#.*$/,'') ||
+            trigger.form) return false;
+        const target = trigger.getAttribute(cfg.attribute);
+        if (!target) return false;
+        trigger.click();
+        return JSON.stringify({ids,target});
+      }
+      const form = one(d,cfg.form);
+      if (!form || form.tagName !== 'FORM' || form.method !== 'post' ||
+          new URL(form.action).origin !== location.origin) return false;
+      if (replying && one(form,cfg.target)?.value !== a.target) return false;
+      const editor = one(form,cfg.editor), button = one(form,cfg.submit);
+      const mirror = cfg.mirror && one(form,cfg.mirror);
+      if (!editor || !button || button.disabled || (cfg.mirror && !mirror) ||
+          (button.getAttribute('href') || '').replace(/^#.*$/,'') ||
+          button.hasAttribute('formaction') || (button.form && button.form !== form) ||
+          !(editor.isContentEditable || editor.tagName === 'TEXTAREA') ||
+          editor.disabled || editor.readOnly) return false;
+      if (a.op === 'editor') return 'ready';
+      if (a.op !== 'send') return false;
+      if (editor.isContentEditable) {
+        editor.replaceChildren();
+        a.content.split(/\r?\n/).forEach((line,i) => {
+          if (i) editor.append(d.createElement('br'));
+          editor.append(d.createTextNode(line));
+        });
+      } else editor.value = a.content;
+      editor.dispatchEvent(new Event('input',{bubbles:true}));
+      if (mirror) mirror.value = editor.isContentEditable ? editor.innerHTML : editor.value;
+      button.click();
+      return 'submitted';
+    }
+  ''';
+
   Future<String> _poll(WebViewController browser, String script) async {
     final timer = Stopwatch()..start();
     while (timer.elapsed < const Duration(seconds: 17)) {

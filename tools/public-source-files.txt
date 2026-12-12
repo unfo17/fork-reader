@@ -1220,3 +1220,4 @@ tools/update-mirror/index.mjs
 tools/update-mirror/worker.mjs
 tools/update-mirror/wrangler.jsonc
 tools/verify_readium.dart
+tools/verify_review_forms.mjs

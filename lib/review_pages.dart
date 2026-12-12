@@ -401,7 +401,7 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
                               ),
                               const SizedBox(width: 12),
                               if ((widget.thread == null ? widget.source?.canPublish : widget.source?.canReply) ?? true)
-                              if (widget.source?.webComposer == null || widget.thread == null || widget.thread!.id > 0)
+                              if (widget.source?.flat != true || widget.thread == null || widget.thread!.id > 0)
                               GlassTextButton(
                                 key: const ValueKey('review-compose'),
                                 compact: true,
@@ -536,7 +536,7 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
                                   children: [
                                     Expanded(
                                       child: AppText(
-                                        widget.source?.webComposer != null ? '查看全文' : '${review.replies} 条回复 · 查看全文',
+                                        widget.source?.flat == true ? '查看全文' : '${review.replies} 条回复 · 查看全文',
                                       ),
                                     ),
                                     const ArchiveIcon(

@@ -35,6 +35,7 @@ class OnlineReviewSource {
     required this.accountName,
     this.chapterId,
     this.webComposer,
+    this.flat = false,
     this.canPublish = true,
     this.canReply = true,
   });
@@ -44,7 +45,7 @@ class OnlineReviewSource {
   final String? Function() accountName;
   final int? chapterId;
   final Future<Uri> Function(int? reply)? webComposer;
-  final bool canPublish, canReply;
+  final bool canPublish, canReply, flat;
 }
 
 class WenkuReviewFeed extends ChangeNotifier {
