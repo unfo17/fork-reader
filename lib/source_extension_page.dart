@@ -10,17 +10,21 @@ import 'loading_ui.dart';
 import 'source_extensions.dart';
 
 typedef OpenExtensionBook = void Function(BuildContext context, Novel book);
+typedef OpenConnector =
+    void Function(BuildContext context, InstalledSourceExtension source);
 
 void openSourceExtensions(
   BuildContext context,
   SourceExtensions extensions, {
   required OpenExtensionBook onOpen,
+  required OpenConnector onOpenConnector,
   required bool reduceMotion,
 }) => pushNovelPage<void>(
   context,
   SourceExtensionsPage(
     extensions: extensions,
     onOpen: onOpen,
+    onOpenConnector: onOpenConnector,
     reduceMotion: reduceMotion,
   ),
   reduceMotion: reduceMotion,
@@ -37,11 +41,13 @@ class SourceExtensionsPage extends StatefulWidget {
     super.key,
     required this.extensions,
     required this.onOpen,
+    required this.onOpenConnector,
     required this.reduceMotion,
   });
 
   final SourceExtensions extensions;
   final OpenExtensionBook onOpen;
+  final OpenConnector onOpenConnector;
   final bool reduceMotion;
 
   @override
@@ -51,38 +57,40 @@ class SourceExtensionsPage extends StatefulWidget {
 class _SourceExtensionsPageState extends State<SourceExtensionsPage> {
   bool _busy = false;
 
-  Future<void> _add() async {
+  Future<void> _add({String? indexUrl}) async {
     if (_busy) return;
-    final address = await showDialog<String>(
-      context: context,
-      builder: (context) {
-        var value = '';
-        return AlertDialog(
-          title: const AppText('添加书源仓库'),
-          content: TextField(
-            autofocus: true,
-            keyboardType: TextInputType.url,
-            textInputAction: TextInputAction.go,
-            decoration: const InputDecoration(
-              labelText: '仓库索引网址',
-              hintText: 'https://…/index.json',
-            ),
-            onChanged: (text) => value = text,
-            onSubmitted: (text) => Navigator.pop(context, text),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const AppText('取消'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(context, value),
-              child: const AppText('添加'),
-            ),
-          ],
+    final address =
+        indexUrl ??
+        await showDialog<String>(
+          context: context,
+          builder: (context) {
+            var value = '';
+            return AlertDialog(
+              title: const AppText('添加书源仓库'),
+              content: TextField(
+                autofocus: true,
+                keyboardType: TextInputType.url,
+                textInputAction: TextInputAction.go,
+                decoration: const InputDecoration(
+                  labelText: '仓库索引网址',
+                  hintText: 'https://…/index.json',
+                ),
+                onChanged: (text) => value = text,
+                onSubmitted: (text) => Navigator.pop(context, text),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const AppText('取消'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context, value),
+                  child: const AppText('添加'),
+                ),
+              ],
+            );
+          },
         );
-      },
-    );
     if (!mounted || address == null || address.trim().isEmpty) return;
     setState(() => _busy = true);
     try {
@@ -144,11 +152,21 @@ class _SourceExtensionsPageState extends State<SourceExtensionsPage> {
             extensions: widget.extensions,
             reduceMotion: widget.reduceMotion,
             onOpen: widget.onOpen,
+            onOpenConnector: widget.onOpenConnector,
             allowUninstall: true,
           ),
           const SizedBox(height: 24),
           const AppText('书源仓库'),
           const SizedBox(height: 8),
+          if (!widget.extensions.indexes.contains(
+            Uri.parse(readingSourcesIndex),
+          ))
+            GlassTextButton(
+              onPressed: _busy
+                  ? null
+                  : () => _add(indexUrl: readingSourcesIndex),
+              child: const AppText('添加 Reading 书源仓库'),
+            ),
           if (widget.extensions.indexes.isEmpty)
             const AppText('暂无仓库。点击右上角添加索引网址。'),
           for (final url in widget.extensions.indexes)
@@ -180,12 +198,14 @@ class InstalledSourceList extends StatelessWidget {
     required this.extensions,
     required this.reduceMotion,
     required this.onOpen,
+    required this.onOpenConnector,
     this.allowUninstall = false,
   });
 
   final SourceExtensions extensions;
   final bool reduceMotion, allowUninstall;
   final OpenExtensionBook onOpen;
+  final OpenConnector onOpenConnector;
 
   Future<void> _uninstall(
     BuildContext context,
@@ -221,15 +241,21 @@ class InstalledSourceList extends StatelessWidget {
                 title: AppText(source.name),
                 subtitle: AppText(source.base.host),
                 leading: const ArchiveIcon(CupertinoIcons.book),
-                onTap: () => pushNovelPage<void>(
-                  context,
-                  _ExtensionBooksPage(
-                    repository: extensions.source(source.id),
-                    name: source.name,
-                    onOpen: onOpen,
-                  ),
-                  reduceMotion: reduceMotion,
-                ),
+                onTap: () {
+                  if (source.connector != null) {
+                    onOpenConnector(context, source);
+                  } else {
+                    pushNovelPage<void>(
+                      context,
+                      _ExtensionBooksPage(
+                        repository: extensions.source(source.id),
+                        name: source.name,
+                        onOpen: onOpen,
+                      ),
+                      reduceMotion: reduceMotion,
+                    );
+                  }
+                },
                 trailing: allowUninstall
                     ? GlassIconButton(
                         icon: CupertinoIcons.trash,

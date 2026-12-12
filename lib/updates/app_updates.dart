@@ -18,8 +18,8 @@ const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
   defaultValue: readiumUpdateRepository,
 );
-const currentAppVersion = '1.0.1-readium-preview.35';
-const currentAppBuild = 2431;
+const currentAppVersion = '1.0.1-readium-preview.36';
+const currentAppBuild = 2432;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(

@@ -116,6 +116,8 @@ import 'reader_text.dart';
 import 'reading_history.dart';
 import 'auto_novel_repository.dart';
 import 'source_extension_page.dart';
+import 'source_extensions.dart';
+import 'novelia_account_page.dart';
 import 'auto_novel_downloads.dart';
 import 'glass_choices.dart';
 import 'recent_searches.dart';
@@ -278,6 +280,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       showHeader: false,
       compactMainPageControls: true,
       feed: _catalog,
+      onOpenConnectorCatalogue: _openConnectorCatalogue,
       onSourceChanged: () {
         _searchStarted = false;
         unawaited(_searchFeed.reloadSource(load: false));
@@ -288,6 +291,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       repository: repository,
       noveliaSession: _autoNovel?.session,
       novalPieSession: _autoNovel?.novalPieSession,
+      extensions: _autoNovel?.extensions,
       onOpenSourceExtensions: _autoNovel != null ? discovery.openExtensions : null,
       onOpenReadingHistory: (context) =>
           openReadingHistory(context, widget.state, repository),
@@ -395,7 +399,11 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
 
   Future<void> _resumeNovalPie() async {
     final source = _autoNovel;
-    if (source == null || widget.network?.offline == true) return;
+    if (source == null ||
+        widget.network?.offline == true ||
+        !source.connectorInstalled(ReadingSourceConnector.novalPie)) {
+      return;
+    }
     final session = source.novalPieSession;
     if (session == null || !await session.restore() || !mounted ||
         !source.catalogue.isNovalPie) {
@@ -405,6 +413,22 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     if (_searchOpen && _searchScope == 0 && _searchFeed.error != null) {
       unawaited(_searchFeed.retry());
     }
+  }
+
+  void _openConnectorCatalogue(BuildContext page, AutoNovelCatalogue catalogue) {
+    final source = _autoNovel;
+    if (source == null || !_visibleTabs.contains(0)) {
+      showNovelFeedback(page, '当前阅读模式下无法打开「发现」');
+      return;
+    }
+    if (_searchOpen) _closeSearch();
+    source.catalogue = catalogue;
+    _catalogStarted = true;
+    _searchStarted = false;
+    unawaited(_catalog.reloadSource());
+    unawaited(_searchFeed.reloadSource(load: false));
+    Navigator.of(page).popUntil((route) => route.isFirst);
+    _selectTab(0);
   }
 
   void _navigationChanged() {
@@ -1144,6 +1168,7 @@ class DiscoverPage extends StatelessWidget {
     this.categoryTitle,
     this.onChooseCategory,
     this.onSourceChanged,
+    this.onOpenConnectorCatalogue,
   });
   final List<Novel> books;
   final LibraryState state;
@@ -1155,6 +1180,7 @@ class DiscoverPage extends StatelessWidget {
   final String? categoryTitle;
   final void Function(BuildContext context)? onChooseCategory;
   final VoidCallback? onSourceChanged;
+  final void Function(BuildContext, AutoNovelCatalogue)? onOpenConnectorCatalogue;
   AutoNovelRepository? get _autoNovel => switch (repository) {
     OfflineNovelRepository(remote: final AutoNovelRepository source) => source,
     _ => null,
@@ -1167,9 +1193,38 @@ class DiscoverPage extends StatelessWidget {
     if (_autoNovel case final source?) {
       openSourceExtensions(
         context, source.extensions, onOpen: _openExtensionBook,
+        onOpenConnector: _openConnector,
         reduceMotion: state.reduceMotion,
       );
     }
+  }
+
+  void _openConnector(BuildContext context, InstalledSourceExtension entry) {
+    final source = _autoNovel;
+    final connector = entry.connector;
+    if (source == null || connector == null || !source.connectorInstalled(connector)) {
+      showNovelFeedback(context, '当前平台无法打开此书源');
+      return;
+    }
+    final pie = connector == ReadingSourceConnector.novalPie;
+    if (pie ? source.hasNovalPie : source.hasNovelia) {
+      onOpenConnectorCatalogue?.call(
+        context,
+        pie ? AutoNovelCatalogue.novalPie : AutoNovelCatalogue.web,
+      );
+      return;
+    }
+    pushNovelPage<void>(
+      context,
+      ArchiveFeaturePage(
+        title: entry.name,
+        code: entry.base.host,
+        child: pie
+            ? NovalPieAccountPage(session: source.novalPieSession!, reduceMotion: state.reduceMotion)
+            : NoveliaAccountPage(session: source.session),
+      ),
+      reduceMotion: state.reduceMotion,
+    );
   }
 
   Widget buildHeader(BuildContext context) => Row(
@@ -1234,6 +1289,7 @@ class DiscoverPage extends StatelessWidget {
               extensions: source.extensions,
               reduceMotion: state.reduceMotion,
               onOpen: _openExtensionBook,
+              onOpenConnector: _openConnector,
             ),
           ],
         ),

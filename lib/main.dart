@@ -87,10 +87,7 @@ Future<void> main() async {
               ? NovalPieSession(preferences) : null,
         )
       : null;
-  final onlineSessions = Future.wait<void>([
-    if (online != null) online.session.restore(),
-    if (online?.novalPieSession case final session?) session.restore(),
-  ]);
+  final onlineSessions = online?.restoreInstalledSessions() ?? Future<void>.value();
   final repository = online != null
       ? await openApplicationLibrary(
           remote: online,

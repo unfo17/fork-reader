@@ -2,6 +2,8 @@
 
 从「我的 → 设置 → 书源扩展」添加仓库的 `index.json` 网址。在仓库里选择要安装的书源。安装后可在「发现」的书源扩展入口浏览和搜索，也可从「已安装」打开书源。卸载扩展会保留书签、阅读记录和已下载章节。
 
+机翻机器人和 NovalPie 可在独立的 [Reading 书源仓库](https://github.com/unfo17/reading-sources)按需安装。账号连接器会读取仓库声明的目录入口，登录和 EPUB 下载使用应用内的连接器。
+
 ## 复制一个可运行的示例
 
 [示例仓库](./source-extension-example/index.json)提供一部自编短篇。可直接添加它的 [HTTPS 索引](https://raw.githubusercontent.com/unfo17/fork-reader/codex/reader-catalogue-search/docs/source-extension-example/index.json)。

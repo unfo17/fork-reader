@@ -28,6 +28,7 @@ import 'reading_moments_settings_page.dart';
 import 'reading_widget_controller.dart' show ReadingWidgetBridge;
 import 'reading_widget_settings_page.dart';
 import 'setting_menu.dart';
+import 'source_extensions.dart';
 import 'ui_notifiers.dart';
 
 class SettingsPage extends StatelessWidget {
@@ -41,6 +42,7 @@ class SettingsPage extends StatelessWidget {
     this.noveliaSession,
     this.novalPieSession,
     this.onOpenSourceExtensions,
+    this.extensions,
   });
   final LibraryState state;
   final void Function(BuildContext)? onOpenReadingHistory;
@@ -50,6 +52,7 @@ class SettingsPage extends StatelessWidget {
   final NoveliaSession? noveliaSession;
   final NovalPieSession? novalPieSession;
   final void Function(BuildContext)? onOpenSourceExtensions;
+  final SourceExtensions? extensions;
 
   Widget buildHeader(BuildContext context) => Align(
     alignment: Alignment.centerLeft,
@@ -59,7 +62,7 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ActiveListenableBuilder(
     listenable: Listenable.merge([
-      state.settingsChanges, noveliaSession?.account, novalPieSession?.account,
+      state.settingsChanges, noveliaSession?.account, novalPieSession?.account, extensions,
     ]),
     builder: (context) {
       final entries = <Widget>[
@@ -71,12 +74,13 @@ class SettingsPage extends StatelessWidget {
             icon: CupertinoIcons.square_stack_3d_up,
             onTap: () => open(context),
           ),
-        if (noveliaSession case final session?)
+        if (noveliaSession case final session?
+            when extensions?.managed(ReadingSourceConnector.novelia) != null)
           FeatureEntry(
             key: const ValueKey('settings-novelia-account'),
             title: '机翻机器人账号',
             subtitle: session.account.value == null
-                ? '登录后显示「发现」'
+                ? '登录后浏览书籍'
                 : state.localReaderMode
                 ? '已登录 · 本地阅读模式中隐藏「发现」'
                 : '已登录 · ${session.account.value}',
@@ -92,7 +96,8 @@ class SettingsPage extends StatelessWidget {
               slot: ('settings', 'novelia-account'),
             ),
           ),
-        if (novalPieSession case final session?)
+        if (novalPieSession case final session?
+            when extensions?.managed(ReadingSourceConnector.novalPie) != null)
           FeatureEntry(
             key: const ValueKey('settings-novalpie-account'),
             title: 'NovalPie 账号',
@@ -246,8 +251,7 @@ class SettingsPage extends StatelessWidget {
   );
 
   List<Widget> _usageOptions(BuildContext context) {
-    final online = (noveliaSession?.account.value != null ||
-        novalPieSession?.account.value != null) && !state.localReaderMode;
+    final online = extensions?.installed.isNotEmpty == true && !state.localReaderMode;
     final scopes = {
       if (online) ReadingEntry.discovery,
       ReadingEntry.shelf,

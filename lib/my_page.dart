@@ -14,6 +14,7 @@ import 'offline_widgets.dart';
 import 'novalpie_session.dart';
 import 'novelia_session.dart';
 import 'settings_page.dart';
+import 'source_extensions.dart';
 import 'ui_notifiers.dart';
 import 'updates/app_updates.dart';
 import 'updates/update_page.dart';
@@ -29,6 +30,7 @@ class MyPage extends StatelessWidget {
     this.noveliaSession,
     this.novalPieSession,
     this.onOpenSourceExtensions,
+    this.extensions,
   });
   final LibraryState state;
   final NovelRepository repository;
@@ -38,6 +40,7 @@ class MyPage extends StatelessWidget {
   final NoveliaSession? noveliaSession;
   final NovalPieSession? novalPieSession;
   final void Function(BuildContext)? onOpenSourceExtensions;
+  final SourceExtensions? extensions;
 
   Widget buildHeader(BuildContext context) => const Align(
     alignment: Alignment.centerLeft,
@@ -117,6 +120,7 @@ class MyPage extends StatelessWidget {
                       noveliaSession: noveliaSession,
                       novalPieSession: novalPieSession,
                       onOpenSourceExtensions: onOpenSourceExtensions,
+                      extensions: extensions,
                     ),
                   ),
                   reduceMotion: state.reduceMotion,

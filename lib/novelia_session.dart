@@ -92,6 +92,14 @@ class NoveliaSession {
     }
   }
 
+  /// Stop refreshing while the extension is uninstalled, keeping the vault
+  /// available if the user installs it again.
+  void suspend() {
+    _generation++;
+    _renewing = null;
+    _clear();
+  }
+
   Future<String?> tokenForRequest({bool force = false}) async {
     if (!force &&
         _expires?.isAfter(DateTime.now().add(const Duration(minutes: 1))) ==

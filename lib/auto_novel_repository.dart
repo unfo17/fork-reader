@@ -86,7 +86,10 @@ class AutoNovelRepository extends NovelRepository {
     }
     this.session.account.addListener(_updateDiscoveryAccount);
     novalPieSession?.account.addListener(_updateDiscoveryAccount);
-    extensions.addListener(_updateDiscoveryAccount);
+    _installedConnectors.addAll(
+      ReadingSourceConnector.values.where(connectorInstalled),
+    );
+    extensions.addListener(_extensionsChanged);
     _updateDiscoveryAccount();
   }
 
@@ -104,29 +107,73 @@ class AutoNovelRepository extends NovelRepository {
   final NoveliaSession session;
   final NovalPieSession? novalPieSession;
   final SourceExtensions extensions;
-  late final NovalPieRepository? novalPie = switch (novalPieSession) {
+  late final NovalPieRepository? _novalPie = switch (novalPieSession) {
     final value? => NovalPieRepository(value),
     null => null,
   };
+  NovalPieRepository? get novalPie =>
+      connectorInstalled(ReadingSourceConnector.novalPie) ? _novalPie : null;
   final discoveryAccount = ValueNotifier<String?>(null);
-  bool get hasNovelia => session.account.value != null;
-  bool get hasNovalPie => novalPieSession?.account.value != null;
-  Iterable<AutoNovelCatalogue> get catalogues => AutoNovelCatalogue.values
-      .where((value) => value.isNovalPie ? hasNovalPie : hasNovelia);
+  final _installedConnectors = <ReadingSourceConnector>{};
+  bool connectorInstalled(ReadingSourceConnector connector) =>
+      extensions.managed(connector) != null &&
+      (connector != ReadingSourceConnector.novalPie || novalPieSession != null);
+  bool get hasNovelia =>
+      connectorInstalled(ReadingSourceConnector.novelia) &&
+      session.account.value != null;
+  bool get hasNovalPie =>
+      connectorInstalled(ReadingSourceConnector.novalPie) &&
+      novalPieSession?.account.value != null;
+  Iterable<AutoNovelCatalogue> get catalogues sync* {
+    final novelia = hasNovelia
+        ? extensions.managed(ReadingSourceConnector.novelia)!.catalogues
+        : const <String>{};
+    final pie = hasNovalPie
+        ? extensions.managed(ReadingSourceConnector.novalPie)!.catalogues
+        : const <String>{};
+    yield* AutoNovelCatalogue.values.where(
+      (value) => (value.isNovalPie ? pie : novelia).contains(value.name),
+    );
+  }
+
+  Future<void> restoreInstalledSessions() async {
+    await Future.wait<void>([
+      if (connectorInstalled(ReadingSourceConnector.novelia)) session.restore(),
+      if (connectorInstalled(ReadingSourceConnector.novalPie))
+        novalPieSession!.restore().then<void>((_) {}),
+    ]);
+  }
+
+  void _extensionsChanged() {
+    final installed = ReadingSourceConnector.values
+        .where(connectorInstalled)
+        .toSet();
+    final activated = installed.difference(_installedConnectors);
+    final removed = _installedConnectors.difference(installed);
+    _installedConnectors
+      ..clear()
+      ..addAll(installed);
+    if (removed.contains(ReadingSourceConnector.novelia)) session.suspend();
+    if (activated.contains(ReadingSourceConnector.novelia))
+      unawaited(session.restore());
+    if (activated.contains(ReadingSourceConnector.novalPie))
+      unawaited(novalPieSession!.restore());
+    _updateDiscoveryAccount();
+  }
 
   void _updateDiscoveryAccount() {
-    if (catalogue.isNovalPie ? !hasNovalPie : !hasNovelia) {
+    if (!catalogues.contains(catalogue)) {
       catalogue = hasNovalPie
           ? AutoNovelCatalogue.novalPie
           : AutoNovelCatalogue.web;
       favoredFolder = 'all';
     }
-    discoveryAccount.value = switch ((hasNovelia, hasNovalPie)) {
-      (true, true) => 'novelia+novalpie',
-      (true, false) => 'novelia',
-      (false, true) => 'novalpie',
-      _ => extensions.installed.isEmpty ? null : 'extensions',
-    };
+    final visible = catalogues.map((value) => value.name).join(',');
+    discoveryAccount.value = visible.isNotEmpty
+        ? visible
+        : extensions.installed.isEmpty
+        ? null
+        : 'extensions';
   }
 
   String rankPeriod = '每周';
@@ -165,7 +212,9 @@ class AutoNovelRepository extends NovelRepository {
   Set<String> blockedTags = const {};
 
   static bool isBookId(int id) => id >= _idStart && id < _idEnd;
-  bool owns(int id) => _keys.containsKey(id);
+  bool owns(int id) =>
+      connectorInstalled(ReadingSourceConnector.novelia) &&
+      _keys.containsKey(id);
   String? favoriteFolder(int id) => _text(_metadata[id]?['favored']).isEmpty
       ? null
       : _text(_metadata[id]?['favored']);
@@ -263,6 +312,9 @@ class AutoNovelRepository extends NovelRepository {
     Uri? authority,
     Map<String, Object>? body,
   }) async {
+    if (!connectorInstalled(ReadingSourceConnector.novelia)) {
+      throw const FormatException('请先安装机翻机器人书源');
+    }
     final origin = (authority ?? _endpoint).origin;
     if (uri.origin != origin || uri.userInfo.isNotEmpty) {
       throw const FormatException('机翻机器人请求地址无效');
@@ -673,10 +725,12 @@ class AutoNovelRepository extends NovelRepository {
   @override
   Future<Novel?> find(int id) async => SourceExtensions.owns(id)
       ? await extensions.sourceForBook(id)?.find(id)
-      : novalPie?.owns(id) == true
-      ? novalPie!.detail(id)
+      : NovalPieRepository.isBookId(id)
+      ? await novalPie?.detail(id)
       : owns(id)
       ? _load(id)
+      : isBookId(id)
+      ? null
       : _legacy.find(id);
 
   Future<Novel> _load(int id) async {
@@ -690,11 +744,17 @@ class AutoNovelRepository extends NovelRepository {
   @override
   Future<Novel> detail(Novel novel) => SourceExtensions.owns(novel.id)
       ? _extensionBook(novel.id).detail(novel)
-      : novalPie?.owns(novel.id) == true
-      ? novalPie!.detail(novel.id)
+      : NovalPieRepository.isBookId(novel.id)
+      ? _pieSource().detail(novel.id)
       : owns(novel.id)
       ? _load(novel.id)
+      : isBookId(novel.id) &&
+            !connectorInstalled(ReadingSourceConnector.novelia)
+      ? Future.error(const FormatException('请先安装机翻机器人书源'))
       : _legacy.detail(novel);
+
+  NovalPieRepository _pieSource() =>
+      novalPie ?? (throw const FormatException('请先安装 NovalPie 书源'));
 
   ExtensionNovelRepository _extensionBook(int id) =>
       extensions.sourceForBook(id) ??
@@ -703,7 +763,10 @@ class AutoNovelRepository extends NovelRepository {
   @override
   Future<List<NovelChapter>> chapters(int id) async {
     if (SourceExtensions.owns(id)) return _extensionBook(id).chapters(id);
-    if (novalPie?.owns(id) == true) return novalPie!.chapters(id);
+    if (NovalPieRepository.isBookId(id)) return _pieSource().chapters(id);
+    if (isBookId(id) && !connectorInstalled(ReadingSourceConnector.novelia)) {
+      throw const FormatException('请先安装机翻机器人书源');
+    }
     if (!owns(id)) return _legacy.chapters(id);
     final data = _metadata[id];
     return (data == null ? await _load(id) : _novel(id, data, full: true))
@@ -715,8 +778,9 @@ class AutoNovelRepository extends NovelRepository {
     if (SourceExtensions.owns(novelId)) {
       return _extensionBook(novelId).chapterContent(novelId, chapter);
     }
-    if (novalPie?.owns(novelId) == true)
-      return novalPie!.chapterContent(novelId, chapter);
+    if (NovalPieRepository.isBookId(novelId)) {
+      return _pieSource().chapterContent(novelId, chapter);
+    }
     final key = _keys[novelId];
     if (key == null) return _legacy.chapterContent(novelId, chapter);
     if (!_chapters.containsKey(novelId)) await chapters(novelId);

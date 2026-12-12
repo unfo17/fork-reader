@@ -15,6 +15,36 @@ import 'source_extension_http.dart';
 const _indexLimit = 256 * 1024;
 const _contentLimit = 2 * 1024 * 1024;
 const _maxReferences = 4000;
+const readingSourcesIndex =
+    'https://raw.githubusercontent.com/unfo17/reading-sources/main/index.json';
+
+enum ReadingSourceConnector {
+  novelia('cc.novelia.reading', 'n.novelia.cc', {
+    'web',
+    'wenku',
+    'syosetuRank',
+    'kakuyomuRank',
+    'webFavorites',
+    'wenkuFavorites',
+  }, 'web'),
+  novalPie('cc.novalpie.reading', 'novalpie.cc', {
+    'novalPie',
+    'novalPieFavorites',
+  }, 'novalPie');
+
+  const ReadingSourceConnector(
+    this.id,
+    this.host,
+    this.catalogues,
+    this.defaultCatalogue,
+  );
+  final String id, host, defaultCatalogue;
+  final Set<String> catalogues;
+
+  static ReadingSourceConnector parse(Object? value) =>
+      values.where((connector) => connector.name == value).firstOrNull ??
+      (throw const FormatException('此扩展需要更新 Reading'));
+}
 
 Map<String, dynamic> _object(Object? value) {
   if (value is Map<String, dynamic>) return value;
@@ -90,13 +120,30 @@ class InstalledSourceExtension {
       id = _identifier(value['id']),
       name = _text(value['name'], 100),
       version = _version(value['version']),
+      connector = value['format'] == 'connector'
+          ? ReadingSourceConnector.parse(value['connector'])
+          : null,
       base = value['baseUrl'] == null
           ? manifest
           : sourceHttps(_text(value['baseUrl'])),
       format = _text(value['format'], 12),
-      catalog = _text(value['catalog']) {
-    if (value['schema'] != 1 || !const {'json', 'html'}.contains(format)) {
+      catalog = value['format'] == 'connector' ? '' : _text(value['catalog']) {
+    if (value['schema'] != 1 ||
+        !const {'json', 'html', 'connector'}.contains(format)) {
       throw const FormatException('书源描述格式不兼容');
+    }
+    if (connector case final managed?) {
+      if (index.toString() != readingSourcesIndex ||
+          manifest.origin != index.origin ||
+          id != managed.id ||
+          base != Uri.https(managed.host) ||
+          !catalogues.contains(managed.defaultCatalogue) ||
+          !managed.catalogues.containsAll(catalogues) ||
+          value['search'] != null ||
+          value['selectors'] != null) {
+        throw const FormatException('账号书源必须来自 Reading 书源仓库');
+      }
+      return;
     }
     sourceRelative(catalog, base);
     if (format == 'html') {
@@ -126,7 +173,12 @@ class InstalledSourceExtension {
   final Uri index, manifest, base;
   final String id, name, format, catalog;
   final int version;
+  final ReadingSourceConnector? connector;
   final Map<String, dynamic> document;
+  Set<String> get catalogues => _items(
+    document['catalogues'],
+    16,
+  ).map((value) => _text(value, 64)).toSet();
   Map<String, dynamic> get selectors => _object(document['selectors']);
 
   Map<String, Object> toJson() => {
@@ -188,6 +240,10 @@ class SourceExtensions extends ChangeNotifier {
   List<InstalledSourceExtension> get installed =>
       List.unmodifiable(_installed.values);
   InstalledSourceExtension? installedById(String id) => _installed[id];
+  InstalledSourceExtension? managed(ReadingSourceConnector connector) {
+    final source = _installed[connector.id];
+    return source?.connector == connector ? source : null;
+  }
 
   List<dynamic> _savedList(String key) {
     try {
@@ -289,8 +345,12 @@ class SourceExtensions extends ChangeNotifier {
     notifyListeners();
   });
 
-  ExtensionNovelRepository source(String id) =>
-      _sources.putIfAbsent(id, () => ExtensionNovelRepository._(this, id));
+  ExtensionNovelRepository source(String id) {
+    if (_installed[id]?.connector != null) {
+      throw const FormatException('请通过账号书源入口打开');
+    }
+    return _sources.putIfAbsent(id, () => ExtensionNovelRepository._(this, id));
+  }
 
   ExtensionNovelRepository? sourceForBook(int id) {
     final reference = _references[id];
