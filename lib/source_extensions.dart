@@ -10,13 +10,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'book_search.dart';
 import 'catalog.dart';
 import 'reader_rich_content.dart';
+import 'source_driver.dart';
 import 'source_extension_http.dart';
+
+export 'source_extension_http.dart' show readingSourcesIndex;
 
 const _indexLimit = 256 * 1024;
 const _contentLimit = 2 * 1024 * 1024;
 const _maxReferences = 4000;
-const readingSourcesIndex =
-    'https://raw.githubusercontent.com/unfo17/reading-sources/main/index.json';
 
 enum ReadingSourceConnector {
   novelia('cc.novelia.reading', 'n.novelia.cc', {
@@ -143,6 +144,12 @@ class InstalledSourceExtension {
           value['selectors'] != null) {
         throw const FormatException('账号书源必须来自 Reading 书源仓库');
       }
+      if (version > 1 || value.containsKey('driver')) {
+        driver = SourceDriver(
+          value['driver'],
+          browser: managed == ReadingSourceConnector.novalPie,
+        );
+      }
       return;
     }
     sourceRelative(catalog, base);
@@ -174,6 +181,7 @@ class InstalledSourceExtension {
   final String id, name, format, catalog;
   final int version;
   final ReadingSourceConnector? connector;
+  SourceDriver? driver;
   final Map<String, dynamic> document;
   Set<String> get catalogues => _items(
     document['catalogues'],
@@ -242,7 +250,34 @@ class SourceExtensions extends ChangeNotifier {
   InstalledSourceExtension? installedById(String id) => _installed[id];
   InstalledSourceExtension? managed(ReadingSourceConnector connector) {
     final source = _installed[connector.id];
-    return source?.connector == connector ? source : null;
+    return source?.connector == connector && source?.driver != null
+        ? source
+        : null;
+  }
+
+  /// Preview 36 persisted catalogues without the connection rules. Upgrade
+  /// those installs once without changing which accounts were enabled.
+  Future<void> upgradeLegacyConnectors() async {
+    final legacy = installed
+        .where((source) => source.connector != null && source.driver == null)
+        .toList();
+    final url = Uri.parse(readingSourcesIndex);
+    if (legacy.isEmpty || !_indexes.contains(url)) return;
+    try {
+      final index = await loadIndex(url);
+      for (final source in legacy) {
+        final entry = index.entries
+            .where(
+              (item) => item.id == source.id && item.version > source.version,
+            )
+            .firstOrNull;
+        if (entry == null) continue;
+        final updated = await inspect(index, entry);
+        if (identical(_installed[source.id], source)) await install(updated);
+      }
+    } on Exception {
+      // Keep the old entry and offer a manual update when the network returns.
+    }
   }
 
   List<dynamic> _savedList(String key) {
@@ -269,7 +304,18 @@ class SourceExtensions extends ChangeNotifier {
   );
 
   Future<SourceExtensionIndex> addIndex(String address) async {
-    final index = await loadIndex(sourceHttps(address.trim()));
+    final url = sourceHttps(address.trim());
+    final official =
+        const {
+          '/unfo17/reading-sources',
+          '/unfo17/reading-sources/',
+          '/unfo17/reading-sources/blob/main/index.json',
+        }.contains(url.path) &&
+        url.host == 'github.com' &&
+        !url.hasQuery;
+    final index = await loadIndex(
+      official ? Uri.parse(readingSourcesIndex) : url,
+    );
     await _write(() async {
       if (_indexes.contains(index.url)) return;
       if (_indexes.length >= 32) throw const FormatException('最多添加 32 个书源仓库');

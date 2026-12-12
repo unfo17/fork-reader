@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'source_driver.dart';
+
 /// The official Novelia account API accepts the same app identifier as its
 /// reader website. Passwords are sent once over HTTPS and are never stored.
 class NoveliaSession {
@@ -19,6 +21,9 @@ class NoveliaSession {
 
   static const _vault = MethodChannel('org.mewx.wenku8/novelia_session');
   final Uri _authority;
+  SourceDriver? Function()? configuration;
+  SourceDriver get _driver =>
+      configuration?.call() ?? (throw const FormatException('请先安装或更新机翻机器人书源'));
   final Future<String?> Function() _readVault;
   final Future<void> Function(String?) _writeVault;
   final _account = ValueNotifier<String?>(null);
@@ -44,6 +49,7 @@ class NoveliaSession {
   }
 
   Future<void> restore() async {
+    if (configuration?.call() == null) return;
     final generation = _generation;
     try {
       final record = await _readVault();
@@ -65,7 +71,11 @@ class NoveliaSession {
     final generation = _generation;
     final result = await _post(
       'login',
-      body: {'username': username.trim(), 'password': password, 'app': 'n'},
+      body: {
+        _driver.value('usernameField'): username.trim(),
+        _driver.value('passwordField'): password,
+        _driver.value('appField'): _driver.value('app'),
+      },
     );
     if (generation != _generation) return;
     _cookies.clear();
@@ -129,7 +139,7 @@ class NoveliaSession {
     try {
       final result = await _post(
         'refresh',
-        query: {'app': 'n'},
+        query: {_driver.value('appField'): _driver.value('app')},
         cookies: _cookies,
       );
       if (generation != _generation) return null;
@@ -171,25 +181,30 @@ class NoveliaSession {
       utf8.decode(base64Url.decode(base64Url.normalize(segments[1]))),
     );
     if (payload is! Map ||
-        payload['sub'] is! String ||
-        payload['exp'] is! int) {
+        _driver.read(payload, 'account') is! String ||
+        _driver.read(payload, 'expires') is! int) {
       throw const FormatException('官网未返回有效的登录会话');
     }
     final expires = DateTime.fromMillisecondsSinceEpoch(
-      (payload['exp'] as int) * 1000,
+      (_driver.read(payload, 'expires') as int) * 1000,
     );
     final remaining = expires.difference(DateTime.now());
-    final created = payload['crat'];
-    final role = payload['role'];
+    final created = _driver.read(payload, 'created');
+    final role = _driver.read(payload, 'role');
     _fullWebCatalogueSince =
         created is int &&
             created > 0 &&
-            const {'restricted', 'member', 'trusted', 'admin'}.contains(role)
-        ? created + const Duration(days: 30).inSeconds
+            _driver.value('catalogueRoles').split(',').contains(role)
+        ? created +
+              Duration(
+                days: int.tryParse(_driver.value('catalogueAgeDays')) ?? 30,
+              ).inSeconds
         : null;
     _token = token.trim();
     _expires = expires;
-    _account.value = remaining.isNegative ? null : payload['sub'] as String;
+    _account.value = remaining.isNegative
+        ? null
+        : _driver.read(payload, 'account') as String;
     _expiryTimer?.cancel();
     if (!remaining.isNegative) _planRenewal(expires, remaining);
   }
@@ -241,14 +256,14 @@ class NoveliaSession {
     Map<String, String>? query,
     Map<String, String> cookies = const {},
   }) async {
-    final uri = _authority.replace(
-      pathSegments: ['api', 'v1', 'auth', operation],
-      queryParameters: query,
-    );
+    final driver = _driver;
+    final uri = _authority
+        .resolve(driver.route(operation))
+        .replace(queryParameters: query);
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15);
     try {
-      final request = await client.postUrl(uri);
+      final request = await client.openUrl(driver.method(operation), uri);
       request.followRedirects = false;
       request.cookies.addAll(
         cookies.entries.map((item) => Cookie(item.key, item.value)),
@@ -279,7 +294,12 @@ class NoveliaSession {
           .bind(response)
           .join()
           .timeout(const Duration(seconds: 15));
-      return (value: value, cookies: response.cookies);
+      if (operation == 'logout' || driver.value('tokenFormat') == 'text') {
+        return (value: value, cookies: response.cookies);
+      }
+      final token = driver.read(jsonDecode(value), 'token');
+      if (token is! String) throw const FormatException('官网未返回登录会话');
+      return (value: token, cookies: response.cookies);
     } finally {
       client.close(force: true);
     }

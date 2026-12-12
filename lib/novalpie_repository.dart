@@ -5,11 +5,21 @@ import 'book_search.dart';
 import 'catalog.dart';
 import 'novalpie_session.dart';
 import 'reader_rich_content.dart';
+import 'source_driver.dart';
 import 'tag_catalogue.dart';
 import 'wenku_reviews.dart';
 
 class NovalPieRepository {
-  NovalPieRepository(this.client);
+  NovalPieRepository(this.client, {required this.configuration});
+
+  final SourceDriver? Function() configuration;
+  SourceDriver get _driver =>
+      configuration() ?? (throw const FormatException('请先安装或更新 NovalPie 书源'));
+  String _route(String key, [Map<String, Object> arguments = const {}]) =>
+      _driver.route(key, arguments);
+  Object? _field(Object? object, String key) => _driver.read(object, key);
+  String _textField(Object? object, String key) =>
+      _firstText(_driver.readAll(object, key).toList());
 
   final NovalPieClient client;
   static const _baseId = 0x20000000;
@@ -22,13 +32,22 @@ class NovalPieRepository {
   final _canExport = <int, bool>{};
   final _favoriteTypes = <int, String>{};
 
+  void clearCatalogueCache() {
+    _details.clear();
+    _chapterTranslations.clear();
+    _canExport.clear();
+    _favoriteTypes.clear();
+  }
+
   static bool isBookId(int id) => id > _baseId && id < _endId;
   bool owns(int id) => isBookId(id);
   int _siteId(int id) => id - _baseId;
-  Uri sitePage(int id) => NovalPieSession.page('/book/${_siteId(id)}');
-  Uri siteChapter(int id, int chapter) =>
-      NovalPieSession.page('/book/${_siteId(id)}/$chapter');
-  bool canExport(int id) => _canExport[id] == true;
+  Uri sitePage(int id) =>
+      NovalPieSession.page(_route('book', {'book': _siteId(id)}));
+  Uri siteChapter(int id, int chapter) => NovalPieSession.page(
+    _route('chapter', {'book': _siteId(id), 'chapter': chapter}),
+  );
+  bool canExport(int id) => configuration() != null && _canExport[id] == true;
 
   static final _oldIllustrationPlaceholder = RegExp(
     r'(^|\n\n)(?:图片加载中|正在加载图片)[ .…．]*(?=\n\n<!--image-->)',
@@ -61,37 +80,40 @@ class NovalPieRepository {
         (field == BookSearchField.all &&
             RegExp(r'^[#＃]').hasMatch(query.trimLeft()));
     final tags = tagOnly ? tagSearchTerms(query).join(',') : '';
-    final result = await client.get(favorites ? '/favorites' : '/search', {
-      'page': '$page',
-      'limit': '$pageSize',
-      if (favorites) ...{
-        'type': 'novel',
-        'sort_field': 'created_at',
-        'sort_order': 'desc',
-        if (query.isNotEmpty) 'search': query,
-      } else ...{
-        if (tags.isNotEmpty) 'tags': tags,
-        if (!tagOnly && query.isNotEmpty) 'q': query,
-        'scope': switch (field) {
-          BookSearchField.title => 'title',
-          BookSearchField.author => 'author',
-          _ => 'all',
+    final result = await client.get(
+      _route(favorites ? 'favorites' : 'search'),
+      {
+        'page': '$page',
+        'limit': '$pageSize',
+        if (favorites) ...{
+          'type': 'novel',
+          'sort_field': 'created_at',
+          'sort_order': 'desc',
+          if (query.isNotEmpty) 'search': query,
+        } else ...{
+          if (tags.isNotEmpty) 'tags': tags,
+          if (!tagOnly && query.isNotEmpty) 'q': query,
+          'scope': switch (field) {
+            BookSearchField.title => 'title',
+            BookSearchField.author => 'author',
+            _ => 'all',
+          },
+          'match_type': 'fuzzy_strict',
+          'sort_by': switch (sort) {
+            NovelSort.postDate => 'created_at',
+            NovelSort.goodNum => 'favorite_count',
+            NovelSort.allVisit => 'site_read_count',
+            _ => query.isEmpty ? 'updated_at' : 'relevance',
+          },
+          'sort_order': 'desc',
         },
-        'match_type': 'fuzzy_strict',
-        'sort_by': switch (sort) {
-          NovelSort.postDate => 'created_at',
-          NovelSort.goodNum => 'favorite_count',
-          NovelSort.allVisit => 'site_read_count',
-          _ => query.isEmpty ? 'updated_at' : 'relevance',
-        },
-        'sort_order': 'desc',
       },
-    });
+    );
     final data = _unwrap(result);
     final list = data is List
         ? data
         : data is Map
-        ? data['results'] ?? data['favorites'] ?? data['items'] ?? data['list']
+        ? _field(data, 'results')
         : null;
     if (list is! List) throw const FormatException('NovalPie 书目格式有误');
     final books = <Novel>[];
@@ -102,19 +124,9 @@ class NovalPieRepository {
         books.add(book);
       }
     }
-    final pagination = data is Map && data['pagination'] is Map
-        ? data['pagination'] as Map
-        : const {};
-    final total = data is Map
-        ? _integer(
-            data['total'] ??
-                data['total_count'] ??
-                data['totalCount'] ??
-                pagination['total'],
-          )
-        : null;
-    final pages = _integer(pagination['pages'] ?? pagination['total_pages']);
-    final limit = _integer(pagination['limit']);
+    final total = _integer(_field(data, 'total'));
+    final pages = _integer(_field(data, 'pages'));
+    final limit = _integer(_field(data, 'limit'));
     return NovelPage(
       items: books,
       page: page,
@@ -130,9 +142,12 @@ class NovalPieRepository {
 
   Future<Novel> detail(int id) async {
     final numeric = _siteId(id);
-    final metadata = _unwrap(await client.get('/novels/$numeric/detail'));
-    final entries = _unwrap(await client.get('/v2/novels/$numeric/chapters'));
-    if (metadata is! Map || entries is! Map || entries['chapters'] is! List) {
+    final metadata = _unwrap(
+      await client.get(_route('detail', {'book': numeric})),
+    );
+    final entries = _unwrap(await client.get(_route('toc', {'book': numeric})));
+    final rows = _field(entries, 'chapters');
+    if (metadata is! Map || rows is! List) {
       throw const FormatException('NovalPie 图书或目录未返回');
     }
     final book = _book(metadata, expected: numeric);
@@ -140,27 +155,18 @@ class NovalPieRepository {
     final chapters = <NovelChapter>[];
     final translations = <int, String>{};
     final seen = <int>{};
-    for (final entry in (entries['chapters'] as List).whereType<Map>()) {
-      final chapterId = _integer(entry['id'] ?? entry['chapter_id']);
+    for (final entry in rows.whereType<Map>()) {
+      final chapterId = _integer(_field(entry, 'chapterId'));
       if (chapterId == null || chapterId <= 0 || !seen.add(chapterId)) continue;
-      final translated = _firstText([
-        entry['titleZh'],
-        entry['title_zh'],
-        entry['translatedTitle'],
-        entry['translated_title'],
-      ]);
+      final translated = _textField(entry, 'translatedTitle');
       if (translated.isNotEmpty) translations[chapterId] = translated;
-      final title = _firstText([
-        translated,
-        entry['title'],
-        entry['chapter_title'],
-        entry['titleJp'],
-        entry['title_jp'],
-      ]);
+      final title = translated.isEmpty
+          ? _textField(entry, 'chapterTitle')
+          : translated;
       chapters.add(
         NovelChapter(
           title.isEmpty
-              ? '第 ${entry['chapter_number'] ?? chapters.length + 1} 章'
+              ? '第 ${_field(entry, 'chapterNumber') ?? chapters.length + 1} 章'
               : title,
           '',
           id: chapterId,
@@ -168,8 +174,8 @@ class NovalPieRepository {
       );
     }
     _chapterTranslations[id] = translations;
-    _canExport[id] = metadata['allowDownload'] == true;
-    final platform = _text(metadata['platform']);
+    _canExport[id] = _field(metadata, 'downloadAllowed') == true;
+    final platform = _text(_field(metadata, 'platform'));
     _favoriteTypes[id] = platform.isEmpty ? 'novel' : platform;
     return _details[id] = book.withChapters(chapters);
   }
@@ -206,7 +212,7 @@ class NovalPieRepository {
       read: (rootId, page, replies) async {
         final rootPage = replies ? rootPages[rootId] ?? 1 : page;
         final result = _unwrap(
-          await client.get('/comments', {
+          await client.get(_route('comments'), {
             'type': chapterId == null ? 'book' : 'chapter',
             'book_id': '$book',
             if (chapterId != null) 'chapter_id': '$chapterId',
@@ -265,34 +271,28 @@ class NovalPieRepository {
 
   Future<bool> favoriteStatus(int id) async {
     final data = _unwrap(
-      await client.get('/favorites/status', {
+      await client.get(_route('favoriteStatus'), {
         'object_id': '${_siteId(id)}',
         'type': _favoriteTypes[id] ?? 'novel',
       }),
     );
     if (data is bool) return data;
     if (data is! Map) return false;
-    return data['is_favorite'] == true ||
-        data['isFavorite'] == true ||
-        data['favorited'] == true ||
-        data['is_favorited'] == true ||
-        data['isFavorited'] == true;
+    return _driver.readAll(data, 'favorite').contains(true);
   }
 
   Future<void> setFavorite(int id, bool selected) =>
       client.favorite(_siteId(id), _favoriteTypes[id] ?? 'novel', selected);
 
   Novel? _book(Map entry, {int? expected}) {
-    final nested = entry['novel'] ?? entry['object'] ?? entry['favorite_novel'];
+    final nested = _field(entry, 'wrappedBook');
     final row = nested is Map ? nested : entry;
     final siteId = _integer(
-      row['novel_id'] ?? row['novelId'] ?? entry['object_id'] ?? row['id'],
+      _field(row, 'bookId') ??
+          _field(entry, 'favoriteId') ??
+          _field(row, 'fallbackId'),
     );
-    final title = _firstText([
-      row['title'],
-      row['novel_title'],
-      row['raw_title'],
-    ]);
+    final title = _textField(row, 'title');
     if (siteId == null ||
         siteId <= 0 ||
         siteId >= _endId - _baseId ||
@@ -300,13 +300,13 @@ class NovalPieRepository {
         title.isEmpty) {
       return null;
     }
-    final tags = row['tags'];
-    final description = _text(row['description'] ?? row['summary']);
+    final tags = _field(row, 'tags');
+    final description = _text(_field(row, 'summary'));
     final cover = _cover(row);
     return Novel(
       id: _baseId + siteId,
       title: title,
-      author: _text(row['authorName'] ?? row['author_name'] ?? row['author']),
+      author: _text(_field(row, 'author')),
       genre: tags is List
           ? tags.map(_text).where((tag) => tag.isNotEmpty).join(' / ')
           : _text(tags),
@@ -315,23 +315,17 @@ class NovalPieRepository {
           : html.parseFragment(description).text?.trim() ?? '',
       colors: const [Color(0xFF5644AC), Color(0xFF34267A)],
       coverUrl: cover,
-      chapterCount: _integer(row['chapterNum'] ?? row['chapter_count']) ?? 0,
-      lastUpdate: _text(row['updatedAt'] ?? row['updated_at']),
+      chapterCount: _integer(_field(row, 'chapterCount')) ?? 0,
+      lastUpdate: _text(_field(row, 'updated')),
       isComplete:
-          row['status'] == 'completed' || _text(row['spans']).contains('完结'),
+          _field(row, 'status') == 'completed' ||
+          _text(_field(row, 'spans')).contains('完结'),
     );
   }
 
-  static String? _cover(Map row) {
+  String? _cover(Map row) {
     final origin = Uri.parse(NovalPieSession.origin);
-    for (final value in [
-      row['photoTrueUrl'],
-      row['photo_true_url'],
-      row['photoUrl'],
-      row['photo_url'],
-      row['cover_url'],
-      row['cover'],
-    ]) {
+    for (final value in _driver.readAll(row, 'cover')) {
       final link = Uri.tryParse(_text(value));
       if (link == null || link.toString().isEmpty) continue;
       final cover = origin.resolveUri(link);
@@ -342,8 +336,7 @@ class NovalPieRepository {
     return null;
   }
 
-  static dynamic _unwrap(dynamic value) =>
-      value is Map && value['data'] != null ? value['data'] : value;
+  dynamic _unwrap(dynamic value) => _field(value, 'result') ?? value;
   static int? _integer(dynamic value) =>
       value is int ? value : int.tryParse('$value');
   static String _text(dynamic value) => value is String ? value.trim() : '';

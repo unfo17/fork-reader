@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'source_extensions.dart';
+import 'source_driver.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -53,13 +54,13 @@ enum AutoNovelTranslator {
 }
 
 enum AutoNovelEpubLanguage {
-  chinese('zh', '中文'),
-  chineseJapanese('zh-jp', '中文在前'),
-  japaneseChinese('jp-zh', '日文在前'),
-  japanese('jp', '日文原文');
+  chinese('中文'),
+  chineseJapanese('中文在前'),
+  japaneseChinese('日文在前'),
+  japanese('日文原文');
 
-  const AutoNovelEpubLanguage(this.mode, this.label);
-  final String mode, label;
+  const AutoNovelEpubLanguage(this.label);
+  final String label;
 }
 
 /// AutoNovel's catalogues, chapters and generated files use the same
@@ -84,11 +85,13 @@ class AutoNovelRepository extends NovelRepository {
       _ids[key] = id;
       _pinned.add(id);
     }
+    this.session.configuration = () =>
+        extensions.managed(ReadingSourceConnector.novelia)?.driver;
+    novalPieSession?.configuration = () =>
+        extensions.managed(ReadingSourceConnector.novalPie)?.driver;
     this.session.account.addListener(_updateDiscoveryAccount);
     novalPieSession?.account.addListener(_updateDiscoveryAccount);
-    _installedConnectors.addAll(
-      ReadingSourceConnector.values.where(connectorInstalled),
-    );
+    _activeSources = _managedSources();
     extensions.addListener(_extensionsChanged);
     _updateDiscoveryAccount();
   }
@@ -99,8 +102,10 @@ class AutoNovelRepository extends NovelRepository {
   static const _bilingualChapterRevision = 'auto-novel-reader-v1';
   static const chapterRevision = 'auto-novel-reader-v3';
   static const _legacy = LegacyWenkuRepository();
-  static const _providers = 'syosetu,kakuyomu,hameln,novelup,pixiv,alphapolis';
-  static const _translators = ['sakura', 'gpt', 'youdao'];
+  SourceDriver get _driver =>
+      extensions.managed(ReadingSourceConnector.novelia)?.driver ??
+      (throw const FormatException('请先安装或更新机翻机器人书源'));
+  List<String> get _translators => _driver.value('translators').split(',');
   static final _forum = Uri.https('forum.novelia.cc');
   final SharedPreferences _preferences;
   final Uri _endpoint;
@@ -108,13 +113,23 @@ class AutoNovelRepository extends NovelRepository {
   final NovalPieSession? novalPieSession;
   final SourceExtensions extensions;
   late final NovalPieRepository? _novalPie = switch (novalPieSession) {
-    final value? => NovalPieRepository(value),
+    final value? => NovalPieRepository(
+      value,
+      configuration: () =>
+          extensions.managed(ReadingSourceConnector.novalPie)?.driver,
+    ),
     null => null,
   };
   NovalPieRepository? get novalPie =>
       connectorInstalled(ReadingSourceConnector.novalPie) ? _novalPie : null;
   final discoveryAccount = ValueNotifier<String?>(null);
-  final _installedConnectors = <ReadingSourceConnector>{};
+  late Map<ReadingSourceConnector, InstalledSourceExtension> _activeSources;
+  Map<ReadingSourceConnector, InstalledSourceExtension> _managedSources() => {
+    for (final connector in ReadingSourceConnector.values.where(
+      connectorInstalled,
+    ))
+      connector: extensions.managed(connector)!,
+  };
   bool connectorInstalled(ReadingSourceConnector connector) =>
       extensions.managed(connector) != null &&
       (connector != ReadingSourceConnector.novalPie || novalPieSession != null);
@@ -136,7 +151,14 @@ class AutoNovelRepository extends NovelRepository {
     );
   }
 
+  bool _restoringSessions = false;
   Future<void> restoreInstalledSessions() async {
+    _restoringSessions = true;
+    try {
+      await extensions.upgradeLegacyConnectors();
+    } finally {
+      _restoringSessions = false;
+    }
     await Future.wait<void>([
       if (connectorInstalled(ReadingSourceConnector.novelia)) session.restore(),
       if (connectorInstalled(ReadingSourceConnector.novalPie))
@@ -145,19 +167,30 @@ class AutoNovelRepository extends NovelRepository {
   }
 
   void _extensionsChanged() {
-    final installed = ReadingSourceConnector.values
-        .where(connectorInstalled)
-        .toSet();
-    final activated = installed.difference(_installedConnectors);
-    final removed = _installedConnectors.difference(installed);
-    _installedConnectors
-      ..clear()
-      ..addAll(installed);
-    if (removed.contains(ReadingSourceConnector.novelia)) session.suspend();
-    if (activated.contains(ReadingSourceConnector.novelia))
+    final previous = _activeSources;
+    _activeSources = _managedSources();
+    const novelia = ReadingSourceConnector.novelia;
+    const pie = ReadingSourceConnector.novalPie;
+    if (!identical(previous[novelia], _activeSources[novelia])) {
+      _metadata.clear();
+      _chapters.clear();
+    }
+    if (!identical(previous[pie], _activeSources[pie])) {
+      _novalPie?.clearCatalogueCache();
+    }
+    if (previous.containsKey(novelia) && !_activeSources.containsKey(novelia)) {
+      session.suspend();
+    }
+    if (!_restoringSessions &&
+        previous[novelia] == null &&
+        _activeSources[novelia] != null) {
       unawaited(session.restore());
-    if (activated.contains(ReadingSourceConnector.novalPie))
+    }
+    if (!_restoringSessions &&
+        previous[pie] == null &&
+        _activeSources[pie] != null) {
       unawaited(novalPieSession!.restore());
+    }
     _updateDiscoveryAccount();
   }
 
@@ -215,15 +248,17 @@ class AutoNovelRepository extends NovelRepository {
   bool owns(int id) =>
       connectorInstalled(ReadingSourceConnector.novelia) &&
       _keys.containsKey(id);
-  String? favoriteFolder(int id) => _text(_metadata[id]?['favored']).isEmpty
-      ? null
-      : _text(_metadata[id]?['favored']);
+  String? favoriteFolder(int id) {
+    if (!connectorInstalled(ReadingSourceConnector.novelia)) return null;
+    final folder = _text(_metadata[id]?[_driver.value('favoredField')]);
+    return folder.isEmpty ? null : folder;
+  }
 
   Future<List<AutoNovelFolder>> favoriteFolders({required bool wenku}) async {
-    final data = await _json(['user', 'favored']);
+    final data = await _json('folders');
     return [
       for (final row in _array(
-        data[wenku ? 'favoredWenku' : 'favoredWeb'],
+        _driver.read(data, wenku ? 'wenkuFolders' : 'webFolders'),
       ).whereType<Map>())
         if (_text(row['id']).isNotEmpty)
           (id: _text(row['id']), title: _text(row['title'])),
@@ -236,18 +271,19 @@ class AutoNovelRepository extends NovelRepository {
     if (current == folder) return;
     final wenku = isWenku(id);
     await _request<void>(
-      _uri([
-        'user',
-        wenku ? 'favored-wenku' : 'favored-web',
-        folder ?? current!,
-        if (!wenku) key.provider,
-        key.id,
-      ]),
+      _uri(
+        wenku ? 'wenkuFavorite' : 'webFavorite',
+        arguments: {
+          'folder': folder ?? current!,
+          'provider': key.provider,
+          'book': key.id,
+        },
+      ),
       (response) => response.drain<void>().timeout(const Duration(seconds: 15)),
       method: folder == null ? 'DELETE' : 'PUT',
       authenticated: true,
     );
-    _metadata[id]?['favored'] = folder;
+    _metadata[id]?[_driver.value('favoredField')] = folder;
   }
 
   bool isWenku(int id) => _keys[id]?.provider == 'wenku';
@@ -295,14 +331,30 @@ class AutoNovelRepository extends NovelRepository {
     }
   }
 
-  Uri _uri(List<String> path, [Map<String, dynamic>? query]) =>
-      _endpoint.replace(pathSegments: ['api', ...path], queryParameters: query);
+  Uri _uri(
+    String route, {
+    Map<String, Object> arguments = const {},
+    Map<String, dynamic>? query,
+  }) => _endpoint
+      .resolve(_driver.route(route, arguments))
+      .replace(
+        queryParameters: query == null
+            ? null
+            : _driver.parameters(route, query),
+      );
 
-  List<String> _path(_BookKey key) => key.provider == 'wenku'
-      ? ['wenku', key.id]
-      : ['novel', key.provider, key.id];
+  Map<String, Object> _bookArguments(_BookKey key) => {
+    'provider': key.provider,
+    'book': key.id,
+  };
 
-  Uri sitePage(int id) => _endpoint.replace(pathSegments: _path(_keys[id]!));
+  Uri sitePage(int id) {
+    final key = _keys[id]!;
+    return _uri(
+      isWenku(id) ? 'wenkuBook' : 'webBook',
+      arguments: _bookArguments(key),
+    );
+  }
 
   Future<T> _request<T>(
     Uri uri,
@@ -329,7 +381,10 @@ class AutoNovelRepository extends NovelRepository {
       ..connectionTimeout = const Duration(seconds: 15);
     try {
       for (var i = 0; i < 4; i++) {
-        final webCatalogue = method == 'GET' && uri.path == '/api/novel';
+        final webCatalogue =
+            method == 'GET' &&
+            uri.origin == _endpoint.origin &&
+            uri.path == _driver.route('web');
         final fullCatalogue =
             webCatalogue &&
             !generalAudienceOnly &&
@@ -338,13 +393,16 @@ class AutoNovelRepository extends NovelRepository {
             ? uri.replace(
                 queryParameters: {
                   ...uri.queryParameters,
-                  'level': fullCatalogue ? '0' : '1',
+                  _driver.value('levelField'): _driver.value(
+                    fullCatalogue ? 'privateLevel' : 'publicLevel',
+                  ),
                 },
               )
             : uri;
         final request = await client.openUrl(method, requestUri);
         request.followRedirects = false;
-        if (token != null && uri.path.startsWith('/api/')) {
+        if (token != null &&
+            uri.path.startsWith(_driver.value('authorizationPrefix'))) {
           request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
         }
         if (body != null) {
@@ -404,9 +462,12 @@ class AutoNovelRepository extends NovelRepository {
   }
 
   Future<Map<String, dynamic>> _json(
-    List<String> path, [
+    String route, {
+    Map<String, Object> arguments = const {},
     Map<String, dynamic>? query,
-  ]) => _request(_uri(path, query), (response) async {
+  }) => _request(_uri(route, arguments: arguments, query: query), (
+    response,
+  ) async {
     final text = await utf8.decoder
         .bind(response)
         .join()
@@ -419,19 +480,20 @@ class AutoNovelRepository extends NovelRepository {
     final subject = key.provider == 'wenku'
         ? 'wenku-${key.id}'
         : 'web-${key.provider}-${key.id}';
-    final path = ['api', 'v1', 'external', 'comment', 'novel', subject];
+    Uri reviewUri([int? reply]) => _forum.resolve(
+      _driver.route(reply == null ? 'review' : 'replies', {
+        'subject': subject,
+        if (reply != null) 'reply': reply,
+      }),
+    );
     final roots = <int, WenkuReview>{};
     return OnlineReviewSource(
       accountName: () => session.account.value,
       read: (id, page, replies) async {
         final pageSize = replies ? 20 : 10;
-        final uri = _forum.replace(
-          pathSegments: [
-            ...path,
-            if (replies) ...['$id', 'reply'],
-          ],
-          queryParameters: {'page': '$page', 'page_size': '$pageSize'},
-        );
+        final uri = reviewUri(
+          replies ? id : null,
+        ).replace(queryParameters: {'page': '$page', 'page_size': '$pageSize'});
         final result = await _request(
           uri,
           (response) async => jsonDecode(
@@ -475,7 +537,7 @@ class AutoNovelRepository extends NovelRepository {
         );
       },
       publish: (content, replyTo) => _request<void>(
-        _forum.replace(pathSegments: path),
+        reviewUri(),
         (response) =>
             response.drain<void>().timeout(const Duration(seconds: 15)),
         authority: _forum,
@@ -496,23 +558,30 @@ class AutoNovelRepository extends NovelRepository {
 
   Novel _novel(int id, Map<String, dynamic> data, {bool full = false}) {
     final wenku = isWenku(id);
-    final authors = _array(data['authors'])
-        .map((author) => _text(author is Map ? author['name'] : author))
+    final authors = _array(_driver.read(data, 'authors'))
+        .map(
+          (author) => _text(
+            author is Map ? _driver.read(author, 'authorName') : author,
+          ),
+        )
         .where((name) => name.isNotEmpty);
-    final coverReference = _text(data['cover']);
+    final coverReference = _text(_driver.read(data, 'cover'));
     final cover = coverReference.isEmpty
         ? null
         : _endpoint.resolveUri(Uri.tryParse(coverReference) ?? Uri());
-    final timestamp = data['updateAt'];
+    final timestamp = _driver.read(data, 'updated');
     final chapters = <NovelChapter>[];
     if (full && !wenku) {
       final source = <int, String>{};
       final used = <String>{};
       var volume = '';
       var volumeId = 0;
-      for (final row in _array(data['toc']).whereType<Map>()) {
-        final remoteId = _text(row['chapterId']);
-        final title = _prefer(row['titleZh'], row['titleJp']);
+      for (final row in _array(_driver.read(data, 'toc')).whereType<Map>()) {
+        final remoteId = _text(_driver.read(row, 'chapterId'));
+        final title = _prefer(
+          _driver.read(row, 'translatedTitle'),
+          _driver.read(row, 'originalTitle'),
+        );
         if (remoteId.isEmpty) {
           volume = title;
           volumeId++;
@@ -538,15 +607,21 @@ class AutoNovelRepository extends NovelRepository {
     }
     return Novel(
       id: id,
-      title: _prefer(data['titleZh'], data[wenku ? 'title' : 'titleJp']),
+      title: _prefer(
+        _driver.read(data, 'translatedTitle'),
+        _driver.read(data, wenku ? 'wenkuTitle' : 'originalTitle'),
+      ),
       author: authors.join('、'),
       genre: [
-        ..._strings(data['keywords']),
-        ..._strings(data['attentions']),
+        ..._strings(_driver.read(data, 'keywords')),
+        ..._strings(_driver.read(data, 'warnings')),
       ].join(' '),
       summary: wenku
-          ? _text(data['introduction'])
-          : _prefer(data['introductionZh'], data['introductionJp']),
+          ? _text(_driver.read(data, 'wenkuSummary'))
+          : _prefer(
+              _driver.read(data, 'translatedSummary'),
+              _driver.read(data, 'originalSummary'),
+            ),
       colors: const [],
       coverUrl:
           cover?.scheme == 'https' &&
@@ -555,14 +630,14 @@ class AutoNovelRepository extends NovelRepository {
               cover.path.isNotEmpty
           ? cover.toString()
           : null,
-      isComplete: ['已完结', '短篇'].contains(data['type']),
+      isComplete: ['已完结', '短篇'].contains(_driver.read(data, 'type')),
       lastUpdate: timestamp is int
           ? DateTime.fromMillisecondsSinceEpoch(
               timestamp * 1000,
             ).toIso8601String()
           : null,
       chapterCount: chapters.isEmpty
-          ? (data['total'] as int? ?? 0)
+          ? (_driver.read(data, 'total') as int? ?? 0)
           : chapters.length,
       chapters: chapters,
     );
@@ -593,11 +668,15 @@ class AutoNovelRepository extends NovelRepository {
     }
     final result = await _json(
       provider != null
-          ? ['novel', 'rank', provider]
+          ? 'rank'
           : favorites
-          ? ['user', web ? 'favored-web' : 'favored-wenku', favoredFolder]
-          : [web ? 'novel' : 'wenku'],
-      provider != null
+          ? (web ? 'webFavorites' : 'wenkuFavorites')
+          : (web ? 'web' : 'wenku'),
+      arguments: {
+        if (provider != null) 'provider': provider,
+        if (favorites) 'folder': favoredFolder,
+      },
+      query: provider != null
           ? {
               if (provider == 'syosetu') ...{'type': '综合', 'page': '$page'},
               if (provider == 'kakuyomu') 'genre': '综合',
@@ -617,7 +696,7 @@ class AutoNovelRepository extends NovelRepository {
               if (web && favorites) 'level': '1',
               if (favorites) 'sort': 'create',
               if (web) ...{
-                'provider': _providers,
+                'provider': _driver.value('providers'),
                 'type': sort == NovelSort.fullFlag ? '2' : '0',
                 if (!favorites) 'sort': sort == NovelSort.allVisit ? '1' : '0',
               },
@@ -625,11 +704,11 @@ class AutoNovelRepository extends NovelRepository {
     );
     final books = <Novel>[];
     for (final row in _array(
-      result['items'],
+      _driver.read(result, 'items'),
     ).whereType<Map<String, dynamic>>()) {
       final key = (
-        provider: web ? _text(row['providerId']) : 'wenku',
-        id: _text(row[web ? 'novelId' : 'id']),
+        provider: web ? _text(_driver.read(row, 'providerId')) : 'wenku',
+        id: _text(_driver.read(row, web ? 'webId' : 'wenkuId')),
       );
       if (key.provider.isEmpty || key.id.isEmpty) continue;
       books.add(_novel(_bookId(key), row));
@@ -637,7 +716,9 @@ class AutoNovelRepository extends NovelRepository {
     return NovelPage(
       items: books,
       page: page,
-      totalPages: provider == 'kakuyomu' ? 1 : result['pageNumber'] as int?,
+      totalPages: provider == 'kakuyomu'
+          ? 1
+          : _driver.read(result, 'pages') as int?,
     );
   }
 
@@ -734,7 +815,10 @@ class AutoNovelRepository extends NovelRepository {
       : _legacy.find(id);
 
   Future<Novel> _load(int id) async {
-    final data = await _json(_path(_keys[id]!));
+    final data = await _json(
+      isWenku(id) ? 'wenkuDetail' : 'webDetail',
+      arguments: _bookArguments(_keys[id]!),
+    );
     final book = _novel(id, data, full: true);
     await _remember(id);
     _metadata[id] = data;
@@ -786,16 +870,24 @@ class AutoNovelRepository extends NovelRepository {
     if (!_chapters.containsKey(novelId)) await chapters(novelId);
     final remoteId = _chapters[novelId]?[chapter.id];
     if (remoteId == null) throw const FormatException('机翻机器人暂未提供此章节');
-    final data = await _json([..._path(key), 'chapter', remoteId]);
-    final original = _array(data['paragraphs']);
+    final data = await _json(
+      'chapter',
+      arguments: {..._bookArguments(key), 'chapter': remoteId},
+    );
+    final original = _array(_driver.read(data, 'paragraphs'));
     final translated = [
-      for (final engine in _translators) _array(data['${engine}Paragraphs']),
+      for (final engine in _translators)
+        _array(
+          data[_driver
+              .value('translatedParagraphs')
+              .replaceAll('{engine}', engine)],
+        ),
     ];
     final count = original.isNotEmpty
         ? original.length
         : translated
               .map((items) => items.length)
-              .reduce((a, b) => a > b ? a : b);
+              .fold(0, (a, b) => a > b ? a : b);
     final aligned = translated.where((items) => items.length == count).toList();
     final paragraphs = <String>[];
     final formats = <int, ReaderRichParagraph>{};
@@ -818,10 +910,10 @@ class AutoNovelRepository extends NovelRepository {
       throw const FormatException('机翻机器人暂未提供此章节正文');
     }
     final originalTitle = _text(
-      data['titleJp'],
+      _driver.read(data, 'originalTitle'),
     ).replaceAll(RegExp(r'\s+'), ' ');
     final translatedTitle = _text(
-      data['titleZh'],
+      _driver.read(data, 'translatedTitle'),
     ).replaceAll(RegExp(r'\s+'), ' ');
     return ReaderRichBody.withHeadings(
       paragraphs,
@@ -862,7 +954,10 @@ class AutoNovelRepository extends NovelRepository {
   List<AutoNovelDownload> downloads(Novel novel) {
     final key = _keys[novel.id];
     final data = _metadata[novel.id];
-    if (key == null || data == null) return const [];
+    if (key == null ||
+        data == null ||
+        !connectorInstalled(ReadingSourceConnector.novelia))
+      return const [];
     if (key.provider != 'wenku') {
       if (_translators.any((engine) => (data[engine] as num? ?? 0) > 0)) {
         return [_download(key, novel.title, translated: true)];
@@ -870,14 +965,18 @@ class AutoNovelRepository extends NovelRepository {
       return [_download(key, novel.title, translated: false)];
     }
     return [
-      for (final volume in _array(data['volumeJp']).whereType<Map>())
-        if (_text(volume['volumeId']).toLowerCase().endsWith('.epub') &&
+      for (final volume in _array(
+        _driver.read(data, 'volumes'),
+      ).whereType<Map>())
+        if (_text(
+              _driver.read(volume, 'volumeId'),
+            ).toLowerCase().endsWith('.epub') &&
             _translators.any((engine) => (volume[engine] as num? ?? 0) > 0))
           _download(
             key,
-            _text(volume['volumeId']),
+            _text(_driver.read(volume, 'volumeId')),
             translated: true,
-            volume: _text(volume['volumeId']),
+            volume: _text(_driver.read(volume, 'volumeId')),
           ),
     ];
   }
@@ -900,17 +999,31 @@ class AutoNovelRepository extends NovelRepository {
       label: label,
       filename: filename,
       uri: _uri(
-        [..._path(key), 'file', ?volume],
-        {
-          'mode': translated ? 'zh' : 'jp',
-          'translationsMode': 'priority',
-          'filename': filename,
-          if (volume == null) 'type': 'epub',
-          if (translated) 'translations': _translators,
+        volume == null ? 'webEpub' : 'wenkuEpub',
+        arguments: {
+          ..._bookArguments(key),
+          if (volume != null) 'volume': volume,
+        },
+        query: {
+          _driver.value('downloadMode'): _driver.value(
+            translated ? 'languagechinese' : 'languagejapanese',
+          ),
+          _driver.value('downloadTranslations'): _driver.value('priorityMode'),
+          _driver.value('downloadFilename'): filename,
+          if (volume == null)
+            _driver.value('downloadType'): _driver.value('downloadKind'),
+          if (translated) _driver.value('translationList'): _translators,
         },
       ),
     );
   }
+
+  bool hasDownloadTranslations(AutoNovelDownload download) =>
+      download.uri.queryParameters[_driver.value('downloadMode')] !=
+      _driver.value('languagejapanese');
+
+  bool providesOriginalDownload(AutoNovelDownload download) =>
+      download.uri.queryParameters.containsKey(_driver.value('downloadType'));
 
   AutoNovelDownload configureDownload(
     AutoNovelDownload file, {
@@ -923,9 +1036,15 @@ class AutoNovelRepository extends NovelRepository {
     uri: file.uri.replace(
       queryParameters: {
         ...file.uri.queryParameters,
-        'mode': language.mode,
-        'translationsMode': parallel ? 'parallel' : 'priority',
-        'translations': language == AutoNovelEpubLanguage.japanese
+        _driver.value('downloadMode'): _driver.value(
+          'language${language.name}',
+        ),
+        _driver.value('downloadTranslations'): _driver.value(
+          parallel ? 'parallelMode' : 'priorityMode',
+        ),
+        _driver.value(
+          'translationList',
+        ): language == AutoNovelEpubLanguage.japanese
             ? <String>[]
             : translators.map((it) => it.name).toList(),
       },

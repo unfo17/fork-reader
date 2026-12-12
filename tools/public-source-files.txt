@@ -691,6 +691,7 @@ lib/s3_book_documents.dart
 lib/scroll_edge_blur.dart
 lib/setting_menu.dart
 lib/settings_page.dart
+lib/source_driver.dart
 lib/source_extension_http.dart
 lib/source_extension_page.dart
 lib/source_extensions.dart

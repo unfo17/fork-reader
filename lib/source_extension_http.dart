@@ -2,6 +2,27 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+const readingSourcesIndex =
+    'https://raw.githubusercontent.com/unfo17/reading-sources/main/index.json';
+
+bool _readingRepositoryFile(Uri uri) {
+  final index = Uri.parse(readingSourcesIndex);
+  return uri.origin == index.origin &&
+      uri.pathSegments.length >= 4 &&
+      uri.pathSegments.take(3).join('/') ==
+          index.pathSegments.take(3).join('/') &&
+      uri.pathSegments
+          .skip(3)
+          .every(
+            (part) =>
+                part.isNotEmpty &&
+                part != '.' &&
+                part != '..' &&
+                !part.contains('/') &&
+                !part.contains('\\'),
+          );
+}
+
 Uri sourceHttps(String value, {Uri? relativeTo}) {
   final uri = relativeTo?.resolve(value) ?? Uri.tryParse(value);
   if (uri == null ||
@@ -49,35 +70,41 @@ Future<Uint8List> fetchSourceBytes(Uri url, int byteLimit) async {
   sourceHttps(url.toString());
   const timeout = Duration(seconds: 10);
   final client = HttpClient()..connectionTimeout = timeout;
-  client.findProxy = (_) => 'DIRECT';
-  client.connectionFactory = (uri, proxyHost, proxyPort) async {
-    if (uri.origin != url.origin || proxyHost != null) {
-      throw const FormatException('书源请求超出了声明的站点');
-    }
-    final addresses = await InternetAddress.lookup(uri.host).timeout(timeout);
-    if (addresses.isEmpty ||
-        addresses.any((address) => !_publicAddress(address))) {
-      throw const FormatException('书源地址未解析到公网');
-    }
-    // Connect to a vetted IP and verify TLS against the original hostname.
-    final address = addresses.firstWhere(
-      (value) => value.type == InternetAddressType.IPv4,
-      orElse: () => addresses.first,
-    );
-    final connection = await Socket.startConnect(address, uri.port);
-    Socket? connected;
-    final secure = connection.socket.then((socket) {
-      connected = socket;
-      return SecureSocket.secure(socket, host: uri.host);
-    });
-    return ConnectionTask.fromSocket(secure, () {
-      if (connected case final socket?) {
-        socket.destroy();
-      } else {
-        connection.cancel();
+  // This fixed GitHub repository can use the system's VPN/proxy DNS. Fake-IP
+  // DNS answers otherwise look like private addresses before TLS starts.
+  final readingRepository = _readingRepositoryFile(url);
+  if (!readingRepository) {
+    client.findProxy = (_) => 'DIRECT';
+    client.connectionFactory = (uri, proxyHost, proxyPort) async {
+      if (uri.origin != url.origin || proxyHost != null) {
+        throw const FormatException('书源请求超出了声明的站点');
       }
-    });
-  };
+      final addresses = (await InternetAddress.lookup(
+        uri.host,
+      ).timeout(timeout)).where(_publicAddress).toList();
+      if (addresses.isEmpty) {
+        throw const FormatException('书源地址未解析到公网');
+      }
+      // Connect to a vetted IP and verify TLS against the original hostname.
+      final address = addresses.firstWhere(
+        (value) => value.type == InternetAddressType.IPv4,
+        orElse: () => addresses.first,
+      );
+      final connection = await Socket.startConnect(address, uri.port);
+      Socket? connected;
+      final secure = connection.socket.then((socket) {
+        connected = socket;
+        return SecureSocket.secure(socket, host: uri.host);
+      });
+      return ConnectionTask.fromSocket(secure, () {
+        if (connected case final socket?) {
+          socket.destroy();
+        } else {
+          connection.cancel();
+        }
+      });
+    };
+  }
   try {
     return await (() async {
       var target = url;
@@ -93,6 +120,9 @@ Future<Uint8List> fetchSourceBytes(Uri url, int byteLimit) async {
           final location = response.headers.value(HttpHeaders.locationHeader);
           if (location == null) throw const FormatException('书源重定向缺少地址');
           target = sourceRelative(location, target);
+          if (readingRepository && !_readingRepositoryFile(target)) {
+            throw const FormatException('仓库重定向超出了 Reading 书源目录');
+          }
           await response.drain<void>();
           continue;
         }

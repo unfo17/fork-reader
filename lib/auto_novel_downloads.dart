@@ -242,7 +242,9 @@ class _EpubOptionsState extends State<_EpubOptions> {
     ...widget.source.downloadPriority,
     ...AutoNovelTranslator.values,
   }.toList();
-  late final _hasTranslations = widget.file.uri.queryParameters['mode'] != 'jp';
+  late final _hasTranslations = widget.source.hasDownloadTranslations(
+    widget.file,
+  );
   late AutoNovelEpubLanguage _language = _hasTranslations
       ? AutoNovelEpubLanguage.chinese
       : AutoNovelEpubLanguage.japanese;
@@ -296,7 +298,7 @@ class _EpubOptionsState extends State<_EpubOptions> {
         items: [
           for (final language in AutoNovelEpubLanguage.values)
             if ((language == AutoNovelEpubLanguage.japanese &&
-                    widget.file.uri.queryParameters.containsKey('type')) ||
+                    widget.source.providesOriginalDownload(widget.file)) ||
                 (language != AutoNovelEpubLanguage.japanese &&
                     _hasTranslations))
               DropdownMenuItem(value: language, child: AppText(language.label)),

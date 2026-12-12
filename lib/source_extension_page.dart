@@ -239,11 +239,19 @@ class InstalledSourceList extends StatelessWidget {
             child: ContentPanel(
               child: ListTile(
                 title: AppText(source.name),
-                subtitle: AppText(source.base.host),
+                subtitle: AppText(
+                  source.connector != null && source.driver == null
+                      ? '请在仓库中更新此书源'
+                      : '${source.base.host} · v${source.version}',
+                ),
                 leading: const ArchiveIcon(CupertinoIcons.book),
                 onTap: () {
                   if (source.connector != null) {
-                    onOpenConnector(context, source);
+                    if (source.driver == null) {
+                      showNovelFeedback(context, '请打开书源仓库并更新此扩展');
+                    } else {
+                      onOpenConnector(context, source);
+                    }
                   } else {
                     pushNovelPage<void>(
                       context,
@@ -313,7 +321,9 @@ class _SourceIndexPageState extends State<_SourceIndexPage> {
           !mounted)
         return;
       await widget.extensions.install(source);
-      if (mounted) showNovelFeedback(context, '书源已安装');
+      if (mounted) {
+        showNovelFeedback(context, installed == null ? '书源已安装' : '书源已更新');
+      }
     } catch (error) {
       if (mounted) showNovelFeedback(context, _error(error));
     } finally {
