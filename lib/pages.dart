@@ -117,6 +117,7 @@ import 'reading_history.dart';
 import 'auto_novel_repository.dart';
 import 'source_account_page.dart';
 import 'source_extension_page.dart';
+import 'lan_reading_page.dart';
 import 'source_extensions.dart';
 import 'source_community.dart';
 import 'auto_novel_downloads.dart';
@@ -1996,6 +1997,14 @@ class FeedFooter extends StatelessWidget {
   );
 }
 
+bool _needsCloudBook(NovelRepository repository, LibraryState state,int id){
+  final record=state.cloudBooks[id];
+  if(record==null || repository is! OfflineNovelRepository)return false;
+  if(isLocalBook(id))return repository.local?.contains(id)!=true;
+  final remote=repository.remote;
+  return remote is AutoNovelRepository && remote.extensions.installedById(record['ref']['source'])==null;
+}
+
 void openDetail(
   BuildContext context,
   Novel novel,
@@ -2007,12 +2016,14 @@ void openDetail(
   ReadingEntry entry = ReadingEntry.discovery,
 }) {
   final local = isLocalBook(novel.id);
-  final cached = fromCache && !local;
+  final missing=_needsCloudBook(repository,state,novel.id);
+  final cached = fromCache && !local && !missing &&
+      (!state.cloudBooks.containsKey(novel.id) || repository is OfflineNovelRepository && repository.offline);
   final remote = repository is OfflineNovelRepository
       ? repository.remote
       : null;
   final volumeOnly = remote is AutoNovelRepository && remote.isWenku(novel.id);
-  if (state.directReadingOn(entry) && !forceDetails && !volumeOnly) {
+  if (!missing && state.directReadingOn(entry) && !forceDetails && !volumeOnly) {
     unawaited(
       pushNovelPage<void>(
         context,
@@ -2109,7 +2120,9 @@ class _ReaderLoaderPageState extends State<ReaderLoaderPage> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<Novel>(
+  Widget build(BuildContext context) => _needsCloudBook(widget.repository,widget.state,widget.novel.id)
+      ? DetailLoaderPage(novel:widget.novel,state:widget.state,repository:widget.repository)
+      : FutureBuilder<Novel>(
     future: _book,
     builder: (context, snapshot) {
       if (snapshot.data case final book?) {
@@ -2512,7 +2525,7 @@ class _ShelfPageState extends State<ShelfPage>
   }
 
   bool _matches(int id, String term) {
-    if (_cacheOnly && _offline?.availableOffline(id) != true) return false;
+    if (_cacheOnly && _offline?.availableOffline(id) != true && !state.cloudBooks.containsKey(id)) return false;
     final book = _known(id);
     if (!bookshelfMatchesCategory(id, state, book: book)) return false;
     if (term.isNotEmpty &&
@@ -4099,6 +4112,9 @@ class _DetailLoaderPageState extends State<DetailLoaderPage> {
   }
 
   Future<Novel> _load() async {
+    if(_needsCloudBook(widget.repository,widget.state,widget.novel.id)){
+      return widget.state.cachedNovel(widget.novel.id)??widget.novel;
+    }
     final detail = await widget.repository.detail(widget.novel);
     final chapters = await widget.repository.chapters(widget.novel.id);
     final loaded = detail.withChapters(chapters);
@@ -4552,6 +4568,10 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                           )
                                         : const SizedBox.shrink(),
                                   ),
+                                  if (_missing || (state.cloudBooks[novel.id]?['favorite']!=null && _onlineCommunity?.hasFavorite !=true && !isLocalBook(novel.id)))
+                                    Padding(padding:const EdgeInsets.only(top:20),child:AppText(isLocalBook(novel.id)
+                                      ? '本机暂无原书。可向已配对的设备请求续读，或在本机导入相同文件。'
+                                      : [if(_missing)'待安装 · ${state.cloudBooks[novel.id]?['ref']?['name']}',if(state.cloudBooks[novel.id]?['favorite']!=null)state.cloudBooks[novel.id]?['favorite']==''?'上次同步时官网未收藏':'上次同步时官网已收藏'].join(' · '))),
                                   if (_autoNovelBook case final online?)
                                     Padding(
                                       padding: const EdgeInsets.only(top: 24),
@@ -4639,7 +4659,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                             CrossAxisAlignment.start,
                                         children: [
                                           _directoryHeading(context),
-                                          if (novel.chapters.isEmpty) ...[
+                                          if (novel.chapters.isEmpty && !_missing) ...[
                                             const SizedBox(height: 14),
                                             const AppText('暂无章节'),
                                           ],
@@ -5195,7 +5215,46 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     return chapter >= 0 && chapter < novel.chapters.length ? chapter : null;
   }
 
-  String get _primaryLabel => isLoading
+  bool get _missing=>_needsCloudBook(repository,state,novel.id);
+  bool _fetchingCloudBook=false;
+  Future<void> _obtainBook()async{
+    if(_fetchingCloudBook)return;
+    setState(()=>_fetchingCloudBook=true);
+    try{
+      final data=state.cloudBooks[novel.id]!;
+      if(isLocalBook(novel.id)){
+        final sync=LanSyncScope.maybeOf(context);
+        if(sync==null)throw const FormatException('请在另一台设备发送或手动导入相同文件');
+        if(!sync.enabled || !sync.peers.any((p)=>p.deviceId!=null)){
+          await pushNovelPage<void>(context,LanReadingPage(sync:sync,reduceMotion:_reduceMotion),reduceMotion:_reduceMotion);
+          if(!mounted||!sync.enabled)return;
+        }
+        final peers=sync.peers.where((peer)=>peer.deviceId!=null).toList();
+        if(peers.isEmpty)throw const FormatException('请先配对持有原书的设备');
+        final peer=await showDialog<LanPeer>(context:context,builder:(ctx)=>SimpleDialog(
+          title:const Text('向已配对设备请求原书'),
+          children:[for(final peer in peers)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,peer),child:Text(peer.name??peer.host))]));
+        if(peer==null||!mounted)return;
+        await sync.handoff.requestBook(peer,novel.id,data['digest']);
+        if(mounted)showNovelFeedback(context,'请求已发送，请在另一台设备确认并保持应用在前台');
+        return;
+      }
+      final source=(repository as OfflineNovelRepository).remote as AutoNovelRepository;
+      final ref=data['ref'] as Map;
+      if(!await confirmNovelAction(context,title:'安装书源插件？',message:'${ref['name']}\n${ref['index']}\n仅添加并安装你信任的仓库和书源。',confirmLabel:'继续',reduceMotion:_reduceMotion)||!mounted)return;
+      final index=await source.extensions.addIndex(ref['index']);
+      final entry=index.entries.where((e)=>e.id==ref['source']).firstOrNull;
+      if(entry==null)throw const FormatException('仓库已不再提供该书源');
+      final plugin=await source.extensions.inspect(index,entry);
+      if(!mounted||!await confirmNovelAction(context,title:'安装${plugin.name}？',message:'此书源将访问 ${plugin.base.host}，版本 ${plugin.version}。',confirmLabel:'安装',reduceMotion:_reduceMotion))return;
+      await source.extensions.install(plugin);
+      if(mounted)onRetry?.call();
+    }catch(e){
+      if(mounted)showNovelFeedback(context,e is FormatException?e.message:'暂时无法连接，请稍后重试');
+    }finally{if(mounted)setState(()=>_fetchingCloudBook=false);}
+  }
+
+  String get _primaryLabel => _missing ? (isLocalBook(novel.id)?'续读':'安装插件') : isLoading
       ? '正在加载目录'
       : loadError != null
       ? '重试加载目录'
@@ -5223,7 +5282,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   );
 
   Widget _footerActions(BuildContext context) {
-    final action = isLoading
+    final action = _missing ? (_fetchingCloudBook ? null : _obtainBook) : isLoading
         ? null
         : loadError != null
         ? onRetry
@@ -5240,7 +5299,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       key: const ValueKey('detail-read-button'),
       icon: CupertinoIcons.play_fill,
       label: _primaryLabel,
-      semanticLabel: _readLabel,
+      semanticLabel: _missing ? _primaryLabel : _readLabel,
       loading: isLoading,
       onTap: action,
     );

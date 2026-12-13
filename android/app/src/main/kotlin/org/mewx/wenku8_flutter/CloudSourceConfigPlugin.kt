@@ -20,6 +20,7 @@ class CloudSourceConfigPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private var channel: MethodChannel? = null
     private val io = Executors.newSingleThreadExecutor()
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private var githubChannel: MethodChannel? = null
     private var noveliaChannel: MethodChannel? = null
     private var novalPieChannel: MethodChannel? = null
     private fun key(alias: String): SecretKey {
@@ -32,6 +33,9 @@ class CloudSourceConfigPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "org.mewx.wenku8/cloud_sources").also { it.setMethodCallHandler(this) }
+        githubChannel = MethodChannel(binding.binaryMessenger, "org.mewx.wenku8/github_sync").also {
+            it.setMethodCallHandler { call, result -> handle(call, result, "github_sync_secure", "reading.github-sync.v1") }
+        }
         noveliaChannel = MethodChannel(binding.binaryMessenger, "org.mewx.wenku8/novelia_session").also {
             it.setMethodCallHandler { call, result -> handle(call, result, "novelia_session_secure", "wenku8.novelia-session.v1") }
         }
@@ -70,6 +74,7 @@ class CloudSourceConfigPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         channel?.setMethodCallHandler(null); channel = null
         noveliaChannel?.setMethodCallHandler(null); noveliaChannel = null
         novalPieChannel?.setMethodCallHandler(null); novalPieChannel = null
+        githubChannel?.setMethodCallHandler(null); githubChannel = null
         io.shutdown()
     }
 }

@@ -768,6 +768,26 @@ class SourceExtensions extends ChangeNotifier {
         : source(reference.$1);
   }
 
+  (String, String)? bookReference(int id) => _references[id];
+
+  Future<void> restoreReference(int id, String source, String address) async {
+    final uri = sourceHttps(address);
+    final old = _references[id];
+    if (!owns(id) || old != null && old != (source, address))
+      throw const FormatException('书源图书编号冲突');
+    if (old != null) return;
+    final bytes = sha256.convert(utf8.encode('$source\n$uri')).bytes;
+    final expected =
+        0x10000000 |
+        ((bytes[0] & 15) << 24) |
+        (bytes[1] << 16) |
+        (bytes[2] << 8) |
+        bytes[3];
+    if (id != expected) throw const FormatException('书源链接与编号不匹配');
+    _references[id] = (source, address);
+    await _saveReferences();
+  }
+
   int _remember(String source, Uri book) {
     final ref = (source, book.toString());
     final bytes = sha256.convert(utf8.encode('$source\n$book')).bytes;

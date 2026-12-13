@@ -1,4 +1,5 @@
 import 'library_state.dart';
+import 'book_identity.dart';
 import 'offline_repository.dart';
 import 'local_library_preferences.dart';
 import 'catalog.dart';
@@ -14,7 +15,12 @@ Set<int> bookshelfIds(
 }) =>
     {
           for (final id in state.shelf)
-            if (!readableOnly || offline?.availableOffline(id) == true) id,
+            if (!readableOnly ||
+                offline?.availableOffline(id) == true ||
+                state.cloudBooks.containsKey(id))
+              id,
+          for (final id in state.cloudBooks.keys)
+            if (isLocalBook(id) && offline?.local?.contains(id) != true) id,
           if (state.combinedShelf)
             ...?offline?.local?.books.map((book) => book.id),
         }
@@ -57,7 +63,7 @@ bool bookshelfMatchesSource(
   String? source,
 }) {
   if (!state.combinedShelf) return true;
-  final local = offline?.local?.book(id) != null;
+  final local = isLocalBook(id);
   return switch (source ?? state.shelfSourceFilter) {
     'local' => local,
     'cached' => !local && offline?.availableOffline(id) == true,
@@ -74,6 +80,6 @@ String bookshelfSourceLabel(String source) => switch (source) {
 };
 
 String bookshelfSource(int id, OfflineNovelRepository? offline) {
-  if (offline?.local?.book(id) != null) return '本地';
+  if (isLocalBook(id)) return offline?.local?.book(id) == null ? '待传入' : '本地';
   return offline?.availableOffline(id) == true ? '缓存' : '在线';
 }

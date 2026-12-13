@@ -1949,6 +1949,7 @@ class LocalBookStore extends ChangeNotifier
   }
 
   List<Novel> get originals => List.unmodifiable(_books.values.map(_withCover));
+  String? originalDigest(int id) => _sources[id]?['digest'] as String?;
   String? readingIdentity(int id) {
     if (_sources[id] case final source? when source['digest'] is String) {
       // Match both the original and its directory interpretation. The same

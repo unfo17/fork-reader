@@ -1,7 +1,12 @@
 part of 'lan_reading_sync.dart';
 
 class LanHandoffReceipt {
-  const LanHandoffReceipt(this.book, this.position, this.device, {this.locator});
+  const LanHandoffReceipt(
+    this.book,
+    this.position,
+    this.device, {
+    this.locator,
+  });
   final Novel book;
   final ReadingPosition position;
   final String device;
@@ -137,6 +142,19 @@ class LanBookHandoff extends ChangeNotifier {
     String device, {
     Map<String, dynamic>? locator,
   }) async {
+    final cloud = _sync.state.cloudBooks[book.id];
+    final saved = cloud?['position'];
+    if (saved is Map &&
+        cloud?['digest'] == _books?.originalDigest(book.id) &&
+        cloud?['identity'] == _books?.readingIdentity(book.id)) {
+      final previous = ReadingPosition.fromJson(
+        Map<String, dynamic>.from(saved),
+      );
+      if (previous.updatedAt > position.updatedAt) {
+        position = previous;
+        locator = cloud?['locator'];
+      }
+    }
     final mapped = _positionFor(book, position);
     await _sync.state.rememberNovel(book);
     await _sync.state.setLocalBookHidden(book.id, false);
@@ -191,10 +209,70 @@ class LanBookHandoff extends ChangeNotifier {
     return cipher.open(await _sync._read(response), '$kind-reply');
   }
 
+  Future<bool> Function(String device, Novel book)? confirmRequest;
+  bool _asking = false;
+  Future<void> requestBook(LanPeer peer, int bookId, String digest) async {
+    if (peer.deviceId == null ||
+        !_sync.peers.any(
+          (p) =>
+              p.deviceId == peer.deviceId &&
+              p.key == peer.key &&
+              p.addressKey == peer.addressKey,
+        ))
+      throw const FormatException('请先配对设备');
+    final id = newLanDeviceId();
+    final result = await _control(
+      peer,
+      LanSyncCipher(peer.key),
+      '/handoff/request',
+      {'id': id, 'book': bookId, 'digest': digest},
+      'handoff-request',
+    );
+    if (result['replyTo'] != id || result['accepted'] != true)
+      throw const FormatException('对方没有相同文件或暂时无法接收请求');
+  }
+
+  Future<void> _respond(LanPeer peer, Novel book, String digest) async {
+    try {
+      if (await confirmRequest!(peer.name ?? peer.host, book) &&
+          !_disposed &&
+          _sync._foreground &&
+          _books?.originalDigest(book.id) == digest) {
+        final position =
+            _sync.state.positionFor(book.id) ??
+            ReadingPosition(
+              chapter: 0,
+              chapterId: book.chapters.first.id,
+              offset: 0,
+              fraction: 0,
+              fontSize: 19,
+              width: 0,
+              updatedAt: 0,
+            );
+        final raw = _sync.preferences.getString(
+          'readium.locator.v1.${book.id}',
+        );
+        await send(
+          peer: peer,
+          bookId: book.id,
+          position: position,
+          locator: raw == null ? null : jsonDecode(raw),
+          requested: true,
+        );
+      }
+    } catch (_) {
+      error = '无法发送请求的图书';
+      _notify();
+    } finally {
+      _asking = false;
+    }
+  }
+
   Future<void> send({
     required LanPeer peer,
     required int bookId,
     required ReadingPosition position,
+    bool requested = false,
     Map<String, dynamic>? locator,
   }) async {
     if (busy) throw const FormatException('请等待当前书籍传输完成');
@@ -232,7 +310,7 @@ class LanBookHandoff extends ChangeNotifier {
         'manifest': manifest.toJson(),
         'position': {
           ...position.toJson(),
-          'updatedAt': DateTime.now().millisecondsSinceEpoch,
+          if (!requested) 'updatedAt': DateTime.now().millisecondsSinceEpoch,
         },
         // Older peers ignore this optional field and resume from the position.
         'locator': ?locator,
@@ -360,6 +438,45 @@ class LanBookHandoff extends ChangeNotifier {
     final path = request.uri.path;
     if (_books == null) {
       request.response.statusCode = 404;
+      return;
+    }
+    if (path == '/handoff/request') {
+      final value = await cipher.open(
+        await _sync._read(request, maximum: 4096),
+        'handoff-request',
+      );
+      final peer = _sync.peers
+          .where(
+            (p) =>
+                sender != null &&
+                p.deviceId == sender &&
+                p.key == cipher.encodedKey &&
+                p.host == request.connectionInfo!.remoteAddress.address,
+          )
+          .firstOrNull;
+      final book = _books!.book(value['book'] as int);
+      final digest = value['digest'];
+      if (peer != null &&
+          book != null &&
+          book.chapters.isNotEmpty &&
+          digest is String &&
+          _books!.originalDigest(book.id) == digest &&
+          !busy &&
+          !_asking &&
+          confirmRequest != null &&
+          _sync._foreground) {
+        _asking = true;
+        unawaited(_respond(peer, book, digest));
+        await _reply(request, cipher, {
+          'replyTo': value['id'],
+          'accepted': true,
+        }, 'handoff-request-reply');
+      } else {
+        await _reply(request, cipher, {
+          'replyTo': value['id'],
+          'accepted': false,
+        }, 'handoff-request-reply');
+      }
       return;
     }
     if (path == '/handoff/cancel') {

@@ -24,15 +24,26 @@ class FavoriteSnapshot {
 
   String? get value {
     final raw = _read()[key];
-    return raw is String ? raw : null;
+    return raw is String
+        ? raw
+        : raw is Map
+        ? raw['value'] as String?
+        : null;
   }
 
-  Future<void> save(String? folder) async {
+  int get updatedAt {
+    final raw = _read()[key];
+    return raw is Map && raw['at'] is int ? raw['at'] : 0;
+  }
+
+  Future<void> save(String? folder, {int? timestamp}) async {
     try {
       final items = _read();
-      if (items[key] == (folder ?? '')) return;
       items.remove(key);
-      items[key] = folder ?? '';
+      items[key] = {
+        'value': folder ?? '',
+        'at': timestamp ?? DateTime.now().millisecondsSinceEpoch,
+      };
       while (items.length > 512) {
         items.remove(items.keys.first);
       }

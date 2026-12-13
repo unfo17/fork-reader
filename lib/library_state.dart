@@ -702,7 +702,7 @@ class LibraryState extends ChangeNotifier {
     };
   }
 
-  Future<int> mergeLanPositions(Map<Novel, ReadingPosition> incoming) async {
+  Future<int> mergeLanPositions(Map<Novel, ReadingPosition> incoming,{bool allowPending=false}) async {
     if (_restoreBarrier case final barrier?) {
       await barrier.future;
     }
@@ -713,6 +713,10 @@ class LibraryState extends ChangeNotifier {
         final book = entry.key, position = entry.value;
         if (_activeReaders.containsKey(book.id) ||
             position.updatedAt <= (_positions[book.id]?.updatedAt ?? -1)) {
+          continue;
+        }
+        if (allowPending && book.chapters.isEmpty && !isLocalBook(book.id)) {
+          updates[book.id]=position;
           continue;
         }
         final chapter = chapterForPosition(book, position);
@@ -1062,6 +1066,13 @@ class LibraryState extends ChangeNotifier {
   bool contains(int id) => _shelf.contains(id);
   int chapterFor(int id) => _chapters[id] ?? _positions[id]?.chapter ?? 0;
   Novel? cachedNovel(int id) => _known[id];
+
+  // Missing local files remain visible without pretending to be imports.
+  final Map<int,Map> cloudBooks = {};
+  void publishCloudBooks(Map<int,Map> entries) {
+    cloudBooks..clear()..addAll(entries);
+    if (!_disposed) notifyListeners();
+  }
   ReadingPosition? positionFor(int id) => _positions[id];
   List<ReaderBookmark> bookmarksFor(int id) =>
       List.unmodifiable(_bookmarks[id] ?? const <ReaderBookmark>[]);

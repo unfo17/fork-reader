@@ -495,6 +495,58 @@ class AutoNovelRepository extends NovelRepository {
     return id;
   });
 
+  Map<String, dynamic>? syncReference(int id) {
+    final ref = extensions.bookReference(id);
+    final key = _keys[id];
+    final source =
+        ref?.$1 ??
+        (NovalPieRepository.isBookId(id)
+            ? ReadingSourceConnector.novalPie.id
+            : key == null
+            ? null
+            : ReadingSourceConnector.novelia.id);
+    if (source == null) return null;
+    final plugin = extensions.installedById(source);
+    if (plugin == null) return null;
+    final link = ref == null ? null : Uri.parse(ref.$2);
+    if (link?.hasQuery == true || plugin.index.hasQuery) return null;
+    return {
+      'source': source,
+      'name': plugin.name,
+      'index': plugin.index.toString(),
+      if (ref != null) 'url': ref.$2,
+      if (key != null) ...{'provider': key.provider, 'siteId': key.id},
+    };
+  }
+
+  Future<void> restoreReference(int id, Map ref) async {
+    if (SourceExtensions.owns(id)) {
+      await extensions.restoreReference(id, ref['source'], ref['url']);
+    } else if (isBookId(id)) {
+      final key = (
+        provider: ref['provider'] as String,
+        id: ref['siteId'] as String,
+      );
+      if (ref['source'] != ReadingSourceConnector.novelia.id ||
+          !RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(key.provider) ||
+          !RegExp(r'^[a-zA-Z0-9_.-]+$').hasMatch(key.id) ||
+          (_keys[id] != null && _keys[id] != key) ||
+          (_ids[key] != null && _ids[key] != id) ||
+          (_keys[id] == null &&
+              id !=
+                  _idStart +
+                      _fingerprint('${key.provider}/${key.id}') %
+                          (_idEnd - _idStart)))
+        throw const FormatException('书籍编号与来源不匹配');
+      _keys[id] = key;
+      _ids[key] = id;
+      await _remember(id);
+    } else if (!NovalPieRepository.isBookId(id) ||
+        ref['source'] != ReadingSourceConnector.novalPie.id) {
+      throw const FormatException('无效书源编号');
+    }
+  }
+
   Future<void> _remember(int id) async {
     if (!_pinned.add(id)) return;
     try {

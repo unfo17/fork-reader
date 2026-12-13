@@ -13,6 +13,8 @@ import 'frame_rate_settings.dart';
 import 'haptic_settings_page.dart';
 import 'legacy_import_page.dart';
 import 'library_state.dart';
+import 'github_reading_sync.dart';
+import 'github_sync_page.dart';
 import 'listening/custom_tts_page.dart';
 import 'listening/widgets.dart';
 import 'local_platform.dart';
@@ -626,6 +628,14 @@ class SettingsPage extends StatelessWidget {
       const SizedBox(height: 24),
     ],
     sectionHeader(context, '备份与清理', ''),
+    if(GithubReadingSync.instances[state] case final sync?) ...[
+      const SizedBox(height:14),
+      ContentPanel(onTap:()=>pushNovelPage<void>(context,GithubSyncPage(sync),reduceMotion:state.reduceMotion),child:const Row(children:[
+        ArchiveIcon(CupertinoIcons.cloud, size:21),SizedBox(width:12),
+        Expanded(child:AppText('云同步',style:TextStyle(fontWeight:FontWeight.w600))),
+        ArchiveIcon(CupertinoIcons.chevron_right,size:14),
+      ])),
+    ],
     const SizedBox(height: 14),
     ContentPanel(
       key: const ValueKey('settings-backup'),

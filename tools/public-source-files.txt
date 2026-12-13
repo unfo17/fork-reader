@@ -462,6 +462,9 @@ lib/font_download.dart
 lib/font_settings_page.dart
 lib/frame_rate_settings.dart
 lib/gallery_save_button.dart
+lib/github_reading_sync.dart
+lib/github_sync_page.dart
+lib/github_sync_store.dart
 lib/glass_choices.dart
 lib/glass_controls.dart
 lib/glass_dock.dart

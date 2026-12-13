@@ -15,6 +15,7 @@ import 'catalog.dart';
 import 'auto_novel_repository.dart';
 import 'novalpie_session.dart';
 import 'library_state.dart';
+import 'github_reading_sync.dart';
 import 'local_platform.dart';
 import 'local_series_actions.dart';
 import 'listening/audio_output.dart';
@@ -191,6 +192,7 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
   final _home = GlobalKey<HomeShellState>();
   final _readerHandoff = ReaderHandoffNavigation();
   LanReadingSync? _lanSync;
+  GithubReadingSync? _cloud;
   late ReadingWidgetController _readingWidgets =
       ReadingWidgetController.forState(state);
   late ReadingWidgetCards _widgetCards = ReadingWidgetCards.forState(state);
@@ -571,6 +573,21 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
       preferences: preferences,
       books: books,
     );
+    sync.handoff.confirmRequest=(device,book)async{
+      final context=_navigator.currentState?.overlay?.context;
+      if(context==null || WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return false;
+      return await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+        title:const Text('在其他设备上续读'),
+        content:Text('$device 请求接收《${book.title}》的原文件。确认通过局域网发送？'),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('拒绝')),
+          FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('发送')),
+        ]))??false;
+    };
+    if(LocalPlatform.android && source is OfflineNovelRepository && source.remote is AutoNovelRepository){
+      _cloud=GithubReadingSync(sync,source.remote as AutoNovelRepository);
+      unawaited(_cloud!.initialize());
+    }
     setState(() => _lanSync = sync);
     await sync.initialize();
   }
@@ -633,6 +650,7 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
         lifecycle == AppLifecycleState.hidden) {
       _checkSourcesOnResume = true;
     } else if (lifecycle == AppLifecycleState.resumed && _checkSourcesOnResume) {
+      _cloud?.autoSync();
       _checkSourcesOnResume = false;
       _checkSourceUpdates();
     }
@@ -676,6 +694,7 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
     _updateNavigation.dispose();
     updates?.removeListener(_queueStartupReading);
     _readerHandoff.dispose();
+    _cloud?.dispose();
     _lanSync?.dispose();
     _readingWidgets.dispose();
     ReadingWidgetBridge.stop();
