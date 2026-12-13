@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'auto_novel_repository.dart';
 import 'catalog.dart';
 import 'github_sync_store.dart';
+import 'github_cover_sync.dart';
 import 'lan_reading_sync.dart';
 import 'library_state.dart';
 import 'local_books.dart';
@@ -37,6 +38,7 @@ class GithubReadingSync extends ChangeNotifier {
     state.organization,
     local,
   ];
+  GithubCoverSync? _covers;
   Map? _credentials;
   String get _scope => 'githubReading.v1.${_credentials!['uid']}';
   void _update() {
@@ -67,6 +69,7 @@ class GithubReadingSync extends ChangeNotifier {
 
   void _restore() {
     login = _credentials!['login'];
+    _covers = GithubCoverSync(_credentials!['uid'], local);
     automatic = lan.preferences.getBool('$_scope.auto') ?? true;
     last = lan.preferences.getInt('$_scope.last') ?? 0;
     final cached =
@@ -74,6 +77,7 @@ class GithubReadingSync extends ChangeNotifier {
     state.publishCloudBooks({
       for (final e in cached.entries) int.parse(e.key): e.value,
     });
+    unawaited(_covers!.display(state.cloudBooks));
   }
 
   Future<void> setAutomatic(bool value) async {
@@ -91,6 +95,8 @@ class GithubReadingSync extends ChangeNotifier {
       await _vault.invokeMethod<void>('write', null);
       login = null;
       automatic = false;
+      _covers?.close();
+      _covers = null;
       _credentials = null;
       message = null;
       last = 0;
@@ -176,13 +182,28 @@ class GithubReadingSync extends ChangeNotifier {
         if (closed) return;
         final data = await merge(remote.data, commit: false);
         if (closed) return;
+        var coversReady = false;
+        try {
+          coversReady = await _covers!.exchange(
+            store,
+            user['login'],
+            key,
+            data['books'],
+          );
+        } catch (_) {
+          // A missing cover or failed pack must never block progress sync.
+        }
+        if (closed) return;
         try {
           if (jsonEncode(remote.data) != jsonEncode(data))
             await store.write(user['login'], key, remote.sha, data);
+          if (coversReady) _covers!.committed();
           await _publish(_scope, data['books']);
           last = DateTime.now().millisecondsSinceEpoch;
           await lan.preferences.setInt('$_scope.last', last);
-          message = '同步完成，共 ${state.cloudBooks.length} 本';
+          await _covers!.display(state.cloudBooks);
+          message =
+              '同步完成，共 ${state.cloudBooks.length} 本${coversReady ? '' : '，部分封面待重试'}';
           break;
         } on SyncConflict {
           if (attempt == 2) throw const FormatException('其他设备正在更新，请稍后重试');
@@ -406,6 +427,7 @@ class GithubReadingSync extends ChangeNotifier {
   @override
   void dispose() {
     closed = true;
+    _covers?.close();
     timer?.cancel();
     debounce?.cancel();
     for (final source in _changes) {

@@ -186,7 +186,7 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
               ),
               const SizedBox(height: 12),
               const Text(
-                '使用个人私有仓库同步书架、书籍信息、官网收藏快照、进度、书签批注和分类。不上传原书、缓存正文、图片或书源登录凭据。',
+                '使用个人私有仓库加密同步书架、书籍信息、封面缩略图、官网收藏快照、进度、书签批注和分类。不上传原书、缓存正文、原尺寸封面、插图或书源登录凭据。',
               ),
               const SizedBox(height: 20),
               if (sync.login == null) ...[

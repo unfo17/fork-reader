@@ -13,13 +13,23 @@ class LanSendBookSheet extends StatefulWidget {
     super.key,
     required this.sync,
     required this.book,
-    required this.position,
+    required ReadingPosition this.position,
     this.locator,
     required this.reduceMotion,
-  });
+  }) : digest = null;
+  const LanSendBookSheet.request({
+    super.key,
+    required this.sync,
+    required this.book,
+    required String this.digest,
+    required this.reduceMotion,
+  }) : position = null,
+       locator = null;
+
+  final String? digest;
   final LanReadingSync sync;
   final Novel book;
-  final ReadingPosition position;
+  final ReadingPosition? position;
   final Map<String, dynamic>? locator;
   final bool reduceMotion;
   @override
@@ -28,18 +38,27 @@ class LanSendBookSheet extends StatefulWidget {
 
 class _LanSendBookSheetState extends State<LanSendBookSheet> {
   String? _chosen, _failure;
-  bool _complete = false;
+  bool _complete = false, _requesting = false;
+  bool get requesting => widget.digest != null;
   Future<void> _send(LanPeer peer) async {
     setState(() {
       _chosen = peer.deviceId ?? peer.addressKey;
       _complete = false;
       _failure = null;
+      _requesting = requesting;
     });
     try {
+      if (widget.digest case final digest?) {
+        await widget.sync.handoff.requestBook(peer, widget.book.id, digest);
+        if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+          Navigator.pop(context, true);
+        }
+        return;
+      }
       await widget.sync.handoff.send(
         peer: peer,
         bookId: widget.book.id,
-        position: widget.position,
+        position: widget.position!,
         locator: widget.locator,
       );
       if (mounted) setState(() => _complete = true);
@@ -47,12 +66,14 @@ class _LanSendBookSheetState extends State<LanSendBookSheet> {
       if (mounted) {
         setState(
           () => _failure =
-              widget.sync.handoff.error ??
+              (requesting ? null : widget.sync.handoff.error) ??
               (failure is FormatException
                   ? failure.message.toString()
                   : '续读未完成，请重试'),
         );
       }
+    } finally {
+      if (mounted && _requesting) setState(() => _requesting = false);
     }
   }
 
@@ -63,37 +84,19 @@ class _LanSendBookSheetState extends State<LanSendBookSheet> {
       animation: Listenable.merge([widget.sync, widget.sync.handoff]),
       builder: (context, _) {
         final sync = widget.sync, handoff = sync.handoff;
+        final peers = sync.peers.where(
+          (p) => !requesting || p.deviceId != null,
+        );
         return ListView(
           padding: const EdgeInsets.fromLTRB(22, 10, 22, 20),
           children: [
-            Row(
-              children: [
-                const Expanded(
-                  child: ArchiveSection(
-                    title: '在其他设备上续读',
-                    code: 'READING / HANDOFF',
-                  ),
-                ),
-                GlassIconButton(
-                  icon: CupertinoIcons.xmark,
-                  label: '关闭设备选择',
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ],
+            _HandoffHeader(
+              book: widget.book,
+              title: requesting ? '请求原书' : '在其他设备上续读',
+              description: requesting
+                  ? '选择持有原书的设备。对方确认后会通过局域网传送，请保持两台设备上的 Reading 在前台。'
+                  : '选择自己的设备，对方缺少这本书时会一并传送。请保持两台 App 在前台。',
             ),
-            const SizedBox(height: 14),
-            AppText(
-              widget.book.title,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-            const SizedBox(height: 7),
-            const AppText(
-              '选择自己的设备；对方缺少这本书时会一并传送。请保持两台 App 在前台。',
-              style: TextStyle(fontSize: 13, height: 1.7),
-            ),
-            const SizedBox(height: 16),
             if (_failure != null)
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
@@ -114,97 +117,112 @@ class _LanSendBookSheetState extends State<LanSendBookSheet> {
                   }
                 },
               )
-            else if (sync.peers.isEmpty)
+            else if (peers.isEmpty)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 16),
                 child: AppText('还没有配对设备', style: TextStyle(fontSize: 14)),
               ),
-            for (final peer in sync.peers) ...[
-              Builder(
-                builder: (context) {
-                  final selected =
-                      _chosen == (peer.deviceId ?? peer.addressKey);
-                  final working =
-                      selected && handoff.transfer?.incoming == false;
-                  final found = sync.nearby.any(
-                    (device) =>
-                        device.id == peer.deviceId ||
-                        device.host == peer.host && device.port == peer.port,
-                  );
-                  return ContentPanel(
-                    // The enclosing reader sheet already owns the glass tint.
-                    // Do not cover it with an opaque app-coloured white card.
-                    backgroundColor: Colors.transparent,
-                    key: ValueKey(
-                      'handoff-device-${peer.deviceId ?? peer.addressKey}',
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(CupertinoIcons.device_laptop, size: 24),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              AppText(
-                                peer.name ?? '已配对设备',
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
+            if (sync.enabled)
+              for (final peer in peers) ...[
+                Builder(
+                  builder: (context) {
+                    final selected =
+                        _chosen == (peer.deviceId ?? peer.addressKey);
+                    final working =
+                        selected &&
+                        (requesting
+                            ? _requesting
+                            : handoff.transfer?.incoming == false);
+                    final phase = requesting
+                        ? "正在请求原书"
+                        : handoff.transfer?.phase;
+                    final found = sync.nearby.any(
+                      (device) =>
+                          device.id == peer.deviceId ||
+                          device.host == peer.host && device.port == peer.port,
+                    );
+                    return ContentPanel(
+                      // The enclosing reader sheet already owns the glass tint.
+                      // Do not cover it with an opaque app-coloured white card.
+                      backgroundColor: Colors.transparent,
+                      key: ValueKey(
+                        'handoff-device-${peer.deviceId ?? peer.addressKey}',
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(CupertinoIcons.device_laptop, size: 24),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                AppText(
+                                  peer.name ?? '已配对设备',
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(height: 5),
-                              AppText(
-                                working
-                                    ? handoff.transfer!.phase
-                                    : selected && _complete
-                                    ? '已准备好，在对方点「继续阅读」'
-                                    : found
-                                    ? '已发现 · 同一局域网'
-                                    : '已配对 · 请保持对方 App 在前台',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  height: 1.5,
+                                const SizedBox(height: 5),
+                                AppText(
+                                  working
+                                      ? phase!
+                                      : selected && _complete
+                                      ? '已准备好，在对方点「继续阅读」'
+                                      : found
+                                      ? '已发现 · 同一局域网'
+                                      : '已配对 · 请保持对方 App 在前台',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    height: 1.5,
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        ArchiveTransferButton(
-                          icon: selected && _complete
-                              ? CupertinoIcons.check_mark
-                              : CupertinoIcons.arrow_right,
-                          label: working
-                              ? handoff.transfer!.cancellable
-                                    ? '停止传书'
-                                    : '正在完成续读'
-                              : selected && _complete
-                              ? '再次发送续读位置'
-                              : '在此设备上续读',
-                          working: working,
-                          completed: selected && _complete,
-                          value: working ? handoff.transfer?.progress : null,
-                          status: working ? handoff.transfer?.phase : null,
-                          reduceMotion: widget.reduceMotion,
-                          onPressed: working
-                              ? handoff.transfer!.cancellable
-                                    ? handoff.cancel
-                                    : null
-                              : handoff.busy
-                              ? null
-                              : () => _send(peer),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-              const SizedBox(height: 10),
-            ],
+                          const SizedBox(width: 8),
+                          ArchiveTransferButton(
+                            icon: selected && _complete
+                                ? CupertinoIcons.check_mark
+                                : CupertinoIcons.arrow_right,
+                            label: requesting
+                                ? working
+                                      ? '正在请求原书'
+                                      : '向此设备请求原书'
+                                : working
+                                ? handoff.transfer!.cancellable
+                                      ? '停止传书'
+                                      : '正在完成续读'
+                                : selected && _complete
+                                ? '再次发送续读位置'
+                                : '在此设备上续读',
+                            working: working,
+                            completed: selected && _complete,
+                            value: working && !requesting
+                                ? handoff.transfer?.progress
+                                : null,
+                            status: working ? phase : null,
+                            reduceMotion: widget.reduceMotion,
+                            onPressed: _requesting
+                                ? null
+                                : working
+                                ? handoff.transfer!.cancellable
+                                      ? handoff.cancel
+                                      : null
+                                : handoff.busy
+                                ? null
+                                : () => _send(peer),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 10),
+              ],
             const SizedBox(height: 6),
             GlassTextButton(
-              onPressed: handoff.busy
+              onPressed: _requesting || handoff.busy
                   ? null
                   : () => pushNovelPage<void>(
                       context,
@@ -219,6 +237,99 @@ class _LanSendBookSheetState extends State<LanSendBookSheet> {
           ],
         );
       },
+    ),
+  );
+}
+
+class _HandoffHeader extends StatelessWidget {
+  const _HandoffHeader({
+    required this.book,
+    required this.title,
+    required this.description,
+  });
+  final Novel book;
+  final String title, description;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Row(
+        children: [
+          Expanded(
+            child: ArchiveSection(title: title, code: 'READING / HANDOFF'),
+          ),
+          GlassIconButton(
+            icon: CupertinoIcons.xmark,
+            label: '关闭续读面板',
+            onPressed: () => Navigator.pop(context),
+          ),
+        ],
+      ),
+      const SizedBox(height: 14),
+      AppText(
+        book.title,
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      const SizedBox(height: 7),
+      AppText(description, style: const TextStyle(fontSize: 13, height: 1.7)),
+      const SizedBox(height: 16),
+    ],
+  );
+}
+
+class LanConfirmBookSheet extends StatelessWidget {
+  const LanConfirmBookSheet({
+    super.key,
+    required this.device,
+    required this.book,
+  });
+  final String device;
+  final Novel book;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    padding: const EdgeInsets.fromLTRB(22, 10, 22, 20),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _HandoffHeader(
+          book: book,
+          title: '在其他设备上续读',
+          description: '以下已配对设备请求接收这本书的原文件。确认后将通过局域网发送。',
+        ),
+        ContentPanel(
+          backgroundColor: Colors.transparent,
+          child: Row(
+            children: [
+              const Icon(CupertinoIcons.device_laptop, size: 24),
+              const SizedBox(width: 12),
+              Expanded(
+                child: AppText(
+                  device,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        GlassPillButton(
+          icon: CupertinoIcons.arrow_up_doc,
+          label: '发送原书',
+          onPressed: () => Navigator.pop(context, true),
+        ),
+        const SizedBox(height: 6),
+        GlassTextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const AppText('拒绝'),
+        ),
+      ],
     ),
   );
 }

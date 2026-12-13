@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:math' as math;
 import 'library_reflow.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -1673,8 +1674,18 @@ class NovelCover extends StatelessWidget {
       ),
     );
     final online = LegacyCover.isOnline(novel.id);
+    Widget preview(Widget otherwise) => ValueListenableBuilder<Map<int, File>>(
+      valueListenable: LegacyCover.synced,
+      child: otherwise,
+      builder: (context, files, child) {
+        final file = files[novel.id];
+        if (file == null) return child!;
+        return Image.file(file, fit: BoxFit.cover, gaplessPlayback: true,
+            errorBuilder: (_, _, _) => child!);
+      },
+    );
     final face = novel.coverUrl == null && !online
-        ? fallback
+        ? preview(fallback)
         : Builder(
             builder: (context) {
               final placeholder = ColoredBox(
@@ -1686,7 +1697,7 @@ class NovelCover extends StatelessWidget {
               );
               Widget image(Uint8List? bytes, bool failed) {
                 if (bytes == null) {
-                  return failed ? fallback : placeholder;
+                  return preview(failed ? fallback : placeholder);
                 }
                 return Image.memory(
                   bytes,

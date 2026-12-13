@@ -576,13 +576,14 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
     sync.handoff.confirmRequest=(device,book)async{
       final context=_navigator.currentState?.overlay?.context;
       if(context==null || WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return false;
-      return await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
-        title:const Text('在其他设备上续读'),
-        content:Text('$device 请求接收《${book.title}》的原文件。确认通过局域网发送？'),
-        actions:[
-          TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('拒绝')),
-          FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('发送')),
-        ]))??false;
+      final reading = _readerHandoff.currentBookId;
+      return await showJellySheet<bool>(
+        context: context,
+        reduceMotion: state.effectiveReduceMotion,
+        surfaceWrapper: reading == null ? null : (child) =>
+            ReaderAppearance(state: state, bookId: reading, child: child),
+        builder: (_) => LanConfirmBookSheet(device: device, book: book),
+      ) ?? false;
     };
     if(LocalPlatform.android && source is OfflineNovelRepository && source.remote is AutoNovelRepository){
       _cloud=GithubReadingSync(sync,source.remote as AutoNovelRepository);

@@ -1,6 +1,9 @@
 package org.mewx.wenku8_flutter
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -34,7 +37,14 @@ class CloudSourceConfigPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         context = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "org.mewx.wenku8/cloud_sources").also { it.setMethodCallHandler(this) }
         githubChannel = MethodChannel(binding.binaryMessenger, "org.mewx.wenku8/github_sync").also {
-            it.setMethodCallHandler { call, result -> handle(call, result, "github_sync_secure", "reading.github-sync.v1") }
+            it.setMethodCallHandler { call, result ->
+                if (call.method == "thumbnail") {
+                    io.execute {
+                        val thumbnail = runCatching { thumbnail(call.arguments as ByteArray) }.getOrNull()
+                        main.post { result.success(thumbnail) }
+                    }
+                } else handle(call, result, "github_sync_secure", "reading.github-sync.v1")
+            }
         }
         noveliaChannel = MethodChannel(binding.binaryMessenger, "org.mewx.wenku8/novelia_session").also {
             it.setMethodCallHandler { call, result -> handle(call, result, "novelia_session_secure", "wenku8.novelia-session.v1") }
@@ -43,6 +53,38 @@ class CloudSourceConfigPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             it.setMethodCallHandler { call, result -> handle(call, result, "novalpie_session_secure", "wenku8.novalpie-session.v1") }
         }
     }
+    // Work on the vault executor, one bounded decode at a time. Re-encoding
+    // keeps original file metadata and full-resolution artwork off GitHub.
+    private fun thumbnail(bytes: ByteArray): ByteArray? {
+        if (bytes.isEmpty() || bytes.size > 8 * 1024 * 1024) return null
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        if (options.outWidth !in 1..32768 || options.outHeight !in 1..32768) return null
+        options.inJustDecodeBounds = false
+        options.inSampleSize = 1
+        while (options.outWidth / options.inSampleSize > 640 ||
+            options.outHeight / options.inSampleSize > 960) options.inSampleSize *= 2
+        val original = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+        try {
+            val scale = minOf(1.0, 320.0 / original.width, 480.0 / original.height)
+            val small = Bitmap.createScaledBitmap(original, (original.width * scale).toInt().coerceAtLeast(1),
+                (original.height * scale).toInt().coerceAtLeast(1), true)
+            try {
+                val output = ByteArrayOutputStream()
+                for (quality in intArrayOf(82, 60, 38)) {
+                    output.reset()
+                    if (small.compress(Bitmap.CompressFormat.JPEG, quality, output) && output.size() <= 65536)
+                        return output.toByteArray()
+                }
+                return null
+            } finally {
+                if (small !== original) small.recycle()
+            }
+        } finally {
+            original.recycle()
+        }
+    }
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) =
         handle(call, result, "cloud_sources_secure", "wenku8.cloud-sources.v1")
 

@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, ValueNotifier;
 import 'package:path_provider/path_provider.dart';
 
 import 'online_component.dart';
@@ -12,6 +12,16 @@ import 'source_extension_http.dart';
 
 /// Bounded cover cache shared by the shelf, details and widget snapshots.
 abstract final class LegacyCover {
+  // Cloud previews are a fallback only. Never seed the full-size source cache
+  // with a thumbnail, which would stop a later high-resolution refresh.
+  static final synced = ValueNotifier<Map<int, File>>(const {});
+  static Future<Uint8List?> cachedOnline(int id) async {
+    final existing = peek(id);
+    if (existing != null || !isOnline(id)) return existing;
+    final cache = _onlineFor(id);
+    return cache._reads[id] ??= cache._read(id);
+  }
+
   static final _cache = LegacyCoverCache(request: (_) => unavailableOnline());
   static final _online = OnlineCoverCache(
     directory: () async => Directory(
@@ -32,7 +42,9 @@ abstract final class LegacyCover {
   static Uint8List? peek(int aid, {String? url}) =>
       (isOnline(aid) ? _onlineFor(aid).peek(aid) : null) ?? _cache.peek(aid);
   static bool hasCached(int aid) =>
-      _cache.contains(aid) || (isOnline(aid) && _onlineFor(aid).hasCached(aid));
+      synced.value.containsKey(aid) ||
+      _cache.contains(aid) ||
+      (isOnline(aid) && _onlineFor(aid).hasCached(aid));
   static Stream<Uint8List> changes(int aid) => _onlineFor(aid).changes(aid);
 
   static Future<Uint8List> bytes(int aid, {String? url}) =>

@@ -217,6 +217,56 @@ class GithubSyncStore {
     return user;
   }
 
+  Future<String> putCoverPack(
+    String login,
+    SecretKey key,
+    Map<String, String> images,
+  ) async {
+    final box = await AesGcm.with256bits().encrypt(
+      utf8.encode(jsonEncode(images)),
+      secretKey: key,
+      aad: _coverContext,
+    );
+    final bytes = box.concatenation();
+    if (bytes.length > 950000) throw const FormatException('封面批次过大');
+    final name = base64UrlEncode(box.nonce);
+    await api(
+      '/repos/$login/$repo/contents/covers-v1/$name',
+      method: 'PUT',
+      body: {
+        'message': 'Sync encrypted cover previews',
+        'content': base64Encode(bytes),
+      },
+    );
+    return name;
+  }
+
+  static final _coverContext = utf8.encode('Reading-Sync/covers-v1');
+  static bool validPack(Object? name) =>
+      name is String && RegExp(r'^[a-zA-Z0-9_-]{16}$').hasMatch(name);
+
+  Future<Map> readCoverPack(String login, SecretKey key, String name) async {
+    if (!validPack(name)) throw const FormatException('封面索引无效');
+    final file = await api('/repos/$login/$repo/contents/covers-v1/$name');
+    if (file['type'] != 'file' || file['encoding'] != 'base64') {
+      throw const FormatException('无法读取封面');
+    }
+    final box = SecretBox.fromConcatenation(
+      base64Decode((file['content'] as String).replaceAll('\n', '')),
+      nonceLength: 12,
+      macLength: 16,
+    );
+    if (base64UrlEncode(box.nonce) != name) {
+      throw const FormatException('封面索引不匹配');
+    }
+    final plain = await AesGcm.with256bits().decrypt(
+      box,
+      secretKey: key,
+      aad: _coverContext,
+    );
+    return jsonDecode(utf8.decode(plain)) as Map;
+  }
+
   String _path(String login) => '/repos/$login/$repo/contents/reading-v1.json';
   Future<({String? sha, Map data})> read(String login, SecretKey key) async {
     final file = await api(_path(login), optional: true);

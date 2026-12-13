@@ -117,7 +117,6 @@ import 'reading_history.dart';
 import 'auto_novel_repository.dart';
 import 'source_account_page.dart';
 import 'source_extension_page.dart';
-import 'lan_reading_page.dart';
 import 'source_extensions.dart';
 import 'source_community.dart';
 import 'auto_novel_downloads.dart';
@@ -5225,18 +5224,19 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       if(isLocalBook(novel.id)){
         final sync=LanSyncScope.maybeOf(context);
         if(sync==null)throw const FormatException('请在另一台设备发送或手动导入相同文件');
-        if(!sync.enabled || !sync.peers.any((p)=>p.deviceId!=null)){
-          await pushNovelPage<void>(context,LanReadingPage(sync:sync,reduceMotion:_reduceMotion),reduceMotion:_reduceMotion);
-          if(!mounted||!sync.enabled)return;
+        final requested = await showJellySheet<bool>(
+          context: context,
+          reduceMotion: _reduceMotion,
+          builder: (_) => LanSendBookSheet.request(
+            sync: sync,
+            book: novel,
+            digest: data['digest'],
+            reduceMotion: _reduceMotion,
+          ),
+        );
+        if (mounted && requested == true) {
+          showNovelFeedback(context, '请求已发送，请在另一台设备确认并保持应用在前台');
         }
-        final peers=sync.peers.where((peer)=>peer.deviceId!=null).toList();
-        if(peers.isEmpty)throw const FormatException('请先配对持有原书的设备');
-        final peer=await showDialog<LanPeer>(context:context,builder:(ctx)=>SimpleDialog(
-          title:const Text('向已配对设备请求原书'),
-          children:[for(final peer in peers)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,peer),child:Text(peer.name??peer.host))]));
-        if(peer==null||!mounted)return;
-        await sync.handoff.requestBook(peer,novel.id,data['digest']);
-        if(mounted)showNovelFeedback(context,'请求已发送，请在另一台设备确认并保持应用在前台');
         return;
       }
       final source=(repository as OfflineNovelRepository).remote as AutoNovelRepository;
