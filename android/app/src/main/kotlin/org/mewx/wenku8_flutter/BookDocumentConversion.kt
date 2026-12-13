@@ -141,7 +141,9 @@ internal class BookDocumentConversion(private val directory: File) {
     private fun docx(source: File, writer: BookEpubWriter) = BookDocumentInput(source).zip().use { zip ->
         val body = xml(zip.getInputStream(requireNotNull(zip.getEntry("word/document.xml")) { "DOCX 缺少正文" }))
         val relationships = zip.getEntry("word/_rels/document.xml.rels")?.let { xml(zip.getInputStream(it)) }
-            ?.getElementsByTag("Relationship")?.associate {
+            ?.getElementsByTag("Relationship")?.filterNot {
+                it.attr("TargetMode").equals("External", ignoreCase = true)
+            }?.associate {
                 it.attr("Id") to it.attr("Target")
             }.orEmpty()
         zip.getEntry("docProps/core.xml")?.let {
@@ -150,17 +152,45 @@ internal class BookDocumentConversion(private val directory: File) {
             if (!title.isNullOrBlank()) writer.title = title
             writer.author = metadata.getElementsByTag("dc:creator").first()?.text().orEmpty()
         }
+        // Word can use either DrawingML or legacy VML. A compatibility
+        // fallback in the same paragraph often references the same image.
+        val inline = mutableSetOf<String>()
+        var firstPage = true
+        var firstImage: String? = null
+        var paragraphs = 0
         for (p in body.getElementsByTag("w:p")) {
             val style = p.getElementsByTag("w:pStyle").first()?.attr("w:val").orEmpty()
             val text = p.getElementsByTag("w:t").joinToString("") { it.wholeText() }
             if (style.startsWith("heading", true) || style.startsWith("标题")) writer.heading(text)
             else writer.text(text)
-            for (drawing in p.getElementsByTag("a:blip")) {
-                val target = relationships[drawing.attr("r:embed")] ?: continue
-                val name = target.removePrefix("/")
-                val entry = zip.getEntry(if (name.startsWith("word/")) name else "word/$name") ?: continue
-                zip.getInputStream(entry).use { writer.resource(name, name.substringAfterLast('.'), it) }
+            val drawings = p.getElementsByTag("a:blip").map { it.attr("r:embed") } +
+                p.getElementsByTag("v:imagedata").map { it.attr("r:id") }
+            for (name in drawings.mapNotNull { relationships[it] }.distinct()) {
+                val target = name.removePrefix("/")
+                val entry = zip.getEntry(if (target.startsWith("word/")) target else "word/$target") ?: continue
+                val ext = target.substringAfterLast('.').lowercase()
+                if (ext !in setOf("jpeg","jpg","png","webp","gif")) continue
+                if (inline.add(name)) zip.getInputStream(entry).use { writer.resource(name, ext, it) }
                 writer.image(name)
+                if (firstPage && paragraphs < 6 && firstImage == null) firstImage = name
+                if (style.contains("cover", true) || style.contains("封面") ||
+                    Regex("""(^|[/_-])cover[._-]""", RegexOption.IGNORE_CASE).containsMatchIn(name)) {
+                    writer.cover = name
+                }
+            }
+            if (text.isNotBlank()) paragraphs++
+            if (p.getElementsByTag("w:br").any { it.attr("w:type") == "page" } ||
+                p.getElementsByTag("w:lastRenderedPageBreak").isNotEmpty()) firstPage = false
+        }
+        if (writer.cover == null) writer.cover = firstImage
+        if (writer.cover == null) {
+            for (ext in listOf("jpeg", "jpg", "png", "webp")) {
+                val path = "docProps/thumbnail.$ext"
+                val thumbnail = zip.getEntry(path) ?: continue
+                if (thumbnail.size !in 1L..(8L * 1024 * 1024)) continue
+                zip.getInputStream(thumbnail).use { writer.resource(path, ext, it) }
+                writer.cover = path
+                break
             }
         }
     }

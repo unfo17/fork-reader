@@ -187,7 +187,9 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
 
   List<Widget> get passwordForm => [
     field(password, '同步密码（至少 10 位）'),
-    hint('首次使用请设置独立密码。换设备时需要输入同一密码，遗失后无法找回。首次同步会合并两端数据。'),
+    hint(
+      '请设置独立的同步密码。Reading 在本机用它生成密钥，加密后再上传。换设备需用同一密码解密，GitHub 无法帮你找回。首次同步会合并两端数据。',
+    ),
     GlassPillButton(
       icon: CupertinoIcons.lock_shield,
       label: '连接并同步',

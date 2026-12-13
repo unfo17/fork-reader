@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:crypto/crypto.dart' as hash;
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -155,6 +157,12 @@ class GithubReadingSync extends ChangeNotifier {
     if (login != null) await sync();
   }
 
+  bool _temporary(Object e) =>
+      e is SocketException ||
+      e is TimeoutException ||
+      e is HttpException ||
+      e is HandshakeException;
+
   String _error(Object e) =>
       e is FormatException ? e.message : '同步未完成，请检查网络和 GitHub 授权后重试';
   void autoSync() {
@@ -189,27 +197,29 @@ class GithubReadingSync extends ChangeNotifier {
       if (closed) return;
       final store = GithubSyncStore(session.token);
       final key = SecretKey(base64Decode(credentials['key']));
-      final user = await store.verify();
-      if (user['id'] != credentials['uid'])
-        throw const FormatException('GitHub 账号已变化，请重新连接');
+      // A lost PUT response can mean the commit already landed. Always
+      // re-read its SHA and merge again rather than replaying the old PUT.
       for (int attempt = 0; attempt < 3; attempt++) {
-        final remote = await store.read(user['login'], key);
-        if (closed) return;
-        final data = await merge(remote.data, commit: false);
-        if (closed) return;
-        var coversReady = false;
         try {
-          coversReady = await _covers!.exchange(store, user['login'], key, {
-            ...data['books'] as Map,
-            for (final e in (data['history'] as Map).entries)
-              if (e.value['meta'] != null && e.value['hidden'] != true)
-                e.key: e.value,
-          });
-        } catch (_) {
-          // A missing cover or failed pack must never block progress sync.
-        }
-        if (closed) return;
-        try {
+          final user = await store.verify();
+          if (user['id'] != credentials['uid'])
+            throw const FormatException('GitHub 账号已变化，请重新连接');
+          final remote = await store.read(user['login'], key);
+          if (closed) return;
+          final data = await merge(remote.data, commit: false);
+          if (closed) return;
+          var coversReady = false;
+          try {
+            coversReady = await _covers!.exchange(store, user['login'], key, {
+              ...data['books'] as Map,
+              for (final e in (data['history'] as Map).entries)
+                if (e.value['meta'] != null && e.value['hidden'] != true)
+                  e.key: e.value,
+            });
+          } catch (_) {
+            // A missing cover or failed pack must never block progress sync.
+          }
+          if (closed) return;
           if (jsonEncode(remote.data) != jsonEncode(data))
             await store.write(user['login'], key, remote.sha, data);
           if (coversReady) _covers!.committed();
@@ -220,8 +230,23 @@ class GithubReadingSync extends ChangeNotifier {
           message =
               '已同步书架 ${state.cloudBooks.length} 本、历史 ${state.readingHistoryIds.length} 条${coversReady ? '' : '，部分封面待重试'}';
           break;
-        } on SyncConflict {
-          if (attempt == 2) throw const FormatException('其他设备正在更新，请稍后重试');
+        } catch (e) {
+          if (closed) return;
+          final conflict = e is SyncConflict;
+          if (!conflict && !_temporary(e)) rethrow;
+          if (attempt == 2) {
+            throw FormatException(
+              conflict ? '其他设备仍在更新，已保留本机记录，请稍后重试' : '网络连接中断，已保留本机记录，请联网后重试',
+            );
+          }
+          message = conflict
+              ? '其他设备已更新，正在重新合并'
+              : '网络暂时不可用，正在重试（${attempt + 1}/2）';
+          _update();
+          await Future<void>.delayed(
+            Duration(milliseconds: (conflict ? 350 : 900) << attempt),
+          );
+          if (closed) return;
         }
       }
     } catch (e) {
@@ -231,6 +256,54 @@ class GithubReadingSync extends ChangeNotifier {
       _update();
       if (_changedDuringSync) _changed();
     }
+  }
+
+  static String _normalized(String text) =>
+      text.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '');
+  static String _fingerprint(String text) =>
+      hash.sha256.convert(utf8.encode(text)).toString();
+  static String _directory(Novel book) => _fingerprint(
+    jsonEncode([
+      for (final chapter in book.chapters) _normalized(chapter.title),
+    ]),
+  );
+
+  // Different WKs never share offsets, locators, annotations or identities.
+  // A unique chapter can be offered explicitly even if its number changed.
+  static ({Novel book, int chapter})? suggestEdition(
+    Novel original,
+    Map record,
+    Iterable<Novel> candidates,
+  ) {
+    final position = record['position'];
+    if (position is! Map ||
+        position['chapter'] is! int ||
+        _normalized(original.title).isEmpty)
+      return null;
+    ({Novel book, int chapter})? result;
+    for (final book in candidates) {
+      if (book.id == original.id ||
+          book.chapters.isEmpty ||
+          _normalized(book.title) != _normalized(original.title) ||
+          _normalized(book.author) != _normalized(original.author))
+        continue;
+      int index = position['chapter'];
+      if (record['tocDigest'] != _directory(book)) {
+        if (record['chapterDigest'] == null) continue;
+        final matches = book.chapters.indexed.where(
+          (entry) =>
+              _fingerprint(_normalized(entry.$2.title)) ==
+              record['chapterDigest'],
+        );
+        final found = matches.take(2).toList();
+        if (found.length != 1) continue;
+        index = found.single.$1;
+      }
+      if (index < 0 || index >= book.chapters.length) continue;
+      if (result != null) return null;
+      result = (book: book, chapter: index);
+    }
+    return result;
   }
 
   void _matchImports() {
@@ -543,6 +616,20 @@ class GithubReadingSync extends ChangeNotifier {
         }
       } else if (!isFile || book != null) {
         await _position(book ?? restored, item);
+      }
+      if (isFile &&
+          book != null &&
+          item['identity'] == local.readingIdentity(id)) {
+        final ordinal = item['position']?['chapter'];
+        if (ordinal is int && ordinal >= 0 && ordinal < book.chapters.length) {
+          item['tocDigest'] ??= _directory(book);
+          final title = _normalized(book.chapters[ordinal].title);
+          if (title.isEmpty) {
+            item.remove('chapterDigest');
+          } else {
+            item['chapterDigest'] = _fingerprint(title);
+          }
+        }
       }
       records['$id'] = item;
     }

@@ -58,12 +58,18 @@ class ReadiumReaderBridge extends ChangeNotifier {
       if (owner == null || owner._disposed) return;
       switch (call.method) {
         case 'selectionStarted':
+          owner._selecting = true;
+          owner.selectedLocator = null;
+          owner.onSelectionEnd();
           owner.turns.setSelectionActive(true);
           owner._seekTicket++;
           owner.onUserNavigation();
         case 'selectionChanged':
-          owner._selected(call.arguments as Map);
+          if (owner._selecting && call.arguments is Map) {
+            owner._selected(call.arguments as Map);
+          }
         case 'selectionEnded':
+          owner._selecting = false;
           owner.turns.setSelectionActive(false);
           owner.onSelectionEnd();
         case 'pageContact':
@@ -114,19 +120,23 @@ class ReadiumReaderBridge extends ChangeNotifier {
   final void Function(String text, Rect bounds) onSelection;
   final VoidCallback onSelectionEnd;
   final _viewKey = GlobalKey();
+  bool _selecting = false;
   Future<void> clearSelection() async {
+    _selecting = false;
     if (Platform.isAndroid && _owner == this)
       await native.invokeMethod<void>('clearSelection');
   }
 
   void _selected(Map snapshot) {
-    final rawBounds = snapshot['bounds'] as List;
+    final rawBounds = snapshot['bounds'];
+    if (rawBounds is! List || rawBounds.length != 4 ||
+        rawBounds.any((n) => n is! num || !n.isFinite)) return;
     final box = _viewKey.currentContext?.findRenderObject();
     if (box is! RenderBox || !box.hasSize) return;
-    final values = rawBounds.cast<double>();
+    final values = rawBounds.cast<num>().map((n) => n.toDouble()).toList();
     final bounds = Rect.fromLTWH(
       values[0], values[1], values[2], values[3],
-    ).intersect(Offset.zero & box.size).shift(box.localToGlobal(Offset.zero));
+    ).intersect(Offset.zero & box.size);
     if (bounds.isEmpty) return;
     final at = rd.Locator.fromJson(jsonDecode(snapshot['locator'] as String));
     final text = at?.text?.highlight;

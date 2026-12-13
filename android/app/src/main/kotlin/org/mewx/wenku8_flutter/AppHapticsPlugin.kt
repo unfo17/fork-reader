@@ -63,8 +63,12 @@ internal object AppHapticPolicy {
         }.toIntArray()
 
     /** One accepted route: never double-play a successful system preset. */
-    fun dispatch(adjustable: Boolean, preset: () -> Boolean, waveform: () -> Boolean): Boolean =
-        if (adjustable) waveform() else preset() || waveform()
+    fun dispatch(custom: Boolean, preset: () -> Boolean, waveform: () -> Boolean): Boolean {
+        fun play(route: () -> Boolean) = try { route() } catch (_: RuntimeException) { false }
+        // Use the device-tuned click by default. Only ask for raw amplitude
+        // when the user explicitly selected a non-standard strength.
+        return if (custom) play(waveform) || play(preset) else play(preset) || play(waveform)
+    }
 }
 
 /** Adjustable transients and unsupported-preset recovery respect touch settings. */
@@ -82,10 +86,10 @@ class AppHapticsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallH
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         if (call.method == "capabilities") {
             val owner = activity
-            val motor = owner?.let { motor(it) }
+            val motor = runCatching { owner?.let { motor(it) } }.getOrNull()
             result.success(mapOf(
-                "hasVibrator" to (motor?.hasVibrator() == true),
-                "hasAmplitudeControl" to (Build.VERSION.SDK_INT >= 26 && motor?.hasAmplitudeControl() == true),
+                "hasVibrator" to (runCatching { motor?.hasVibrator() == true }.getOrDefault(false)),
+                "hasAmplitudeControl" to (Build.VERSION.SDK_INT >= 26 && runCatching { motor?.hasAmplitudeControl() == true }.getOrDefault(false)),
                 "sdk" to Build.VERSION.SDK_INT,
                 "hapticFeedbackEnabled" to if (owner?.window?.decorView?.isHapticFeedbackEnabled != true)
                     false else legacyTouchFeedbackEnabled(owner),
@@ -109,10 +113,10 @@ class AppHapticsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallH
             if (legacyTouchFeedbackEnabled(owner) == false) {
                 result.success(false); return
             }
-            val motor = motor(owner)
-            val adjustable = Build.VERSION.SDK_INT >= 26 && motor?.hasAmplitudeControl() == true
+            val motor = runCatching { motor(owner) }.getOrNull()
+            val adjustable = Build.VERSION.SDK_INT >= 26 && runCatching { motor?.hasAmplitudeControl() == true }.getOrDefault(false)
             result.success(AppHapticPolicy.dispatch(
-                adjustable = adjustable,
+                custom = adjustable && strength != "standard",
                 preset = { view.performHapticFeedback(feedback) },
                 waveform = {
                     if (motor == null || !motor.hasVibrator()) false
@@ -149,6 +153,7 @@ class AppHapticsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallH
         if (vibrator == null) {
             vibrator = if (Build.VERSION.SDK_INT >= 31)
                 owner.getSystemService(VibratorManager::class.java)?.defaultVibrator
+                    ?: owner.getSystemService(Vibrator::class.java)
             else owner.getSystemService(Vibrator::class.java)
         }
         return vibrator

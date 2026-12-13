@@ -773,11 +773,11 @@ class EpubReaderFragment :
                 selectionDirty = true
                 if (selectionUpdate != null) return
                 selectionUpdate = lifecycleScope.launch {
-                    var retryMissingRange = lastSelection == null
+                    var retries = 5
                     try {
                         while (selectionDirty && ReadiumReader.appSelectionMode === mode) {
                             selectionDirty = false
-                            delay(16)
+                            delay(if (retries == 5) 16L else 40L)
                             val snapshot = try {
                                 ReadiumReader.appSelectionSnapshot()
                             } catch (cancelled: CancellationException) {
@@ -792,13 +792,13 @@ class EpubReaderFragment :
                                     android.util.Log.d("ReadiumControlTiming", "selectionUpdate")
                                 }
                                 ReadiumReader.appSelectionChanged?.invoke(snapshot)
-                            } else if (snapshot == null && retryMissingRange && lastSelection == null) {
-                                retryMissingRange = false
+                            } else if (snapshot == null && retries > 0) {
+                                retries--
                                 selectionDirty = true
                             }
                         }
                     } finally {
-                        selectionUpdate = null
+                        if (selectionUpdate === coroutineContext[Job]) selectionUpdate = null
                     }
                 }
             }
@@ -810,6 +810,8 @@ class EpubReaderFragment :
                 ReadiumReader.appSelectionMode = mode
                 if (ReadiumReader.appSelectionToolbar) {
                     menu?.clear()
+                    selectionUpdate?.cancel()
+                    selectionUpdate = null
                     lastSelection = null
                     ReadiumReader.appSelectionDidStart?.invoke()
                     scheduleSelection(mode)
@@ -884,6 +886,7 @@ class EpubReaderFragment :
                 ReadiumReader.appSelectionMode = null
                 selectionDirty = false
                 selectionUpdate?.cancel()
+                selectionUpdate = null
                 lastSelection = null
                 ReadiumReader.appSelectionDidEnd?.invoke()
             }

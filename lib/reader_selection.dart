@@ -563,6 +563,36 @@ class ReaderNativeSelectionToolbar extends StatelessWidget {
   );
 }
 
+// Keep the toolbar inside the reader even when a range spans the whole page.
+class _SafeToolbarLayout extends TextSelectionToolbarLayoutDelegate {
+  _SafeToolbarLayout({required super.anchorAbove, required super.anchorBelow, required this.insets});
+  final EdgeInsets insets;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      constraints.loosen().deflate(insets + const EdgeInsets.all(6));
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final top = insets.top + 6;
+    final bottom = size.height - insets.bottom - childSize.height - 6;
+    final left = insets.left + 6;
+    final right = size.width - insets.right - childSize.width - 6;
+    final above = anchorAbove.dy - childSize.height;
+    final preferAbove = above >= top || (anchorBelow.dy > bottom &&
+        top - above <= anchorBelow.dy - bottom);
+    final anchor = preferAbove ? anchorAbove : anchorBelow;
+    return Offset(
+      right < left ? left : (anchor.dx - childSize.width / 2).clamp(left, right),
+      bottom < top ? top : (preferAbove ? above : anchor.dy).clamp(top, bottom),
+    );
+  }
+
+  @override
+  bool shouldRelayout(_SafeToolbarLayout oldDelegate) =>
+      insets != oldDelegate.insets || super.shouldRelayout(oldDelegate);
+}
+
 class _ReaderSelectionMenu extends StatelessWidget {
   const _ReaderSelectionMenu({required this.anchors, required this.actions});
   final TextSelectionToolbarAnchors anchors;
@@ -570,11 +600,12 @@ class _ReaderSelectionMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CustomSingleChildLayout(
-    delegate: TextSelectionToolbarLayoutDelegate(
+    delegate: _SafeToolbarLayout(
+      insets: MediaQuery.viewPaddingOf(context),
       anchorAbove: anchors.primaryAnchor - const Offset(0, 8),
       anchorBelow:
           (anchors.secondaryAnchor ?? anchors.primaryAnchor) +
-          const Offset(0, 8),
+          const Offset(0, 28),
     ),
     child: Material(
       type: MaterialType.transparency,

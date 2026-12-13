@@ -476,6 +476,17 @@ class SourceExtensions extends ChangeNotifier {
         continue;
       }
     }
+    for (final raw in _savedList('readingSourceHints')) {
+      if (raw is! List || raw.length != 3) continue;
+      try {
+        final index = sourceHttps(_text(raw[2]));
+        if (!index.hasQuery) {
+          _hints[_identifier(raw[0])] = (name: _text(raw[1], 100), index: index);
+        }
+      } on FormatException {
+        continue;
+      }
+    }
     for (final raw in _savedList('readingSourceBooks')) {
       if (raw is! List ||
           raw.length != 3 ||
@@ -742,7 +753,28 @@ class SourceExtensions extends ChangeNotifier {
     notifyListeners();
   });
 
+  // An uninstalled extension is never executable. Only keep its public
+  // catalogue address to allow another device to offer reinstallation.
+  final _hints = <String, ({String name, Uri index})>{};
+
+  ({String name, Uri index})? installationHint(String id) {
+    final source = _installed[id];
+    if (source == null) return _hints[id];
+    if (source.index.hasQuery) return null;
+    return (name: source.name, index: source.index);
+  }
+
   Future<void> uninstall(String id) => _write(() async {
+    final hint = installationHint(id);
+    _hints.remove(id);
+    if (hint != null) _hints[id] = hint;
+    while (_hints.length > 128) {
+      _hints.remove(_hints.keys.first);
+    }
+    await _store('readingSourceHints', [
+      for (final entry in _hints.entries)
+        [entry.key, entry.value.name, entry.value.index.toString()],
+    ]);
     final next = {..._installed}..remove(id);
     await _store(
       'readingSourceExtensions',

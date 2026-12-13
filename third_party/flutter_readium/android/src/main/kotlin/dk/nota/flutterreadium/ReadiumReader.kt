@@ -357,10 +357,22 @@ object ReadiumReader :
                     if (!selection || !selection.rangeCount || selection.isCollapsed) return null;
                     let text;
                     try { text = readium.getCurrentSelection()?.text; } catch (_) {}
-                    text = text || {highlight: selection.toString()};
-                    const rect = selection.getRangeAt(0).getBoundingClientRect();
-                    return {text, x: rect.left, y: rect.top,
-                        width: rect.width, height: rect.height, viewport: innerWidth};
+                    const highlight = selection.toString();
+                    if (!highlight.trim()) return null;
+                    text = Object.assign({}, text || {}, {highlight});
+                    // A paginated selection can include off-screen columns.
+                    // Anchor the toolbar to visible fragments, not their union.
+                    let x = innerWidth, y = innerHeight, right = 0, bottom = 0;
+                    for (const r of selection.getRangeAt(0).getClientRects()) {
+                        if (!r.width || !r.height || r.right <= 0 || r.bottom <= 0 ||
+                            r.left >= innerWidth || r.top >= innerHeight) continue;
+                        x = Math.min(x, Math.max(0, r.left));
+                        y = Math.min(y, Math.max(0, r.top));
+                        right = Math.max(right, Math.min(innerWidth, r.right));
+                        bottom = Math.max(bottom, Math.min(innerHeight, r.bottom));
+                    }
+                    if (right <= x || bottom <= y) return null;
+                    return {text, x, y, width: right-x, height: bottom-y, viewport: innerWidth};
                 })()
             """.trimIndent()) { value ->
                 if (continuation.isActive) continuation.resumeWith(Result.success(value))

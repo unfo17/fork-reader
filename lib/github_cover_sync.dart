@@ -106,7 +106,7 @@ class GithubCoverSync {
       if (uri == null ||
           !LocalBookMedia.valid(uri) ||
           uri.host != '$id' ||
-          !uri.path.startsWith('/cover')) {
+          !(uri.path.startsWith('/cover') || uri.path.startsWith('/img-'))) {
         return null;
       }
       revision = uri.path;

@@ -744,7 +744,17 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
           if (!mounted || key != widget.frameKey || _routePaused) break;
           try {
             if (batch) {
-              await widget.previewRun!(missing, origin, keepFrame);
+              await widget.previewRun!(missing, origin, (offset, frame) {
+                // A batch can cross resources. Once the requested frame is
+                // available a gesture must not wait for the rest of the batch.
+                final next = missing.indexOf(offset) + 1;
+                _preparingOffset = next < missing.length ? missing[next] : null;
+                keepFrame(offset, frame);
+                if (mounted && requiredDirection == null && !_refilling &&
+                    _preparationInterrupted && _preparingOffset != null) {
+                  widget.onPrioritize?.call();
+                }
+              });
             } else {
               keepFrame(missing.first, await widget.preview!(missing.first, origin));
             }

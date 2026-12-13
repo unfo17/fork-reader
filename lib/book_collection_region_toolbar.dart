@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import 'app_ui.dart';
 import 'library_toolbar.dart';
+import 'setting_menu.dart';
 
 /// A region's controls stay beside the books they affect, using the same
 /// category, filter and view hit areas as the existing collection toolbar.
@@ -78,25 +79,10 @@ Future<String?> chooseBookCollectionRegionCategory(
   required Map<String, String> options,
   required String selected,
   required bool reduceMotion,
-}) => showJellySheet<String>(
-  context: context,
+}) => showOptionList<String>(
+  context,
+  title: '立体书架分类',
+  options: options,
+  selected: selected,
   reduceMotion: reduceMotion,
-  heightFactor: .72,
-  builder: (sheet) => SingleChildScrollView(
-    padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const ArchiveSection(title: '立体书架分类', code: 'UPPER / CATEGORY'),
-        const SizedBox(height: 12),
-        for (final (index, entry) in options.entries.indexed)
-          GlassMenuItem(
-            order: index,
-            label: entry.value,
-            selected: entry.key == selected,
-            onPressed: () => Navigator.pop(sheet, entry.key),
-          ),
-      ],
-    ),
-  ),
 );

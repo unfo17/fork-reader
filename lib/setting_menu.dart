@@ -35,24 +35,30 @@ class _GlassSettingMenuState<T> extends State<GlassSettingMenu<T>> {
     if (_saving) return;
     final source = _anchor.currentContext;
     if (source == null) return;
-    final selected = await showGlassMenu<T>(
-      context: source,
-      reduceMotion: widget.reduceMotion,
-      builder: (menu) => SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final (index, entry) in widget.options.entries.indexed)
-              GlassMenuItem(
-                order: index,
-                label: entry.value,
-                selected: entry.key == widget.value,
-                onPressed: () => Navigator.pop(menu, entry.key),
-              ),
-          ],
-        ),
-      ),
-    );
+    final selected = widget.options.length > 8
+        ? await showOptionList<T>(
+            source,
+            title: widget.label,
+            options: widget.options,
+            selected: widget.value,
+            reduceMotion: widget.reduceMotion,
+          )
+        : await showGlassMenu<T>(
+            context: source,
+            reduceMotion: widget.reduceMotion,
+            builder: (menu) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final (index, entry) in widget.options.entries.indexed)
+                  GlassMenuItem(
+                    order: index,
+                    label: entry.value,
+                    selected: entry.key == widget.value,
+                    onPressed: () => Navigator.pop(menu, entry.key),
+                  ),
+              ],
+            ),
+          );
     if (mounted && selected != null && selected != widget.value) {
       setState(() => _saving = true);
       try {
@@ -179,6 +185,71 @@ class LanguageSettingMenu extends StatelessWidget {
           if (context.mounted) showNovelFeedback(context, '语言设置保存失败，请重试');
         }
       },
+    ),
+  );
+}
+
+/// Long menus own a finite scroll viewport. Do not nest a second vertical
+/// scroll view inside the anchored popup, which already scrolls its content.
+Future<T?> showOptionList<T>(
+  BuildContext context, {
+  required String title,
+  required Map<T, String> options,
+  required T selected,
+  required bool reduceMotion,
+}) {
+  final entries = options.entries.toList(growable: false);
+  var matches = entries;
+  return showJellySheet<T>(
+    context: context,
+    reduceMotion: reduceMotion,
+    stackOnParentSheet: true,
+    heightFactor: .74,
+    builder: (sheet) => StatefulBuilder(
+      builder: (context, setState) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ArchiveSection(title: title, code: 'LIBRARY / SELECT'),
+            if (entries.length > 8) ...[
+              const SizedBox(height: 12),
+              CupertinoSearchTextField(
+                placeholder: '搜索$title',
+                onChanged: (query) => setState(() {
+                  final term = query.trim().toLowerCase();
+                  matches = term.isEmpty
+                      ? entries
+                      : entries
+                            .where((e) => e.value.toLowerCase().contains(term))
+                            .toList(growable: false);
+                }),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Expanded(
+              child: matches.isEmpty
+                  ? const Center(child: AppText('暂无匹配项'))
+                  : ListView.builder(
+                      key: ObjectKey(matches),
+                      primary: false,
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: EdgeInsets.zero,
+                      itemCount: matches.length,
+                      itemBuilder: (context, index) {
+                        final entry = matches[index];
+                        return GlassMenuItem(
+                          label: entry.value,
+                          selected: entry.key == selected,
+                          onPressed: () => Navigator.pop(sheet, entry.key),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
     ),
   );
 }

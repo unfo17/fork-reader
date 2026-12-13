@@ -506,10 +506,12 @@ class AutoNovelRepository extends NovelRepository {
             ? null
             : ReadingSourceConnector.novelia.id);
     if (source == null) return null;
-    final plugin = extensions.installedById(source);
+    final plugin = extensions.installationHint(source);
     if (plugin == null) return null;
     final link = ref == null ? null : Uri.parse(ref.$2);
-    if (link?.hasQuery == true || plugin.index.hasQuery) return null;
+    if (link != null && (link.hasQuery || link.hasFragment || link.userInfo.isNotEmpty)) {
+      return null;
+    }
     return {
       'source': source,
       'name': plugin.name,

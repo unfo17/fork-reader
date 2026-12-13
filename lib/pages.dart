@@ -43,6 +43,7 @@ import 'catalog.dart';
 import 'glass_dock.dart';
 import 'home_navigation.dart';
 import 'library_state.dart';
+import 'github_reading_sync.dart';
 import 'reading_activity.dart';
 import 'reading_moment_cover.dart';
 import 'reading_moments.dart';
@@ -4586,6 +4587,8 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                     Padding(padding:const EdgeInsets.only(top:20),child:AppText(isLocalBook(novel.id)
                                       ? '本机暂无原书。可向已配对的设备请求续读，或在本机导入相同文件。'
                                       : [if(_missing)'待安装 · ${state.cloudRecord(novel.id)?['ref']?['name']}',if(state.cloudRecord(novel.id)?['favorite']!=null)state.cloudRecord(novel.id)?['favorite']==''?'上次同步时官网未收藏':'上次同步时官网已收藏'].join(' · '))),
+                                  if (_missing && isLocalBook(novel.id))
+                                    _editionAction(),
                                   if (_autoNovelBook case final online?)
                                     Padding(
                                       padding: const EdgeInsets.only(top: 24),
@@ -5230,6 +5233,43 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   }
 
   bool get _missing=>_needsCloudBook(repository,state,novel.id);
+  Widget _editionAction() {
+    final source = repository;
+    final record = state.cloudRecord(novel.id);
+    if (source is! OfflineNovelRepository || source.local == null || record == null) {
+      return const SizedBox.shrink();
+    }
+    final match = GithubReadingSync.suggestEdition(
+      novel, record, source.local!.originals,
+    );
+    if (match == null) return const SizedBox.shrink();
+    final chapter = match.book.chapters[match.chapter];
+    return GlassTextButton(
+      child: const AppText('用本机其他版本续读'),
+      onPressed: () async {
+        final accepted = await confirmNovelAction(
+          context,
+          title: '打开本机的另一版本？',
+          message: '将从《${match.book.title}》的「${chapter.title}」章首打开，更新该版本的阅读进度。原书进度和批注保留。',
+          confirmLabel: '打开',
+          reduceMotion: _reduceMotion,
+        );
+        if (!accepted || !mounted) return;
+        await pushNovelPage<void>(
+          context,
+          ReaderPage(
+            novel: match.book, state: state, repository: source,
+            initialChapter: match.chapter,
+            initialPosition: ReadingPosition.fromJson({
+              'chapter': match.chapter, 'chapterId': chapter.id,
+            }),
+          ),
+          reduceMotion: _reduceMotion,
+        );
+      },
+    );
+  }
+
   bool _fetchingCloudBook=false;
   Future<void> _obtainBook()async{
     if(_fetchingCloudBook)return;

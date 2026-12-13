@@ -1807,7 +1807,28 @@ Future<_LocalLibrarySnapshot> _loadLocalLibrary(String path) async {
           .toList();
       if (chapters.isEmpty || chapters.any((c) => c.id <= 0)) continue;
       final source = Map<String, dynamic>.from(map['source']);
-      books[id] = novel.withChapters(chapters);
+      var display = novel;
+      final origins = source['epubOrigins'];
+      // Older converted documents retained inline art without cover metadata.
+      if (novel.coverUrl == null && origins is List && origins.isNotEmpty &&
+          origins.first.toString().startsWith('c0.xhtml#')) {
+        try {
+          final index = File('${entity.path}/media.json');
+          if (await index.exists() && await index.length() <= 1024 * 1024) {
+            final images = jsonDecode(await index.readAsString())['entries'] as Map;
+            for (final image in images.entries) {
+              if (!RegExp(r'^image-0\.(jpg|png|webp|gif)$').hasMatch(image.value)) continue;
+              final url = 'wenku-local://$id/${image.key}';
+              if (!LocalBookMedia.valid(Uri.parse(url))) continue;
+              display = Novel.fromSnapshot({...novel.toSnapshot(), 'coverUrl': url});
+              break;
+            }
+          }
+        } catch (_) {
+          // A missing or damaged picture must not hide the book.
+        }
+      }
+      books[id] = display.withChapters(chapters);
       sources[id] = source;
     } catch (_) {
       /* An interrupted staged import is never shown as a book. */
