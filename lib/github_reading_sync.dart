@@ -10,6 +10,8 @@ import 'github_cover_sync.dart';
 import 'lan_reading_sync.dart';
 import 'library_state.dart';
 import 'local_books.dart';
+import 'reading_activity.dart';
+import 'reading_moments.dart';
 
 /// Local membership, website favorites and reading position are independent.
 /// Website state is a display hint only; synchronization never writes to a site.
@@ -25,8 +27,13 @@ class GithubReadingSync extends ChangeNotifier {
   bool busy = false, automatic = false, closed = false;
   int last = 0;
   Timer? timer, debounce;
+  bool _changedDuringSync = false;
   void _changed() {
-    if (!automatic || closed || busy) return;
+    if (!automatic || closed) return;
+    if (busy) {
+      _changedDuringSync = true;
+      return;
+    }
     debounce?.cancel();
     debounce = Timer(const Duration(seconds: 12), () => unawaited(sync()));
   }
@@ -34,6 +41,8 @@ class GithubReadingSync extends ChangeNotifier {
   List<Listenable> get _changes => [
     state,
     state.historyChanges,
+    state.readingActivity,
+    state.readingMoments,
     state.bookmarkChanges,
     state.organization,
     local,
@@ -74,10 +83,15 @@ class GithubReadingSync extends ChangeNotifier {
     last = lan.preferences.getInt('$_scope.last') ?? 0;
     final cached =
         jsonDecode(lan.preferences.getString('$_scope.books') ?? '{}') as Map;
-    state.publishCloudBooks({
-      for (final e in cached.entries) int.parse(e.key): e.value,
-    });
-    unawaited(_covers!.display(state.cloudBooks));
+    final history =
+        jsonDecode(lan.preferences.getString('$_scope.history') ?? '{}') as Map;
+    state.publishCloudBooks(
+      {for (final e in cached.entries) int.parse(e.key): e.value},
+      history: {
+        for (final e in history.entries) int.parse(e.key): e.value as Map,
+      },
+    );
+    unawaited(_covers!.display(state.cloudCoverRecords));
   }
 
   Future<void> setAutomatic(bool value) async {
@@ -155,6 +169,7 @@ class GithubReadingSync extends ChangeNotifier {
     if (credentials == null || busy || closed) return;
     debounce?.cancel();
     busy = true;
+    _changedDuringSync = false;
     message = '正在合并书架和阅读记录';
     _update();
     try {
@@ -184,12 +199,12 @@ class GithubReadingSync extends ChangeNotifier {
         if (closed) return;
         var coversReady = false;
         try {
-          coversReady = await _covers!.exchange(
-            store,
-            user['login'],
-            key,
-            data['books'],
-          );
+          coversReady = await _covers!.exchange(store, user['login'], key, {
+            ...data['books'] as Map,
+            for (final e in (data['history'] as Map).entries)
+              if (e.value['meta'] != null && e.value['hidden'] != true)
+                e.key: e.value,
+          });
         } catch (_) {
           // A missing cover or failed pack must never block progress sync.
         }
@@ -198,12 +213,12 @@ class GithubReadingSync extends ChangeNotifier {
           if (jsonEncode(remote.data) != jsonEncode(data))
             await store.write(user['login'], key, remote.sha, data);
           if (coversReady) _covers!.committed();
-          await _publish(_scope, data['books']);
+          await _publish(_scope, data['books'], data['history']);
           last = DateTime.now().millisecondsSinceEpoch;
           await lan.preferences.setInt('$_scope.last', last);
-          await _covers!.display(state.cloudBooks);
+          await _covers!.display(state.cloudCoverRecords);
           message =
-              '同步完成，共 ${state.cloudBooks.length} 本${coversReady ? '' : '，部分封面待重试'}';
+              '已同步书架 ${state.cloudBooks.length} 本、历史 ${state.readingHistoryIds.length} 条${coversReady ? '' : '，部分封面待重试'}';
           break;
         } on SyncConflict {
           if (attempt == 2) throw const FormatException('其他设备正在更新，请稍后重试');
@@ -214,6 +229,7 @@ class GithubReadingSync extends ChangeNotifier {
     } finally {
       busy = false;
       _update();
+      if (_changedDuringSync) _changed();
     }
   }
 
@@ -235,7 +251,7 @@ class GithubReadingSync extends ChangeNotifier {
     final pos = record['position'];
     if (pos is! Map) return;
     final position = ReadingPosition.fromJson(Map<String, dynamic>.from(pos));
-    if (position.updatedAt <= state.lastReadAt(book.id) ||
+    if (position.updatedAt <= (state.positionFor(book.id)?.updatedAt ?? 0) ||
         position.updatedAt > DateTime.now().millisecondsSinceEpoch + 300000)
       return;
     if (isLocalBook(book.id) &&
@@ -262,6 +278,133 @@ class GithubReadingSync extends ChangeNotifier {
         cover.userInfo.isNotEmpty)
       data.remove('coverUrl');
     return data;
+  }
+
+  // The history index is independent of membership. Only detached entries
+  // need their own metadata and position. A shelf deletion stays a deletion.
+  Future<Map> _mergeHistory(Map previous, Map books) async {
+    final result = Map<String, dynamic>.from(previous);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final recorded = state.recordedReadingIds;
+    final ids = {
+      ...recorded,
+      ...result.keys.map(int.parse),
+      for (final e in books.entries)
+        if (e.value['position'] != null) int.parse(e.key),
+    };
+    for (final id in ids) {
+      final key = '$id';
+      final item = <String, dynamic>{...?result[key] as Map?};
+      final member = books[key]?['meta'] != null ? books[key] as Map : null;
+      final localBook = isLocalBook(id);
+      final novel = local.book(id) ?? state.cachedNovel(id);
+      final position = state.positionFor(id);
+      if (member == null) {
+        if (novel != null) item['meta'] ??= metadata(novel);
+        final prior = state.cloudRecord(id);
+        if (prior != null &&
+            item['coverHash'] == null &&
+            prior['coverHash'] != null) {
+          item['coverHash'] = prior['coverHash'];
+          item['coverPack'] = prior['coverPack'];
+        }
+        if (!localBook) {
+          item['ref'] ??=
+              online.syncReference(id) ?? state.cloudRecord(id)?['ref'];
+          if (item['ref'] != null)
+            await online.restoreReference(id, item['ref']);
+          if (position != null &&
+              position.updatedAt > (item['position']?['updatedAt'] ?? 0)) {
+            item['position'] = position.toJson();
+          }
+        }
+        if (novel == null && item['meta'] != null) {
+          final restored = Novel.fromSnapshot(
+            Map<String, dynamic>.from(item['meta']),
+          );
+          if (restored.id != id) throw const FormatException('历史图书编号不匹配');
+          await state.rememberNovel(restored);
+        }
+        final book = novel ?? state.cachedNovel(id);
+        if (!localBook && book != null) await _position(book, item);
+      } else {
+        for (final field in [
+          'meta',
+          'ref',
+          'position',
+          'coverHash',
+          'coverPack',
+        ]) {
+          item.remove(field);
+        }
+      }
+      final pos = member?['position'] ?? item['position'];
+      final at = pos?['updatedAt'] ?? position?.updatedAt ?? 0;
+      if (at is! int || at < 0 || at > now + 300000) continue;
+      if (at >= (item['at'] ?? 0)) {
+        item['at'] = at;
+        item['chapter'] =
+            pos?['chapter'] ??
+            position?.chapter ??
+            item['chapter'] ??
+            state.chapterFor(id);
+      }
+      final visibility = state.historyChangedAt(id);
+      final hidden = state.historyHidden(id);
+      // Migrate local hides made before visibility changes were timestamped.
+      final changed = hidden && visibility == 0 && item['changed'] == null
+          ? now
+          : visibility;
+      if (changed > (item['changed'] ?? -1) ||
+          (hidden && changed == item['changed'])) {
+        item['changed'] = changed;
+        item['hidden'] = hidden;
+      }
+      if (item['at'] > (item['changed'] ?? 0)) {
+        item['hidden'] = false;
+        item['changed'] = item['at'];
+      }
+      result[key] = item;
+    }
+    return result;
+  }
+
+  // Merge into the remote ledger first to keep the serialized writer ID
+  // stable. Local ledgers always retain their own installation identities.
+  Future<Map> _mergeReports(Map remote) async {
+    final activity = state.readingActivity;
+    final moments = state.readingMoments;
+    var counters = activity.encode();
+    var milestones = moments.encode();
+    if (remote['activity'] is String) {
+      final incoming = remote['activity'] as String;
+      final base = ReadingActivityStore(record: incoming);
+      try {
+        counters = base.mergedRecord(counters);
+      } finally {
+        base.dispose();
+      }
+      if (activity.mergedRecord(incoming) != activity.encode())
+        await activity.mergeRecord(incoming);
+    }
+    if (remote['moments'] is String) {
+      final incoming = remote['moments'] as String;
+      final base = ReadingMomentsStore(record: incoming);
+      try {
+        milestones = base.mergedRecord(milestones);
+      } finally {
+        base.dispose();
+      }
+      if (moments.mergedRecord(incoming) != moments.encode())
+        await moments.mergeRecord(incoming);
+    }
+    final safe = jsonDecode(milestones) as Map;
+    safe.remove('preferences');
+    safe['presented'] = [];
+    for (final event in safe['moments']) {
+      event['completion']?.remove('coverPath');
+    }
+    return {'activity': counters, 'moments': jsonEncode(safe)};
   }
 
   @visibleForTesting
@@ -324,7 +467,10 @@ class GithubReadingSync extends ChangeNotifier {
                 id)
           throw const FormatException('本地书籍指纹无效');
       } else {
-        final ref = online.syncReference(id) ?? item['ref'];
+        final ref =
+            online.syncReference(id) ??
+            item['ref'] ??
+            state.cloudRecord(id)?['ref'];
         if (ref == null) continue;
         if (incoming?['ref'] != null)
           await online.restoreReference(id, incoming!['ref']);
@@ -402,12 +548,20 @@ class GithubReadingSync extends ChangeNotifier {
     }
     if (remote['library'] != null) await journal.receive(remote['library']);
     final packet = await journal.fullPacket();
-    if (commit) await _publish(scope, records);
-    return {'books': records, 'library': packet};
+    final history = await _mergeHistory(remote['history'] ?? {}, records);
+    final reports = await _mergeReports(remote);
+    if (commit) await _publish(scope, records, history);
+    return {
+      ...remote,
+      'books': records,
+      'library': packet,
+      'history': history,
+      ...reports,
+    };
   }
 
   // Advance the local baseline only after GitHub has accepted this revision.
-  Future<void> _publish(String scope, Map records) async {
+  Future<void> _publish(String scope, Map records, Map history) async {
     final prefs = lan.preferences;
     final visible = {
       for (final e in records.entries)
@@ -417,10 +571,17 @@ class GithubReadingSync extends ChangeNotifier {
     final encoded = jsonEncode({
       for (final e in visible.entries) '${e.key}': e.value,
     });
-    if (encoded != prefs.getString('$scope.books')) {
-      if (!await prefs.setString('$scope.books', encoded))
+    final index = {
+      for (final e in history.entries) int.parse(e.key): e.value as Map,
+    };
+    final log = jsonEncode(history);
+    await state.mergeHistoryVisibility(index);
+    if (encoded != prefs.getString('$scope.books') ||
+        log != prefs.getString('$scope.history')) {
+      if (!await prefs.setString('$scope.books', encoded) ||
+          !await prefs.setString('$scope.history', log))
         throw const FormatException('本机无法保存同步记录');
-      state.publishCloudBooks(visible);
+      state.publishCloudBooks(visible, history: index);
     }
   }
 

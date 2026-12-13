@@ -27,7 +27,7 @@ class _ReadingHistoryPageState extends State<ReadingHistoryPage> {
 
   Novel? _known(int id) {
     if (widget.repository case final OfflineNovelRepository offline) {
-      final book = offline.cache.book(id)?.novel;
+      final book = offline.local?.book(id) ?? offline.cache.book(id)?.novel;
       if (book != null) return book;
     }
     return widget.state.cachedNovel(id);
@@ -157,9 +157,9 @@ class _ReadingHistoryPageState extends State<ReadingHistoryPage> {
 
   Widget _row(BuildContext context, int id, Novel? novel) {
     final title = novel?.title ?? '书籍 $id';
-    final position = widget.state.positionFor(id);
-    final chapter = novel == null
-        ? widget.state.chapterFor(id)
+    final position = widget.state.displayPositionFor(id);
+    final chapter = novel == null || novel.chapters.isEmpty
+        ? widget.state.displayChapterFor(id)
         : widget.state.chapterForNovel(novel);
     return Padding(
       key: ValueKey('history-book-$id'),
@@ -188,7 +188,7 @@ class _ReadingHistoryPageState extends State<ReadingHistoryPage> {
                   ),
                   const SizedBox(height: 4),
                   AppText(
-                    _readingTime(position?.updatedAt ?? 0),
+                    _readingTime(widget.state.lastReadAt(id)),
                     style: const TextStyle(fontSize: 12),
                   ),
                   if (novel == null) ...[

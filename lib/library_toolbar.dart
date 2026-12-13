@@ -177,6 +177,8 @@ class LibraryViewOptions extends StatelessWidget {
     required this.onReading,
     required this.onSort,
     this.source,
+    this.hasUnimported = false,
+    this.combined = true,
     this.onSource,
     this.footer,
     this.viewHint,
@@ -196,6 +198,7 @@ class LibraryViewOptions extends StatelessWidget {
   final ValueChanged<BookGridDensity>? onGridDensity;
   final String reading, sort;
   final String? source;
+  final bool hasUnimported, combined;
   final ValueChanged<bool> onView;
   final ValueChanged<String> onReading, onSort;
   final ValueChanged<String>? onSource;
@@ -267,17 +270,22 @@ class LibraryViewOptions extends StatelessWidget {
         if (source != null && onSource != null)
           _choices(
             '书籍来源',
-            const {
+            {
               'all': '全部',
-              'local': '本地导入',
-              'cached': '已缓存',
+              if (combined) ...{'local': '本地导入', 'cached': '已缓存'},
+              if (hasUnimported) 'unimported': '未导入',
             },
             source!,
             onSource!,
           ),
         _choices(
           '排列顺序',
-          const {'recentRead': '最近阅读', 'recentAdded': '最近加入', 'title': '书名'},
+          {
+            'recentRead': '最近阅读',
+            'recentAdded': '最近加入',
+            'title': '书名',
+            if (hasUnimported) 'unimported': '未导入优先',
+          },
           sort,
           onSort,
         ),

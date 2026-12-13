@@ -1,3 +1,6 @@
+import 'package:flutter/cupertino.dart';
+import 'app_ui.dart';
+import 'archive_feature_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -146,167 +149,244 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
     if (mounted && sync.login != null) cancel();
   }
 
-  List<Widget> passwordForm(bool locked) => [
-    TextField(
-      controller: password,
-      enabled: !locked,
-      obscureText: true,
-      enableSuggestions: false,
-      autocorrect: false,
-      decoration: const InputDecoration(labelText: '同步密码（至少 10 位）'),
+  bool advanced = projectClientId.isEmpty;
+
+  Widget hint(String text) => AppText(
+    text,
+    style: TextStyle(
+      fontSize: 13,
+      height: 1.65,
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
     ),
-    const Padding(
-      padding: EdgeInsets.symmetric(vertical: 16),
-      child: Text(
-        '首次使用请设置独立密码，换设备时输入原同步密码。密码仅用于本机加密，遗失后无法找回。同步会合并书架和阅读记录，移出书架的操作也会同步，保留本地文件。',
-      ),
+  );
+
+  Widget panel(List<Widget> content) => ContentPanel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (index, item) in content.indexed) ...[
+          if (index > 0) const SizedBox(height: 12),
+          item,
+        ],
+      ],
     ),
-    FilledButton(
-      onPressed: locked ? null : connect,
-      child: const Text('连接并同步'),
+  );
+
+  Widget field(
+    TextEditingController controller,
+    String label, {
+    bool secret = true,
+  }) => TextField(
+    controller: controller,
+    enabled: !sync.busy,
+    obscureText: secret,
+    enableSuggestions: false,
+    autocorrect: false,
+    decoration: InputDecoration(labelText: label),
+  );
+
+  List<Widget> get passwordForm => [
+    field(password, '同步密码（至少 10 位）'),
+    hint('首次使用请设置独立密码。换设备时需要输入同一密码，遗失后无法找回。首次同步会合并两端数据。'),
+    GlassPillButton(
+      icon: CupertinoIcons.lock_shield,
+      label: '连接并同步',
+      onPressed: sync.busy ? null : connect,
+      loading: sync.busy,
     ),
   ];
 
+  Widget get manualLogin => panel([
+    field(client, '自定义 Client ID（需启用 Device Flow）', secret: false),
+    GlassTextButton(
+      onPressed: sync.busy ? null : () => signIn(custom: true),
+      child: const AppText('使用自定义应用登录'),
+    ),
+    const ArchiveSection(title: '个人仓库令牌', code: 'GITHUB / TOKEN'),
+    hint('先创建 Reading-Sync 私有仓库并初始化 README，再生成仅授权此仓库、Contents 可读写的细粒度令牌。'),
+    Wrap(
+      spacing: 10,
+      children: [
+        GlassTextButton(
+          compact: true,
+          onPressed: () => launchUrl(
+            Uri.parse(
+              'https://github.com/new?name=Reading-Sync&visibility=private',
+            ),
+          ),
+          child: const AppText('创建仓库'),
+        ),
+        GlassTextButton(
+          compact: true,
+          onPressed: () => launchUrl(
+            Uri.parse('https://github.com/settings/personal-access-tokens/new'),
+          ),
+          child: const AppText('配置令牌'),
+        ),
+      ],
+    ),
+    field(token, '仓库令牌'),
+    ...passwordForm,
+  ]);
+
+  List<Widget> get accountControls {
+    if (sync.login != null)
+      return [
+        Row(
+          children: [
+            const Expanded(
+              child: AppText(
+                '自动同步',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+            AppControls.toggle(
+              context,
+              value: sync.automatic,
+              onChanged: sync.busy ? null : sync.setAutomatic,
+            ),
+          ],
+        ),
+        hint('打开应用、回到前台和使用期间每 5 分钟检查。'),
+        if (sync.last > 0)
+          hint(
+            '上次同步  ${DateTime.fromMillisecondsSinceEpoch(sync.last).toString().substring(0, 16)}',
+          ),
+        GlassPillButton(
+          icon: CupertinoIcons.arrow_2_circlepath,
+          label: '立即同步',
+          onPressed: sync.busy ? null : sync.sync,
+          loading: sync.busy,
+        ),
+        GlassTextButton(
+          onPressed: sync.busy ? null : sync.disconnect,
+          child: const AppText('断开连接，保留仓库与已导入数据'),
+        ),
+      ];
+    if (authorizing)
+      return [
+        if (code != null) ...[
+          hint('在 GitHub 粘贴验证码并确认授权，完成后返回 Reading。'),
+          SelectableText(
+            code!,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.headlineMedium,
+          ),
+          GlassPillButton(
+            icon: CupertinoIcons.doc_on_clipboard,
+            label: '重新复制并打开 GitHub',
+            onPressed: openGithub,
+          ),
+        ] else
+          hint('正在获取 GitHub 验证码…'),
+        GlassTextButton(onPressed: cancel, child: const AppText('取消登录')),
+      ];
+    if (authorizedSession != null)
+      return [
+        hint('GitHub 已授权。连接时将自动创建或使用你的 Reading-Sync 私有仓库。'),
+        ...passwordForm,
+        GlassTextButton(
+          onPressed: sync.busy ? null : cancel,
+          child: const AppText('返回登录'),
+        ),
+      ];
+    return [
+      if (projectClientId.isNotEmpty) ...[
+        hint(
+          '登录时会复制一次性验证码并打开 GitHub。授权范围包含其他私有仓库的读写权限（repo）。仅授权同步仓库可在高级选项中使用令牌。',
+        ),
+        GlassPillButton(
+          icon: CupertinoIcons.person_crop_circle,
+          label: '登录 GitHub',
+          onPressed: sync.busy ? null : () => signIn(),
+        ),
+      ] else
+        hint('当前构建未配置 GitHub 登录，请使用自定义应用或仓库令牌。'),
+    ];
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('云同步')),
-    body: SafeArea(
-      child: ListenableBuilder(
-        listenable: sync,
-        builder: (context, _) {
-          final locked = sync.busy || authorizing;
-          return ListView(
-            padding: const EdgeInsets.all(22),
+  Widget build(BuildContext context) => ArchiveFeaturePage(
+    title: '云同步',
+    code: 'LIBRARY / CLOUD',
+    child: ListenableBuilder(
+      listenable: sync,
+      builder: (context, _) {
+        final showAdvanced =
+            sync.login == null && !authorizing && authorizedSession == null;
+        final feedback = error ?? sync.message;
+        return SingleChildScrollView(
+          padding: featurePadding(context),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                sync.login == null
-                    ? 'GitHub · Reading-Sync'
-                    : '${sync.login} / Reading-Sync',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                '使用个人私有仓库加密同步书架、书籍信息、封面缩略图、官网收藏快照、进度、书签批注和分类。不上传原书、缓存正文、原尺寸封面、插图或书源登录凭据。',
-              ),
-              const SizedBox(height: 20),
-              if (sync.login == null) ...[
-                if (authorizing) ...[
-                  if (code != null) ...[
-                    const Text('在 GitHub 粘贴验证码并确认授权，完成后返回 Reading。'),
-                    SelectableText(
-                      code!,
-                      style: Theme.of(context).textTheme.headlineMedium,
-                    ),
-                    FilledButton(
-                      onPressed: openGithub,
-                      child: const Text('重新复制并打开 GitHub'),
-                    ),
-                  ] else
-                    const Text('正在获取 GitHub 验证码…'),
-                  TextButton(onPressed: cancel, child: const Text('取消登录')),
-                ] else if (authorizedSession != null) ...[
-                  const Text('GitHub 已授权。连接时将自动创建或使用你的 Reading-Sync 私有仓库。'),
-                  ...passwordForm(locked),
-                  TextButton(
-                    onPressed: locked ? null : cancel,
-                    child: const Text('返回登录'),
-                  ),
-                ] else ...[
-                  const Text(
-                    '登录时会复制一次性验证码并打开 GitHub。授权范围包含其他私有仓库的读写权限（repo）。如需仅授权同步仓库，可在高级选项中使用仓库令牌。',
-                  ),
-                  const SizedBox(height: 16),
-                  if (projectClientId.isNotEmpty)
-                    FilledButton(
-                      onPressed: locked ? null : () => signIn(),
-                      child: const Text('登录 GitHub'),
-                    )
-                  else
-                    const Text('当前构建未配置 GitHub 登录，请使用自定义应用或仓库令牌。'),
-                  ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    initiallyExpanded: projectClientId.isEmpty,
-                    title: const Text('高级选项'),
-                    children: [
-                      TextField(
-                        enabled: !locked,
-                        controller: client,
-                        decoration: const InputDecoration(
-                          labelText: '自定义 Client ID（需启用 Device Flow）',
+              panel([
+                Row(
+                  children: [
+                    const ArchiveIcon(CupertinoIcons.cloud, size: 21),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: AppText(
+                        sync.login == null
+                            ? 'GitHub · Reading-Sync'
+                            : '${sync.login} / Reading-Sync',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                      TextButton(
-                        onPressed: locked ? null : () => signIn(custom: true),
-                        child: const Text('使用自定义应用登录'),
+                    ),
+                  ],
+                ),
+                ...accountControls,
+                if (feedback != null && !(showAdvanced && advanced))
+                  hint(feedback),
+              ]),
+              if (showAdvanced) ...[
+                const SizedBox(height: 14),
+                ContentPanel(
+                  onTap: sync.busy
+                      ? null
+                      : () => setState(() => advanced = !advanced),
+                  child: Row(
+                    children: [
+                      const ArchiveIcon(
+                        CupertinoIcons.slider_horizontal_3,
+                        size: 21,
                       ),
-                      const Divider(),
-                      const Text(
-                        '请先创建 Reading-Sync 私有仓库并初始化 README，再生成仅授权此仓库、Contents 可读写的细粒度令牌。',
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: AppText(
+                          '高级选项',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
                       ),
-                      Wrap(
-                        children: [
-                          TextButton(
-                            onPressed: () => launchUrl(
-                              Uri.parse(
-                                'https://github.com/new?name=Reading-Sync&visibility=private',
-                              ),
-                            ),
-                            child: const Text('创建仓库'),
-                          ),
-                          TextButton(
-                            onPressed: () => launchUrl(
-                              Uri.parse(
-                                'https://github.com/settings/personal-access-tokens/new',
-                              ),
-                            ),
-                            child: const Text('配置令牌'),
-                          ),
-                        ],
+                      ArchiveIcon(
+                        advanced
+                            ? CupertinoIcons.chevron_up
+                            : CupertinoIcons.chevron_down,
+                        size: 14,
                       ),
-                      TextField(
-                        controller: token,
-                        enabled: !locked,
-                        obscureText: true,
-                        enableSuggestions: false,
-                        autocorrect: false,
-                        decoration: const InputDecoration(labelText: '个人仓库令牌'),
-                      ),
-                      ...passwordForm(locked),
                     ],
                   ),
+                ),
+                if (advanced) ...[
+                  const SizedBox(height: 14),
+                  manualLogin,
+                  if (feedback != null) hint(feedback),
                 ],
-              ] else ...[
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('自动同步'),
-                  subtitle: const Text('打开应用、回到前台及使用期间每 5 分钟检查'),
-                  value: sync.automatic,
-                  onChanged: locked ? null : sync.setAutomatic,
-                ),
-                if (sync.last > 0)
-                  Text(
-                    '上次同步  ${DateTime.fromMillisecondsSinceEpoch(sync.last).toString().substring(0, 16)}',
-                  ),
-                const SizedBox(height: 16),
-                FilledButton(
-                  onPressed: locked ? null : sync.sync,
-                  child: const Text('立即同步'),
-                ),
-                TextButton(
-                  onPressed: locked ? null : sync.disconnect,
-                  child: const Text('断开连接，保留仓库与已导入数据'),
-                ),
               ],
-              if (locked) const LinearProgressIndicator(),
-              if (error != null || sync.message != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Text(error ?? sync.message!),
-                ),
+              const SizedBox(height: 26),
+              const ArchiveSection(title: '同步范围', code: 'SYNC / DATA'),
+              const SizedBox(height: 14),
+              panel([
+                hint('加密同步书架、分类、书籍信息、封面缩略图、官网收藏快照、进度、书签批注、阅读历史、统计和阅读纪念。'),
+                hint('移出在线书架、清除历史也会同步。原书、缓存正文、原图和书源登录凭据留在本机。'),
+              ]),
             ],
-          );
-        },
-      ),
+          ),
+        );
+      },
     ),
   );
 }

@@ -9,6 +9,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import 'app_interactions.dart';
 import 'app_ui.dart';
+import 'archive_feature_ui.dart';
 
 import 'local_books.dart';
 
@@ -39,20 +40,23 @@ class _NovalPieChapterPageState extends State<NovalPieChapterPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const AppText('NovalPie 官网阅读'),
-      actions: [
-        TextButton(
-          onPressed: () {
-            widget.session.closeReaderPage(_owner);
-            Navigator.pop(context, true);
-          },
-          child: const AppText('返回重试'),
-        ),
-      ],
-    ),
-    body: SafeArea(
+  Widget build(BuildContext context) => ArchiveFeaturePage(
+    title: 'NovalPie 官网阅读',
+    code: 'SOURCE / READER',
+    actions: [
+      GlassTextButton(
+        compact: true,
+        onPressed: () {
+          widget.session.closeReaderPage(_owner);
+          Navigator.pop(context, true);
+        },
+        child: const AppText('返回重试'),
+      ),
+    ],
+    child: SafeArea(
+      minimum: EdgeInsets.only(
+        top: MediaQuery.paddingOf(context).top + FrostedHeader.toolbarHeight,
+      ),
       child: FutureBuilder<WebViewController>(
         future: _browser,
         builder: (context, snapshot) {

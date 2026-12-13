@@ -206,18 +206,21 @@ class _BrowserLoginState extends State<_BrowserLogin> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: AppText(widget.source.base.host),
-      actions: [
-        TextButton(
-          key: const ValueKey('source-verify-login'),
-          onPressed: _verifying ? null : _verify,
-          child: AppText(_verifying ? '正在确认' : '完成登录'),
-        ),
-      ],
-    ),
-    body: SafeArea(
+  Widget build(BuildContext context) => ArchiveFeaturePage(
+    title: widget.source.base.host,
+    code: 'SOURCE / LOGIN',
+    actions: [
+      GlassTextButton(
+        compact: true,
+        key: const ValueKey('source-verify-login'),
+        onPressed: _verifying ? null : _verify,
+        child: AppText(_verifying ? '正在确认' : '完成登录'),
+      ),
+    ],
+    child: SafeArea(
+      minimum: EdgeInsets.only(
+        top: MediaQuery.paddingOf(context).top + FrostedHeader.toolbarHeight,
+      ),
       child: FutureBuilder<WebViewController>(
         future: _browser,
         builder: (context, snapshot) {
@@ -261,17 +264,20 @@ class _SourceReviewFormState extends State<SourceReviewForm> {
     widget.address,
   );
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: AppText(widget.address.host),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const AppText('返回评论'),
-        ),
-      ],
-    ),
-    body: SafeArea(
+  Widget build(BuildContext context) => ArchiveFeaturePage(
+    title: widget.address.host,
+    code: 'SOURCE / COMMENT',
+    actions: [
+      GlassTextButton(
+        compact: true,
+        onPressed: () => Navigator.pop(context),
+        child: const AppText('返回评论'),
+      ),
+    ],
+    child: SafeArea(
+      minimum: EdgeInsets.only(
+        top: MediaQuery.paddingOf(context).top + FrostedHeader.toolbarHeight,
+      ),
       child: Column(
         children: [
           Padding(

@@ -281,8 +281,9 @@ class BookShelfContentOptions extends StatelessWidget {
         : 'all';
     final sorts =
         sortOptions ??
-        const {
+        {
           BookShelfContentSort.recentRead: '最近阅读',
+          if (sources.containsKey('unimported')) BookShelfContentSort.unimported: '未导入优先',
           BookShelfContentSort.recentAdded: '最近加入',
           BookShelfContentSort.title: '书名',
         };

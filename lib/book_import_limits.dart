@@ -36,7 +36,7 @@ Set<String> bookFormatExtensions(Iterable<String> formats) => {
     },
 };
 String get bookImportFormatsSummary => LocalPlatform.android
-    ? 'EPUB、TXT、Kindle、PDF、FB2、DOCX、DOC、RTF、HTML、Markdown 和 ZIP'
+    ? 'EPUB、TXT 可直接阅读，ZIP 支持批量导入。无 DRM 的 Kindle（MOBI、AZW、AZW3、PRC）、PDF、FB2、DOCX、DOC、RTF、HTML、Markdown 会先转换为 EPUB，排版可能变化。'
     : '支持 EPUB、TXT 和 ZIP 批量导入';
 const iosBookImportFormatsSummary = '支持 EPUB、TXT 和 ZIP 批量导入';
 String get bookImportLimitsSummary => LocalPlatform.android

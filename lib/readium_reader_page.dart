@@ -335,8 +335,8 @@ class ReadiumReaderBridge extends ChangeNotifier {
     void addAddresses(Iterable<rd.Link> links) {
       for (final link in links) {
         addresses.add(link.href);
-        addAddresses(link.alternates ?? const []);
-        addAddresses(link.children ?? const []);
+        addAddresses(link.alternates);
+        addAddresses(link.children);
       }
     }
     addAddresses(pub.readingOrder);

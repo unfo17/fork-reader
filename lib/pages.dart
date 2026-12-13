@@ -1997,11 +1997,11 @@ class FeedFooter extends StatelessWidget {
 }
 
 bool _needsCloudBook(NovelRepository repository, LibraryState state,int id){
-  final record=state.cloudBooks[id];
+  final record=state.cloudRecord(id);
   if(record==null || repository is! OfflineNovelRepository)return false;
   if(isLocalBook(id))return repository.local?.contains(id)!=true;
   final remote=repository.remote;
-  return remote is AutoNovelRepository && remote.extensions.installedById(record['ref']['source'])==null;
+  return remote is AutoNovelRepository && record['ref'] is Map && remote.extensions.installedById(record['ref']['source'])==null;
 }
 
 void openDetail(
@@ -2382,7 +2382,7 @@ class ShelfPage extends StatefulWidget {
   State<ShelfPage> createState() => _ShelfPageState();
 }
 
-enum _ShelfSort { recentRead, recentAdded, title }
+enum _ShelfSort { recentRead, recentAdded, title, unimported }
 
 class _ShelfPageState extends State<ShelfPage>
     with SingleTickerProviderStateMixin {
@@ -2412,7 +2412,15 @@ class _ShelfPageState extends State<ShelfPage>
   Future<List<Novel>>? _previewRequest;
   final _query = TextEditingController();
   bool _standaloneSearch = false;
-  _ShelfSort get _sort =>
+  bool get _hasUnimported => hasUnimportedBooks(state, _offline);
+  String get _sourceFilter => effectiveShelfSource(state.shelfSourceFilter, _hasUnimported);
+  Map<String,String> get _sourceOptions => {
+    if (state.combinedShelf || _hasUnimported) 'all': '全部来源',
+    if (state.combinedShelf) ...{'local':'本地导入','cached':'已缓存'},
+    if (_hasUnimported) 'unimported':'未导入',
+  };
+  _ShelfSort get _sort => state.shelfSort == 'unimported' && !_hasUnimported
+      ? _ShelfSort.recentRead :
       _ShelfSort.values.firstWhere((sort) => sort.name == state.shelfSort);
   LibraryState get state => widget.state;
   late final _changes = Listenable.merge([
@@ -2592,7 +2600,7 @@ class _ShelfPageState extends State<ShelfPage>
           ? (
               state.shelfSort,
               state.shelfFilter,
-              state.shelfSourceFilter,
+              _sourceFilter,
               state.organization.shelfSelected,
               _query.text,
             )
@@ -2717,15 +2725,19 @@ class _ShelfPageState extends State<ShelfPage>
     // source lookups O(n log n) times and previously scanned widget.books too.
     final added = <int, int>{};
     int addedAt(int id) => added[id] ??= _addedAt(id);
-    final read = sort == _ShelfSort.recentRead
+    final missing = sort == _ShelfSort.unimported
+        ? saved.where((id) => unimportedBook(id, state, _offline)).toSet()
+        : const <int>{};
+    final read = sort == _ShelfSort.unimported || sort == _ShelfSort.recentRead
         ? {for (final id in saved) id: state.lastReadAt(id)}
         : const <int, int>{};
     final titles = sort == _ShelfSort.title
         ? {for (final id in saved) id: _known(id)?.title ?? '$id'}
         : const <int, String>{};
     saved.sort((a, b) {
+      if (missing.contains(a) != missing.contains(b)) return missing.contains(a) ? -1 : 1;
       final result = switch (sort) {
-        _ShelfSort.recentRead => read[b]!.compareTo(read[a]!),
+        _ShelfSort.unimported || _ShelfSort.recentRead => read[b]!.compareTo(read[a]!),
         _ShelfSort.recentAdded => addedAt(b).compareTo(addedAt(a)),
         _ShelfSort.title => titles[a]!.compareTo(titles[b]!),
       };
@@ -2737,6 +2749,7 @@ class _ShelfPageState extends State<ShelfPage>
     final contentCategory = content.followCollection
         ? '_all'
         : _shelfContentCategory;
+    final contentSource = effectiveShelfSource(content.source, _hasUnimported);
     final featured = content.followCollection
         ? saved
         : bookshelfIds(
@@ -2752,7 +2765,7 @@ class _ShelfPageState extends State<ShelfPage>
                       id,
                       state,
                       _offline,
-                      source: content.source,
+                      source: contentSource,
                     ) &&
                     bookshelfMatchesCategory(
                       id,
@@ -2772,6 +2785,7 @@ class _ShelfPageState extends State<ShelfPage>
       sortShelfContentIds(
         featured,
         content.sort,
+        isUnimported: (id) => unimportedBook(id, state, _offline),
         readAt: state.lastReadAt,
         addedAt: _addedAt,
         title: (id) => _known(id)?.title ?? '$id',
@@ -2823,7 +2837,7 @@ class _ShelfPageState extends State<ShelfPage>
       : LocalLibraryPreferences.all;
 
   int _addedAt(int id) => isLocalBook(id)
-      ? _offline?.local?.importedAt(id) ?? 0
+      ? (_offline?.local?.contains(id) == true ? _offline!.local!.importedAt(id) : state.cloudBooks[id]?['added'] ?? 0)
       : state.addedAt(id);
 
   @override
@@ -2948,8 +2962,8 @@ class _ShelfPageState extends State<ShelfPage>
                             const SizedBox(height: 18),
                             AppText(
                               all.isNotEmpty ||
-                                      state.combinedShelf &&
-                                          state.shelfSourceFilter != 'all'
+                                      (state.combinedShelf || _hasUnimported) &&
+                                          _sourceFilter != 'all'
                                   ? '没有符合条件的书'
                                   : _cacheOnly
                                   ? '没有可离线阅读的书'
@@ -3058,7 +3072,7 @@ class _ShelfPageState extends State<ShelfPage>
         viewKey: const ValueKey('shelf-view'),
         activeFilters:
             (state.shelfFilter == 'all' ? 0 : 1) +
-            (state.combinedShelf && state.shelfSourceFilter != 'all' ? 1 : 0),
+            ((state.combinedShelf || _hasUnimported) && _sourceFilter != 'all' ? 1 : 0),
         onCategory: _lowerShelfCategories,
         onFilter: _libraryOptions,
         onView: () => _viewOptions(target: BookCollectionViewTarget.collection),
@@ -3121,13 +3135,7 @@ class _ShelfPageState extends State<ShelfPage>
           value: state.shelfContent,
           onChanged: _saveShelfContent,
           categoryOptions: _shelfContentCategories,
-          sourceOptions: state.combinedShelf
-              ? const {
-                  'all': '全部来源',
-                  'local': '本地导入',
-                  'cached': '已缓存',
-                }
-              : const {},
+          sourceOptions: _sourceOptions,
           hint: '只调整立体书架，下方列表保留自己的分类、筛选和排序。',
           reduceMotion: state.reduceMotion,
         ),
@@ -3186,13 +3194,13 @@ class _ShelfPageState extends State<ShelfPage>
       : state.finishedReading(book)
       ? '已读完'
       : (book.chapters.isNotEmpty || book.chapterCount > 0)
-      ? '${state.chapterForNovel(book) + 1}/${book.chapters.isNotEmpty ? book.chapters.length : book.chapterCount}'
-      : '第 ${state.chapterFor(book.id) + 1} 章';
+      ? '${(book.chapters.isEmpty ? state.displayChapterFor(book.id) : state.chapterForNovel(book)) + 1}/${book.chapters.isNotEmpty ? book.chapters.length : book.chapterCount}'
+      : '第 ${state.displayChapterFor(book.id) + 1} 章';
 
   Widget _gridRow(BuildContext context, Novel book) => BookGridTile(
     key: ValueKey('shelf-grid-book-${book.id}'),
     book: book,
-    sourceLabel: state.combinedShelf
+    sourceLabel: state.combinedShelf || unimportedBook(book.id, state, _offline)
         ? bookshelfSource(book.id, _offline)
         : null,
     coverHeroTag: CoverHeroTag(this, book.id),
@@ -3222,7 +3230,7 @@ class _ShelfPageState extends State<ShelfPage>
   Widget _row(BuildContext context, Novel book) => NovelRow(
     key: ValueKey('shelf-book-${book.id}'),
     novel: book,
-    sourceLabel: state.combinedShelf
+    sourceLabel: state.combinedShelf || unimportedBook(book.id, state, _offline)
         ? bookshelfSource(book.id, _offline)
         : null,
     coverHeroTag: CoverHeroTag(this, book.id),
@@ -3299,8 +3307,10 @@ class _ShelfPageState extends State<ShelfPage>
           gridViewport: _gridViewport.value,
           onGridDensity: (v) => save(gridDensity: v),
           reading: state.shelfFilter,
-          sort: state.shelfSort,
-          source: state.combinedShelf ? state.shelfSourceFilter : null,
+          sort: _sort.name,
+          hasUnimported: _hasUnimported,
+          combined: state.combinedShelf,
+          source: state.combinedShelf || _hasUnimported ? _sourceFilter : null,
           onView: (v) => save(layout: v ? 'shelf' : 'list'),
           onReading: (v) => save(filter: v),
           onSource: (v) => save(source: v),
@@ -3346,13 +3356,7 @@ class _ShelfPageState extends State<ShelfPage>
             shelfPreferences: state.shelfPreferences,
             shelfContent: state.shelfContent,
             shelfCategoryOptions: _shelfContentCategories,
-            shelfSourceOptions: state.combinedShelf
-                ? const {
-                    'all': '全部来源',
-                    'local': '本地导入',
-                    'cached': '已缓存',
-                  }
-                : const {},
+            shelfSourceOptions: _sourceOptions,
             shelfContentHint: '仅调整上方立体书架；下方继续使用页面上的分类、筛选和排序。',
             reduceMotion: state.reduceMotion,
             onShelfPreferencesChanged: (preferences) =>
@@ -3392,7 +3396,7 @@ class _ShelfPageState extends State<ShelfPage>
 
   Future<void> _bookMenu(BuildContext context, int id, {Novel? book}) async {
     final local = isLocalBook(id) ? _offline?.local : null;
-    final localBook = local?.book(id) ?? book;
+    final localBook = local?.book(id);
     if (local != null && localBook != null) {
       await showLocalBookActions(
         context,
@@ -3413,7 +3417,13 @@ class _ShelfPageState extends State<ShelfPage>
             label: '移至分类',
             onPressed: () => Navigator.pop(menuContext, 'category'),
           ),
-          GlassMenuItem(
+          if (isLocalBook(id))
+            GlassMenuItem(
+              order: 1,
+              label: '续读',
+              onPressed: () => Navigator.pop(menuContext, 'request'),
+            )
+          else GlassMenuItem(
             order: 1,
             label: !state.contains(id) ? '加入收藏书架' : '移出书架',
             onPressed: () => Navigator.pop(
@@ -3425,6 +3435,11 @@ class _ShelfPageState extends State<ShelfPage>
       ),
     );
     if (!mounted) return;
+    if (action == 'request') {
+      final snapshot = book ?? state.cachedNovel(id);
+      if (snapshot != null) openDetail(this.context, snapshot, state, widget.repository, forceDetails: true);
+      return;
+    }
     if (action == 'add') {
       try {
         await state.setShelfMembership(id, true, novel: book);
@@ -4567,10 +4582,10 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                           )
                                         : const SizedBox.shrink(),
                                   ),
-                                  if (_missing || (state.cloudBooks[novel.id]?['favorite']!=null && _onlineCommunity?.hasFavorite !=true && !isLocalBook(novel.id)))
+                                  if (_missing || (state.cloudRecord(novel.id)?['favorite']!=null && _onlineCommunity?.hasFavorite !=true && !isLocalBook(novel.id)))
                                     Padding(padding:const EdgeInsets.only(top:20),child:AppText(isLocalBook(novel.id)
                                       ? '本机暂无原书。可向已配对的设备请求续读，或在本机导入相同文件。'
-                                      : [if(_missing)'待安装 · ${state.cloudBooks[novel.id]?['ref']?['name']}',if(state.cloudBooks[novel.id]?['favorite']!=null)state.cloudBooks[novel.id]?['favorite']==''?'上次同步时官网未收藏':'上次同步时官网已收藏'].join(' · '))),
+                                      : [if(_missing)'待安装 · ${state.cloudRecord(novel.id)?['ref']?['name']}',if(state.cloudRecord(novel.id)?['favorite']!=null)state.cloudRecord(novel.id)?['favorite']==''?'上次同步时官网未收藏':'上次同步时官网已收藏'].join(' · '))),
                                   if (_autoNovelBook case final online?)
                                     Padding(
                                       padding: const EdgeInsets.only(top: 24),
@@ -5220,8 +5235,11 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     if(_fetchingCloudBook)return;
     setState(()=>_fetchingCloudBook=true);
     try{
-      final data=state.cloudBooks[novel.id]!;
+      final data=state.cloudRecord(novel.id)!;
       if(isLocalBook(novel.id)){
+        if (data['digest'] is! String) {
+          throw const FormatException('这条历史记录没有原书指纹，请在本机导入相同文件');
+        }
         final sync=LanSyncScope.maybeOf(context);
         if(sync==null)throw const FormatException('请在另一台设备发送或手动导入相同文件');
         final requested = await showJellySheet<bool>(
@@ -5271,7 +5289,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       : '加入书架';
 
   bool get _showSecondaryAction =>
-      !isLocalBook(novel.id) || _resumeChapter != null;
+      !isLocalBook(novel.id) || (!_missing && _resumeChapter != null);
 
   ({bool stacked, double height, double extent}) _footerGeometry(
     BuildContext context,
@@ -5297,10 +5315,12 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     final primary = _footerAction(
       context,
       key: const ValueKey('detail-read-button'),
-      icon: CupertinoIcons.play_fill,
+      icon: _missing
+          ? (isLocalBook(novel.id) ? CupertinoIcons.device_laptop : CupertinoIcons.cloud_download)
+          : CupertinoIcons.play_fill,
       label: _primaryLabel,
       semanticLabel: _missing ? _primaryLabel : _readLabel,
-      loading: isLoading,
+      loading: _missing ? false : isLoading,
       onTap: action,
     );
     final secondary = _showSecondaryAction
@@ -5379,7 +5399,6 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
         loading: loading,
         height: DockLayout.heightOf(context),
         iconSize: DockLayout.iconSize,
-        fontSize: DockLayout.labelFontSize,
       ),
     );
   }
@@ -5686,7 +5705,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
         style: TextStyle(fontSize: 18, height: 1.2, fontWeight: FontWeight.w700),
       ),
       actions: [
-        if (isLocalBook(novel.id))
+        if (isLocalBook(novel.id) && !_missing)
           GlassIconButton(
             key: const ValueKey('local-book-config'),
             icon: CupertinoIcons.gear_alt,
@@ -5697,7 +5716,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                 ? _configureLocalBook
                 : null,
           )
-        else
+        else if (!_missing)
           GlassIconButton(
             key: const ValueKey('detail-cache'),
             icon: CupertinoIcons.cloud_download,
@@ -11744,7 +11763,7 @@ class _ReaderPageState extends State<ReaderPage>
           builder: (context, snapshot) {
             final prefs = _readerPreferences;
             final ink = readerArticleInk(context);
-            final chapterIndex = _chapter, sourceBook = _sourceBook;
+            final chapterIndex = _chapter;
             _layoutKey =
                 _currentContent?.layoutKey(prefs.layoutKey) ?? prefs.layoutKey;
             _layoutTextScale =

@@ -39,7 +39,9 @@ ReadingWidgetSnapshot readingWidgetSnapshot(
         : state.chapterForPosition(book, position);
     currentBook = ReadingWidgetCurrentBook(
       title: book?.title ?? '上次阅读',
-      chapter: index == null ? '' : book!.chapters[index].title,
+      chapter: index == null
+          ? '第 ${state.displayChapterFor(id) + 1} 章'
+          : book!.chapters[index].title,
     );
   }
   return ReadingWidgetSnapshot(

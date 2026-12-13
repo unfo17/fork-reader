@@ -1076,7 +1076,7 @@ class _PaintedIconAction extends StatelessWidget {
         text: appText(context, text),
         style: textStyle.merge(
           const TextStyle(
-            fontSize: DockLayout.labelFontSize,
+            fontSize: GlassPillButton.defaultFontSize,
             fontWeight: FontWeight.w600,
           ),
         ),
@@ -1162,6 +1162,7 @@ Widget _unscaleCompactContent({
     : child;
 
 class GlassPillButton extends StatelessWidget {
+  static const defaultFontSize = 14.0;
   const GlassPillButton({
     super.key,
     required this.icon,
@@ -1170,7 +1171,7 @@ class GlassPillButton extends StatelessWidget {
     this.loading = false,
     this.height = 54,
     this.iconSize = 18,
-    this.fontSize = 14,
+    this.fontSize = defaultFontSize,
     this.compactMainPage = false,
   });
   final IconData icon;

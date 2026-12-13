@@ -251,7 +251,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
             addedTimes[a.id]!,
           ),
           BookShelfContentSort.title => a.title.compareTo(b.title),
-          BookShelfContentSort.original => 0,
+          BookShelfContentSort.original || BookShelfContentSort.unimported => 0,
         };
         return order != 0 ? order : a.title.compareTo(b.title);
       });
