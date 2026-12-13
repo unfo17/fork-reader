@@ -89,10 +89,18 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
       password.clear();
     });
     try {
-      final value = await GithubSyncStore.authorize(id, (v) async {
-        setState(() => code = v);
-        await openGithub();
-      }, active);
+      final value = await GithubSyncStore.authorize(
+        id,
+        (v) async {
+          setState(() => code = v);
+          await openGithub();
+        },
+        active,
+        canPoll: () {
+          final state = WidgetsBinding.instance.lifecycleState;
+          return state == null || state == AppLifecycleState.resumed;
+        },
+      );
       if (!active()) return;
       if (custom) {
         await sync.lan.preferences.setString('githubReading.clientId', id);

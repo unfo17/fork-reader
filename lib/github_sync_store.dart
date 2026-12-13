@@ -120,8 +120,9 @@ class GithubSyncStore {
   static Future<GithubSession> authorize(
     String clientId,
     Future<void> Function(String) show,
-    bool Function() active,
-  ) async {
+    bool Function() active, {
+    bool Function()? canPoll,
+  }) async {
     final code = await _request(
       Uri.https('github.com', '/login/device/code'),
       method: 'POST',
@@ -141,6 +142,8 @@ class GithubSyncStore {
       await Future<void>.delayed(Duration(seconds: interval));
       if (!active()) throw const FormatException('已取消登录');
       if (!DateTime.now().isBefore(end)) break;
+      // Android may suspend network access while the browser is in front.
+      if (canPoll != null && !canPoll()) continue;
       final Map result;
       try {
         result = await _request(
