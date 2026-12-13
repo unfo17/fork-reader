@@ -85,28 +85,40 @@ class GithubReadingSync extends ChangeNotifier {
 
   Future<void> disconnect() async {
     if (busy) return;
-    await _vault.invokeMethod<void>('write', null);
-    login = null;
-    automatic = false;
-    _credentials = null;
-    message = null;
-    last = 0;
-    state.publishCloudBooks({});
+    busy = true;
     _update();
+    try {
+      await _vault.invokeMethod<void>('write', null);
+      login = null;
+      automatic = false;
+      _credentials = null;
+      message = null;
+      last = 0;
+      state.publishCloudBooks({});
+    } catch (_) {
+      message = '无法清除本机授权，请重试';
+    } finally {
+      busy = false;
+      _update();
+    }
   }
 
-  Future<void> connect(String token, String password, bool create) async {
+  Future<void> connect(
+    GithubSession session,
+    String password, {
+    required bool create,
+  }) async {
     if (busy || login != null) return;
     busy = true;
     message = '正在校验私有仓库';
     _update();
     try {
-      final store = GithubSyncStore(token);
+      final store = GithubSyncStore(session.token);
       final user = await store.verify(create: create);
       final key = await compute(deriveSyncKey, (password, user['id'] as int));
       await store.read(user['login'], SecretKey(base64Decode(key)));
       final credentials = {
-        'token': token,
+        ...session.toVault(),
         'key': key,
         'uid': user['id'],
         'login': user['login'],
@@ -140,7 +152,21 @@ class GithubReadingSync extends ChangeNotifier {
     message = '正在合并书架和阅读记录';
     _update();
     try {
-      final store = GithubSyncStore(credentials['token']);
+      final previous = GithubSession.fromVault(credentials);
+      final session = await previous.renewIfNeeded();
+      if (!identical(previous, session)) {
+        // GitHub rotates both tokens. Persist the new pair before reading books.
+        final updated = {
+          'key': credentials['key'],
+          'uid': credentials['uid'],
+          'login': credentials['login'],
+          ...session.toVault(),
+        };
+        _credentials = updated;
+        await _vault.invokeMethod<void>('write', jsonEncode(updated));
+      }
+      if (closed) return;
+      final store = GithubSyncStore(session.token);
       final key = SecretKey(base64Decode(credentials['key']));
       final user = await store.verify();
       if (user['id'] != credentials['uid'])

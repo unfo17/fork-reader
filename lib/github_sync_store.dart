@@ -4,6 +4,71 @@ import 'dart:io';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 
+/// Only stored in the device vault. Manual tokens and older vault entries
+/// have no refresh metadata.
+class GithubSession {
+  const GithubSession(
+    this.token, {
+    this.clientId,
+    this.refreshToken,
+    this.expiresAt,
+  });
+  final String token;
+  final String? clientId, refreshToken;
+  final int? expiresAt;
+
+  factory GithubSession.fromVault(Map value) => GithubSession(
+    value['token'] as String,
+    clientId: value['clientId'] as String?,
+    refreshToken: value['refreshToken'] as String?,
+    expiresAt: value['expiresAt'] as int?,
+  );
+
+  Map<String, Object> toVault() => {
+    'token': token,
+    'clientId': ?clientId,
+    'refreshToken': ?refreshToken,
+    'expiresAt': ?expiresAt,
+  };
+
+  factory GithubSession._grant(String id, Map result) {
+    final access = result['access_token'];
+    if (access is! String || access.isEmpty) {
+      throw const FormatException('GitHub 授权已失效，请断开连接后重新登录');
+    }
+    final seconds = result['expires_in'] as int?;
+    return GithubSession(
+      access,
+      clientId: id,
+      refreshToken: result['refresh_token'] as String?,
+      expiresAt: seconds == null
+          ? null
+          : DateTime.now().millisecondsSinceEpoch + seconds * 1000,
+    );
+  }
+
+  Future<GithubSession> renewIfNeeded() async {
+    final expiry = expiresAt;
+    if (expiry == null ||
+        expiry > DateTime.now().millisecondsSinceEpoch + 60000) {
+      return this;
+    }
+    if (clientId == null || refreshToken == null) {
+      throw const FormatException('GitHub 授权已过期，请断开连接后重新登录');
+    }
+    final result = await GithubSyncStore._request(
+      Uri.https('github.com', '/login/oauth/access_token'),
+      method: 'POST',
+      body: {
+        'client_id': clientId,
+        'grant_type': 'refresh_token',
+        'refresh_token': refreshToken,
+      },
+    );
+    return GithubSession._grant(clientId!, result);
+  }
+}
+
 /// GitHub device authorization and a single, versioned private contents file.
 /// Do not forward authorization to download links or redirect targets.
 class GithubSyncStore {
@@ -33,14 +98,17 @@ class GithubSyncStore {
       }
       final res = await req.close().timeout(const Duration(seconds: 30));
       if (res.statusCode == 404 && optional) return {'missing': true};
-      if (res.statusCode == 409 || (res.statusCode == 422 && method == 'PUT'))
+      if (res.statusCode == 409 || (res.statusCode == 422 && method == 'PUT')) {
         throw const SyncConflict();
-      if (res.statusCode < 200 || res.statusCode >= 300)
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
         throw FormatException('GitHub 请求失败（${res.statusCode}），请核对授权、私有仓库及网络');
+      }
       final bytes = <int>[];
       await for (final chunk in res.timeout(const Duration(seconds: 20))) {
-        if (bytes.length + chunk.length > 3000000)
+        if (bytes.length + chunk.length > 3000000) {
           throw const FormatException('同步响应过大');
+        }
         bytes.addAll(chunk);
       }
       return jsonDecode(utf8.decode(bytes)) as Map;
@@ -49,9 +117,9 @@ class GithubSyncStore {
     }
   }
 
-  static Future<String> authorize(
+  static Future<GithubSession> authorize(
     String clientId,
-    void Function(String) show,
+    Future<void> Function(String) show,
     bool Function() active,
   ) async {
     final code = await _request(
@@ -59,30 +127,53 @@ class GithubSyncStore {
       method: 'POST',
       body: {'client_id': clientId, 'scope': 'repo'},
     );
-    if (code['user_code'] is! String || code['device_code'] is! String)
+    if (code['user_code'] is! String || code['device_code'] is! String) {
       throw const FormatException('请检查 Client ID 并启用 Device Flow');
+    }
     if (!active()) throw const FormatException('已取消登录');
-    show(code['user_code']);
     var interval = code['interval'] as int? ?? 5;
     final end = DateTime.now().add(
       Duration(seconds: code['expires_in'] as int? ?? 900),
     );
-    while (DateTime.now().isBefore(end)) {
+    await show(code['user_code']);
+    var failures = 0;
+    while (active() && DateTime.now().isBefore(end)) {
       await Future<void>.delayed(Duration(seconds: interval));
       if (!active()) throw const FormatException('已取消登录');
-      final result = await _request(
-        Uri.https('github.com', '/login/oauth/access_token'),
-        method: 'POST',
-        body: {
-          'client_id': clientId,
-          'device_code': code['device_code'],
-          'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
-        },
-      );
-      if (result['access_token'] case final String value) return value;
+      if (!DateTime.now().isBefore(end)) break;
+      final Map result;
+      try {
+        result = await _request(
+          Uri.https('github.com', '/login/oauth/access_token'),
+          method: 'POST',
+          body: {
+            'client_id': clientId,
+            'device_code': code['device_code'],
+            'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
+          },
+        );
+        failures = 0;
+      } catch (e) {
+        // A brief connection loss while switching apps need not restart login.
+        if (e is! SocketException &&
+            e is! TimeoutException &&
+            e is! HttpException) {
+          rethrow;
+        }
+        if (++failures > 2) rethrow;
+        continue;
+      }
+      if (!active()) throw const FormatException('已取消登录');
+      if (result['access_token'] case final String value
+          when value.isNotEmpty) {
+        return GithubSession._grant(clientId, result);
+      }
       if (result['error'] == 'slow_down') {
         interval += 5;
         continue;
+      }
+      if (result['error'] == 'access_denied') {
+        throw const FormatException('你已拒绝 GitHub 授权，可随时重新登录');
       }
       if (result['error'] != 'authorization_pending') break;
     }
@@ -127,8 +218,9 @@ class GithubSyncStore {
   Future<({String? sha, Map data})> read(String login, SecretKey key) async {
     final file = await api(_path(login), optional: true);
     if (file['missing'] == true) return (sha: null, data: const {});
-    if (file['type'] != 'file' || file['encoding'] != 'base64')
+    if (file['type'] != 'file' || file['encoding'] != 'base64') {
       throw const FormatException('云端文件过大或格式不支持');
+    }
     return (
       sha: file['sha'] as String,
       data: await decodeSnapshot(
@@ -140,15 +232,16 @@ class GithubSyncStore {
 
   Future<void> write(String login, SecretKey key, String? sha, Map data) async {
     final content = await encodeSnapshot(data, key);
-    if (content.length > 1300000)
+    if (content.length > 1300000) {
       throw const FormatException('同步数据超过单文件限制，云端未覆盖');
+    }
     await api(
       _path(login),
       method: 'PUT',
       body: {
         'message': 'Sync Reading library',
         'content': content,
-        if (sha != null) 'sha': sha,
+        'sha': ?sha,
       },
     );
   }

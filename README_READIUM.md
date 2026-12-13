@@ -8,9 +8,10 @@ Android 正式版使用 Readium Kotlin Toolkit 3.4.0。EPUB 由 Readium Navigato
 
 在 Android 版打开「我的 → 设置 → 数据与存储 → 云同步」。首次连接会双向合并，请先备份重要数据。每个 GitHub 账号使用本人名下的 `Reading-Sync` 私有仓库。
 
-- **仓库令牌**：在 GitHub 新建私有仓库并勾选初始化 README。创建细粒度个人访问令牌，仅选择这个仓库，授予 Contents 读写权限，在应用内填写。不要把令牌发到聊天、Issue 或代码仓库。
-- **网页登录**：填写已启用 Device Flow 的 GitHub OAuth App 的公开 Client ID，按提示到 GitHub 确认设备码。此方式申请 `repo` 权限，可选择自动创建私有仓库。无需填写 Client Secret。
-- **同步密码**：每台设备使用相同的独立密码，在本机加密后上传。请自行保管，无法通过 GitHub 找回。断开连接会清除本机保存的授权和加密密钥，保留已导入的书架数据和私有仓库。如需撤销授权，请同时在 GitHub 设置中撤销令牌或应用权限。
+- **登录 GitHub**。从 1.0.2 Preview 3 起，点击「登录 GitHub」会自动复制一次性验证码并打开 GitHub。粘贴验证码，确认授权后返回 Reading。输入同步密码后，应用会自动创建或使用个人私有仓库。GitHub 签发的短期令牌会在同步前按需续期。此方式申请 `repo` 权限，包含其他私有仓库的读写权限。
+- **只授权同步仓库**。先在 GitHub 新建 `Reading-Sync` 私有仓库并初始化 README。创建细粒度个人访问令牌，仅选择这个仓库，授予 Contents 读写权限，在「高级选项」内填写。不要把令牌发到聊天、Issue 或代码仓库。
+- **自行构建**。维护者可[注册 GitHub OAuth 应用](https://github.com/settings/applications/new)并勾选 Enable Device Flow，构建时传入 `--dart-define=READING_GITHUB_CLIENT_ID=公开的应用ID`。不要在应用或仓库中存放 Client Secret。旧版和未内置 ID 的构建仍支持手动填写 Client ID。
+- **同步密码**。每台设备使用相同的独立密码，在本机加密后上传。请自行保管，无法通过 GitHub 找回。断开连接会清除本机保存的授权和加密密钥，保留已导入的书架数据和私有仓库。如需撤销授权，请同时在 GitHub 设置中撤销令牌或应用权限。
 
 同步包括书架、图书信息、阅读位置、书签批注、分类和官网收藏快照。移出在线书架会同步，不会操作官网收藏。不会上传图书文件、离线正文、图片或书源登录凭据。当前使用一个加密快照，超过容量时会提示并停止上传。
 
