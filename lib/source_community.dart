@@ -1,4 +1,47 @@
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'wenku_reviews.dart';
+
+/// Empty string means confirmed absence. A missing entry means unknown.
+class FavoriteSnapshot {
+  FavoriteSnapshot(this.prefs, String source, int book, String user)
+    : key = sha256
+          .convert(utf8.encode(jsonEncode([source, book, user])))
+          .toString();
+  final SharedPreferences prefs;
+  final String key;
+  static const _store = 'sourceFavoriteSnapshots.v1';
+
+  Map<String, dynamic> _read() {
+    try {
+      return jsonDecode(prefs.getString(_store) ?? '{}')
+          as Map<String, dynamic>;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  String? get value {
+    final raw = _read()[key];
+    return raw is String ? raw : null;
+  }
+
+  Future<void> save(String? folder) async {
+    try {
+      final items = _read();
+      if (items[key] == (folder ?? '')) return;
+      items.remove(key);
+      items[key] = folder ?? '';
+      while (items.length > 512) {
+        items.remove(items.keys.first);
+      }
+      await prefs.setString(_store, jsonEncode(items));
+    } catch (_) {
+      // Storage failure must not turn a successful website change into a retry.
+    }
+  }
+}
 
 typedef SourceCall =
     Future<Object?> Function(
@@ -16,6 +59,7 @@ class SourceCommunity {
     this.values,
     this.account,
     this.call, {
+    this.snapshot,
     this.reviewCall,
     this.htmlRead,
     this.htmlPublish,
@@ -28,6 +72,7 @@ class SourceCommunity {
   final Future<void> Function(int? chapter, int? reply, String content)?
   htmlPublish;
   final Future<Map<String, Object>> Function(int? chapter)? prepare;
+  final FavoriteSnapshot? snapshot;
   final SourceCall? reviewCall;
   final void Function(String?)? onFavorite;
   final Map schema;
@@ -190,6 +235,7 @@ class SourceCommunity {
       'folder': next ?? previous!,
     });
     onFavorite?.call(next);
+    await snapshot?.save(next);
     if (grouped) values['current'] = next ?? '';
   }
 

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'book_search.dart';
 import 'catalog.dart';
@@ -9,7 +10,12 @@ import 'tag_catalogue.dart';
 import 'source_community.dart';
 
 class NovalPieRepository {
-  NovalPieRepository(this.client, {required this.configuration});
+  NovalPieRepository(
+    this.client, {
+    required this.configuration,
+    this.preferences,
+  });
+  final SharedPreferences? preferences;
 
   final SourceDriver? Function() configuration;
   SourceDriver get _driver =>
@@ -189,6 +195,14 @@ class NovalPieRepository {
         if (method != 'GET') return result;
         return _unwrap(result);
       },
+      snapshot: preferences == null || session.account.value == null
+          ? null
+          : FavoriteSnapshot(
+              preferences!,
+              'novalpie',
+              id,
+              session.account.value!,
+            ),
     );
   }
 

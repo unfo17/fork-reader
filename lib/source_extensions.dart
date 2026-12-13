@@ -803,6 +803,7 @@ class ExtensionNovelRepository extends NovelRepository {
   final SourceExtensions _owner;
   final String id;
   final _chapters = <int, Map<int, Uri>>{};
+  final _detailOwner = <int, String?>{};
   final _variables = <int, Map<String, Object>>{};
   // Reuse the page already fetched for reading. Explicit refresh goes online.
   final _reviewPages = <(Uri, String?), String>{};
@@ -868,7 +869,8 @@ class ExtensionNovelRepository extends NovelRepository {
       prepare: (chapter) async {
         if (!identical(_owner.installedById(id), manifest))
           throw const FormatException('请重新打开图书');
-        if (!_variables.containsKey(book) ||
+        if (_detailOwner[book] != session?.account.value ||
+            !_variables.containsKey(book) ||
             chapter != null && !_remoteChapters.containsKey(book))
           await find(book);
         final data = _variables[book];
@@ -882,6 +884,14 @@ class ExtensionNovelRepository extends NovelRepository {
       onFavorite: (current) {
         _variables[book]?['current'] = current ?? '';
       },
+      snapshot: session?.account.value == null
+          ? null
+          : FavoriteSnapshot(
+              _owner._preferences,
+              '${manifest.id}@${manifest.base.origin}',
+              book,
+              session!.account.value!,
+            ),
       htmlPage: rules == null ? null : reviewPage,
       htmlPublish: rules == null
           ? null
@@ -1302,6 +1312,7 @@ class ExtensionNovelRepository extends NovelRepository {
   Future<Novel> detail(Novel novel) async {
     final manifest = _manifest;
     final address = _bookAddress(novel.id, manifest);
+    final owner = _owner.webAccountFor(id)?.account.value;
     final raw = await _readDocument(address, 'reviews');
     final Map<String, dynamic> data;
     dom.Element? detailRoot;
@@ -1383,6 +1394,9 @@ class ExtensionNovelRepository extends NovelRepository {
       data,
       manifest.document['community']?['favorite']?['current'],
     );
+    if (owner != _owner.webAccountFor(id)?.account.value)
+      throw const FormatException('账号已切换，请重新打开图书');
+    _detailOwner[novel.id] = owner;
     _variables[novel.id] = {
       'book': data['id'] ?? address.pathSegments.last,
       'current': current ?? '',

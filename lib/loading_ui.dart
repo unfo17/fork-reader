@@ -38,6 +38,8 @@ enum SkeletonLayout {
   reviewThread,
   history,
   actions,
+  detailTags,
+  detailActions,
   inline,
   button,
   cover,
@@ -144,6 +146,26 @@ class _SkeletonPainter extends CustomPainter {
       );
     }
 
+    if (layout == SkeletonLayout.detailTags ||
+        layout == SkeletonLayout.detailActions) {
+      final tags = layout == SkeletonLayout.detailTags;
+      final height = math.min(size.height, tags ? 27.0 : 40.0);
+      final gap = tags ? 7.0 : 10.0;
+      for (
+        double y = 0;
+        y + height <= size.height + 1;
+        y += height + (tags ? 7 : 4)
+      ) {
+        double x = 0;
+        for (final width
+            in tags ? [60.0, 74.0, 48.0, 78.0] : [102.0, 92.0, 76.0]) {
+          if (x + width > size.width && x > 0) break;
+          block(x, y, math.min(width, size.width), height, tags ? 3 : 21);
+          x += width + gap;
+        }
+      }
+      return;
+    }
     if (layout == SkeletonLayout.bookRow) {
       block(0, 13, 56, 76, ArchiveDesign.coverRadius);
       block(71, 20, 65, 7);

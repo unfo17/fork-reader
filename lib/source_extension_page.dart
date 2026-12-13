@@ -638,7 +638,9 @@ class SourceActionBar extends StatefulWidget {
 
 class _SourceActionBarState extends State<SourceActionBar> {
   String? _saved;
-  bool _working = false, _loaded = false;
+  bool _working = false, _loaded = false, _checking = false;
+  String? _owner;
+  bool _hasSnapshot = false;
   int _revision = 0;
   @override
   void initState() {
@@ -649,7 +651,9 @@ class _SourceActionBarState extends State<SourceActionBar> {
   @override
   void didUpdateWidget(SourceActionBar old) {
     super.didUpdateWidget(old);
-    if (old.community?.hasFavorite != widget.community?.hasFavorite ||
+    if (_owner != widget.community?.account() ||
+        old.community?.snapshot?.key != widget.community?.snapshot?.key ||
+        old.community?.hasFavorite != widget.community?.hasFavorite ||
         old.community?.values['book'] != widget.community?.values['book'] ||
         old.community?.values['current'] != widget.community?.values['current'])
       _refresh();
@@ -659,23 +663,40 @@ class _SourceActionBarState extends State<SourceActionBar> {
     final rev = ++_revision;
     _loaded = false;
     final api = widget.community;
+    _owner = api?.account();
+    _checking = false;
+    _saved = null;
     if (api == null || !api.hasFavorite) return;
+    final cached = api.snapshot?.value;
+    _hasSnapshot = cached != null;
+    _saved = cached == '' ? null : cached;
+    if (api.grouped &&
+        api.prepare == null &&
+        !api.values.containsKey('current'))
+      return;
+    _checking = true;
     try {
       final current = await api.favorite();
-      if (mounted && rev == _revision)
-        setState(() {
-          _saved = current;
-          _loaded = true;
-        });
+      if (!mounted || rev != _revision || api.account() != _owner) return;
+      setState(() {
+        _saved = current;
+        _loaded = true;
+        _checking = false;
+      });
+      await api.snapshot?.save(current);
     } catch (_) {
-      if (mounted && rev == _revision)
-        showNovelFeedback(context, '读取收藏状态失败，点击收藏重试');
+      if (mounted && rev == _revision) {
+        setState(() => _checking = false);
+        if (_working) showNovelFeedback(context, '读取收藏状态失败，请稍后重试');
+      }
     }
   }
 
   Future<void> _toggle() async {
-    if (_working) return;
+    if (_working || _checking) return;
     final api = widget.community!;
+    final rev = _revision;
+    if (api.account() != _owner) return;
     setState(() => _working = true);
     try {
       if (!_loaded) {
@@ -712,8 +733,10 @@ class _SourceActionBarState extends State<SourceActionBar> {
         if (!mounted || selected == null) return;
         next = selected.isEmpty ? null : selected;
       }
+      if (rev != _revision || api.account() != _owner) return;
       await api.setFavorite(_saved, next);
-      if (mounted) setState(() => _saved = next);
+      if (mounted && rev == _revision && api.account() == _owner)
+        setState(() => _saved = next);
     } catch (_) {
       if (mounted) showNovelFeedback(context, '官网收藏更新失败，请重试');
     } finally {
@@ -739,17 +762,29 @@ class _SourceActionBarState extends State<SourceActionBar> {
     crossAxisAlignment: WrapCrossAlignment.center,
     children: [
       if (widget.community?.hasFavorite == true)
-        BookSourceAction(
-          icon: _saved == null
-              ? CupertinoIcons.bookmark
-              : CupertinoIcons.bookmark_fill,
-          label: _saved == null
-              ? '官网收藏'
-              : widget.community!.grouped
-              ? '管理官网收藏'
-              : '取消官网收藏',
-          onPressed: _working ? null : _toggle,
-        ),
+        if (_checking && !_hasSnapshot)
+          const SizedBox(
+            width: 100,
+            height: 42,
+            child: LoadingSkeleton(
+              layout: SkeletonLayout.button,
+              label: '正在读取官网收藏',
+            ),
+          )
+        else
+          BookSourceAction(
+            icon: _saved == null
+                ? CupertinoIcons.bookmark
+                : CupertinoIcons.bookmark_fill,
+            label: !_loaded && !_checking && !_hasSnapshot
+                ? '重试官网收藏'
+                : _saved == null
+                ? '官网收藏'
+                : widget.community!.grouped
+                ? '管理官网收藏'
+                : '取消官网收藏',
+            onPressed: _working || _checking ? null : _toggle,
+          ),
       if (widget.showDownload)
         BookSourceAction(
           icon: CupertinoIcons.arrow_down_to_line,

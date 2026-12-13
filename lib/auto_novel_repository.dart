@@ -119,6 +119,7 @@ class AutoNovelRepository extends NovelRepository {
   late final NovalPieRepository? _novalPie = switch (novalPieSession) {
     final value? => NovalPieRepository(
       value,
+      preferences: _preferences,
       configuration: () =>
           extensions.managed(ReadingSourceConnector.novalPie)?.driver,
     ),
@@ -335,6 +336,7 @@ class AutoNovelRepository extends NovelRepository {
     const pie = ReadingSourceConnector.novalPie;
     if (!identical(previous[novelia], _activeSources[novelia])) {
       _metadata.clear();
+      _detailOwner.clear();
       _chapters.clear();
     }
     if (!identical(previous[pie], _activeSources[pie])) {
@@ -422,6 +424,7 @@ class AutoNovelRepository extends NovelRepository {
   final _keys = <int, _BookKey>{};
   final _ids = <_BookKey, int>{};
   final _pinned = <int>{};
+  final _detailOwner = <int, String?>{};
   final _metadata = <int, Map<String, dynamic>>{};
   final _chapters = <int, Map<int, String>>{};
   final _selection = ValueNotifier<Object>(AutoNovelCatalogue.web);
@@ -668,7 +671,9 @@ class AutoNovelRepository extends NovelRepository {
         manifest.document[isWenku(id) ? 'volumeCommunity' : 'community'];
     if (schema is! Map) return null;
     final current = schema['favorite']?['current'];
-    final meta = _metadata[id];
+    final meta = _detailOwner[id] == session.account.value
+        ? _metadata[id]
+        : null;
     SourceCall transport(Uri host) => (method, path, query, body) async {
       if (!identical(
         manifest,
@@ -695,9 +700,20 @@ class AutoNovelRepository extends NovelRepository {
     };
     return SourceCommunity(
       schema,
-      {..._bookArguments(key), 'current': meta?[current] ?? ''},
+      {
+        ..._bookArguments(key),
+        if (meta != null) 'current': meta[current] ?? '',
+      },
       () => session.account.value,
       transport(_endpoint),
+      snapshot: session.account.value == null
+          ? null
+          : FavoriteSnapshot(
+              _preferences,
+              manifest.id,
+              id,
+              session.account.value!,
+            ),
       reviewCall: transport(_forum),
       onFavorite: (next) {
         if (current is String) meta?[current] = next;
@@ -952,12 +968,16 @@ class AutoNovelRepository extends NovelRepository {
       : _legacy.find(id);
 
   Future<Novel> _load(int id) async {
+    final owner = session.account.value;
     final data = await _json(
       isWenku(id) ? 'wenkuDetail' : 'webDetail',
       arguments: _bookArguments(_keys[id]!),
     );
     final book = _novel(id, data, full: true);
     await _remember(id);
+    if (owner != session.account.value)
+      throw const FormatException('账号已切换，请重新打开图书');
+    _detailOwner[id] = owner;
     _metadata[id] = data;
     return book;
   }

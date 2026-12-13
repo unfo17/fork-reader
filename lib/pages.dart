@@ -4067,6 +4067,13 @@ class DetailLoaderPage extends StatefulWidget {
 class _DetailLoaderPageState extends State<DetailLoaderPage> {
   late Future<Novel> _loaded = _load();
   Novel? _cached;
+  late final Novel? _shelf = !isLocalBook(widget.novel.id) && widget.state.contains(widget.novel.id)
+      ? widget.state.cachedNovel(widget.novel.id)
+      : null;
+
+  Novel? get _warm => _shelf?.chapters.isNotEmpty == true &&
+      !(widget.repository is OfflineNovelRepository && (widget.repository as OfflineNovelRepository).offline)
+      ? _shelf : null;
 
   @override
   void initState() {
@@ -4105,18 +4112,18 @@ class _DetailLoaderPageState extends State<DetailLoaderPage> {
     // Keep the destination cover's element and layout alive from the first
     // route frame through loading, errors and completion of its Hero flight.
     builder: (context, snapshot) => DetailPage(
-      novel: snapshot.data ?? _cached ?? widget.novel,
+      novel: snapshot.data ?? _warm ?? _cached ?? _shelf ?? widget.novel,
       transitionNovel: widget.novel,
       coverHeroTag: widget.coverHeroTag,
       state: widget.state,
       repository: widget.repository,
       isLoading:
           !snapshot.hasData &&
-          _cached == null &&
+          _warm == null && _cached == null &&
           snapshot.connectionState != ConnectionState.done,
-      loadError: _cached == null ? snapshot.error : null,
+      loadError: _warm == null && _cached == null ? snapshot.error : null,
       fromCache:
-          (_cached != null && !snapshot.hasData) ||
+          (_warm == null && _cached != null && !snapshot.hasData) ||
           (widget.repository is OfflineNovelRepository &&
               (widget.repository as OfflineNovelRepository).isDirectoryOffline(
                 widget.novel.id,
@@ -4493,15 +4500,32 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                               children: [
                                 _identity(context),
                                 if (isLoading) ...[
-                                  const SizedBox(height: 28),
-                                  const DetailSkeleton(),
+                                  if (!isLocalBook(novel.id)) ...[
+                                    const SizedBox(height: 20),
+                                    if (state.contains(novel.id) && novel.tags.isNotEmpty)
+                                      _sourceReveal(_tags(context), tags: true)
+                                    else
+                                      const SizedBox(height: 27, width: double.infinity, child: LoadingSkeleton(layout: SkeletonLayout.detailTags)),
+                                    const SizedBox(height: 28),
+                                    if (state.contains(novel.id) && novel.summary.trim().isNotEmpty)
+                                      RevealFromTop(animation: _intro, start: .27, end: .76, placeholder: const LoadingSkeleton(layout: SkeletonLayout.detail), child: _synopsis(context))
+                                    else
+                                      const SizedBox(height: 124, width: double.infinity, child: LoadingSkeleton(layout: SkeletonLayout.detail)),
+                                    const SizedBox(height: 24),
+                                    _pendingSourceActions(),
+                                    const SizedBox(height: 30),
+                                    const SizedBox(height: 80, width: double.infinity, child: LoadingSkeleton(layout: SkeletonLayout.actions)),
+                                  ] else ...[
+                                    const SizedBox(height: 28),
+                                    const DetailSkeleton(),
+                                  ],
                                 ] else if (loadError != null) ...[
                                   const SizedBox(height: 28),
                                   _detailFailure(context),
                                 ] else ...[
                                   if (novel.tags.isNotEmpty) ...[
                                     const SizedBox(height: 20),
-                                    _tags(context),
+                                    _sourceReveal(_tags(context), tags: true),
                                   ],
                                   if (_resumeChapter != null) ...[
                                     const SizedBox(height: 24),
@@ -4511,7 +4535,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                     key: const ValueKey(
                                       'detail-summary-reveal',
                                     ),
-                                    animation: _contentIntro,
+                                    animation: _savedSummary ? _intro : _contentIntro,
                                     start: .27,
                                     end: .76,
                                     placeholder: const LoadingSkeleton(
@@ -4531,7 +4555,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                   if (_autoNovelBook case final online?)
                                     Padding(
                                       padding: const EdgeInsets.only(top: 24),
-                                      child: AutoNovelDownloads(
+                                      child: _sourceReveal(AutoNovelDownloads(
                                         key: _autoNovelActionsKey,
                                         novel: novel,
                                         source: online.source,
@@ -4553,7 +4577,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                             slot: ('reader-entry', book.id),
                                           ),
                                         ),
-                                      ),
+                                      )),
                                     ),
                                   if (SourceExtensions.owns(novel.id))
                                     if (repository case OfflineNovelRepository(
@@ -4561,14 +4585,14 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                         local: final local?,
                                       ))
                                     if (extensions.sourceForBook(novel.id) case final source?)
-                                      SourceDetailActions(
+                                      _sourceReveal(SourceDetailActions(
                                         source: source, book: novel, local: local, onReviews:_openBookReviews,
                                         reduceMotion: _reduceMotion,
-                                      ),
+                                      )),
                                   if (_novalPieBook case final online?)
                                     Padding(
                                       padding: const EdgeInsets.only(top: 24),
-                                      child: SourceActionBar(
+                                      child: _sourceReveal(SourceActionBar(
                                         key:ValueKey(novel.id),
                                         community:_onlineCommunity,
                                         website:online.source.sitePage(novel.id),
@@ -4576,7 +4600,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                         onDownload:online.source.canExport(novel.id)?_openNovalPieDownload:null,
                                         onReviews:()=>_openBookReviews(_onlineCommunity!.reviews()),
                                         reduceMotion:_reduceMotion,
-                                      ),
+                                      )),
                                     ),
                                   if (!isLocalBook(novel.id) &&
                                       !SourceExtensions.owns(novel.id) &&
@@ -4932,6 +4956,37 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     }
     return null;
   }
+
+  Widget _pendingSourceActions() {
+    final api = state.contains(novel.id) ? _onlineCommunity : null;
+    final saved = api?.hasFavorite == true ? api?.snapshot?.value : null;
+    return SizedBox(
+      height: 42,
+      child: Row(children: [
+        if (saved != null) ...[
+          BookSourceAction(
+            icon: saved.isEmpty ? CupertinoIcons.bookmark : CupertinoIcons.bookmark_fill,
+            label: saved.isEmpty ? '官网收藏' : api!.grouped ? '管理官网收藏' : '取消官网收藏',
+            onPressed: null,
+          ),
+          const SizedBox(width: 10),
+        ],
+        const Expanded(child: SizedBox.expand(
+          child: LoadingSkeleton(layout: SkeletonLayout.detailActions),
+        )),
+      ]),
+    );
+  }
+
+  late final bool _savedSummary = state.contains(novel.id) && novel.summary.trim().isNotEmpty;
+  late final bool _savedTags = state.contains(novel.id) && novel.tags.isNotEmpty;
+  Widget _sourceReveal(Widget child, {bool tags = false}) => RevealFromTop(
+    animation: tags && _savedTags ? _intro : _contentIntro,
+    start: tags ? .16 : .34,
+    end: tags ? .62 : .86,
+    placeholder: LoadingSkeleton(layout: tags ? SkeletonLayout.detailTags : SkeletonLayout.detailActions),
+    child: child,
+  );
 
   Widget _tags(BuildContext context) => Wrap(
     key: const ValueKey('detail-book-tags'),
