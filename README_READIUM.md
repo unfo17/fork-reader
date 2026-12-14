@@ -14,10 +14,14 @@ Android 正式版使用 Readium Kotlin Toolkit 3.4.0。EPUB 由 Readium Navigato
 
 在 Android 版打开「我的 → 设置 → 数据与存储 → 云同步」。首次连接会双向合并，请先备份重要数据。每个 GitHub 账号使用本人名下的 `Reading-Sync` 私有仓库。
 
-- **登录 GitHub**。从 1.0.2 Preview 3 起，点击「登录 GitHub」会自动复制一次性验证码并打开 GitHub。粘贴验证码，确认授权后返回 Reading。输入同步密码后，应用会自动创建或使用个人私有仓库。GitHub 签发的短期令牌会在同步前按需续期。此方式申请 `repo` 权限，包含其他私有仓库的读写权限。
-- **只授权同步仓库**。先在 GitHub 新建 `Reading-Sync` 私有仓库并初始化 README。创建细粒度个人访问令牌，仅选择这个仓库，授予 Contents 读写权限，在「高级选项」内填写。不要把令牌发到聊天、Issue 或代码仓库。
-- **自行构建**。维护者可[注册 GitHub OAuth 应用](https://github.com/settings/applications/new)并勾选 Enable Device Flow，构建时传入 `--dart-define=READING_GITHUB_CLIENT_ID=公开的应用ID`。不要在应用或仓库中存放 Client Secret。旧版和未内置 ID 的构建仍支持手动填写 Client ID。
-- **同步密码**。每台设备使用相同的独立密码，在本机加密后上传。请自行保管，无法通过 GitHub 找回。断开连接会清除本机保存的授权和加密密钥，保留已导入的书架数据和私有仓库。如需撤销授权，请同时在 GitHub 设置中撤销令牌或应用权限。
+从 1.0.2 Preview 9 起，云同步使用 GitHub App。旧版用户需重新登录，可继续使用原仓库和同步密码。请在 [GitHub 授权设置](https://github.com/settings/applications)撤销之前的 OAuth App 授权，使用过个人访问令牌的用户也可以在 GitHub 删除旧令牌。
+
+1. 点击「登录 GitHub」，粘贴 Reading 复制的一次性验证码，确认应用与账号后返回 Reading。
+2. 首次使用可从「创建私有仓库」进入 GitHub，在个人账号下新建名为 `Reading-Sync` 的 **Private** 仓库并添加 README。已有仓库可跳过这一步。
+3. 点击「安装或配置 GitHub App」，选择个人账号与 **Only select repositories**，只勾选 `Reading-Sync`。回到 Reading 后会检查权限。换设备时如果已安装并通过检查，直接输入同步密码即可。
+4. 每台设备使用同一个至少 10 位的独立同步密码。Reading 在本机派生密钥，GitHub 无法找回密码。断开连接会清除本机保存的授权和密钥，保留已导入的数据和私有仓库。可在 [GitHub App 设置](https://github.com/settings/installations)卸载应用。
+
+自行构建时，维护者可[注册公开 GitHub App](https://github.com/settings/apps/new)，启用 Device Flow 和用户令牌过期，关闭 Webhook，仓库权限仅开启 Contents 读写并保留默认的 Metadata 只读。构建参数为 `--dart-define=READING_GITHUB_APP_SLUG=应用路径名` 和 `--dart-define=READING_GITHUB_APP_OWNER=发布者数字ID`。客户端通过 GitHub 核对发布者并获取公开 Client ID，使用设备码授权和短期用户令牌，按需续期。无需在 APK 放置私钥或 Client Secret。
 
 从 1.0.2 Preview 7 起，启用自动同步后，连续编辑会合并，停止操作约 10 秒后同步。持续编辑最多等待 90 秒，退到后台时尝试立即提交待同步的操作。应用启动和回到前台时会检查其他设备的变化，空闲时不再每 5 分钟轮询。
 

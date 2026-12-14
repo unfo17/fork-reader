@@ -419,20 +419,25 @@ object ReadiumReader :
         if (handle != null && (rangeView !== view || !x.isFinite() || !y.isFinite())) return null
         val px = (x * density + rootPosition[0] - viewPosition[0]) / view.width
         val py = (y * density + rootPosition[1] - viewPosition[1]) / view.height
-        val raw = kotlinx.coroutines.suspendCancellableCoroutine<String?> { continuation ->
-            view.evaluateJavascript("""
-                (function(){
+        // Keep the resolver on the active highlight. Drag samples send only
+        // coordinates, and removing the range also releases the resolver.
+        val script = if (handle != null) {
+            "window.CSS?.highlights?.get('reading-range')?.readingMove?.(true,${handle == "start"},$px,$py)"
+        } else {
+            """
+                (function resolve(moving, start, px, py) {
                     const selection = window.getSelection();
-                    const moving = ${handle != null}, start = ${handle == "start"};
                     const key = 'reading-range';
                     let text, range;
                     if (moving) {
                         const saved = CSS.highlights.get(key)?.values().next().value;
                         if (!saved || !saved.startContainer.isConnected) return null;
                         const hit = document.caretRangeFromPoint(
-                            Math.max(0, Math.min(innerWidth-1, $px * innerWidth)),
-                            Math.max(0, Math.min(innerHeight-1, $py * innerHeight)));
+                            Math.max(0, Math.min(innerWidth-1, px * innerWidth)),
+                            Math.max(0, Math.min(innerHeight-1, py * innerHeight)));
                         if (!hit || hit.startContainer.nodeType !== 3) return null;
+                        if (hit.startContainer === (start ? saved.startContainer : saved.endContainer) &&
+                            hit.startOffset === (start ? saved.startOffset : saved.endOffset)) return null;
                         range = saved.cloneRange();
                         if (start) range.setStart(hit.startContainer, hit.startOffset);
                         else range.setEnd(hit.startContainer, hit.startOffset);
@@ -468,24 +473,30 @@ object ReadiumReader :
                     let custom = false;
                     if (window.Highlight && window.CSS?.highlights && document.caretRangeFromPoint) {
                         try {
-                            CSS.highlights.set(key, new Highlight(range));
-                            custom = true;
+                            const mark = new Highlight(range);
+                            mark.readingMove = resolve;
+                            if (mark.readingMove === resolve) {
+                                CSS.highlights.set(key, mark);
+                                custom = true;
+                            }
                         } catch (_) {}
                     }
                     return {text, x, y, custom, rtl, width: right-x, height: bottom-y, viewport: innerWidth,
                         startX: rtl ? first.right : first.left, startY: first.bottom, startH: first.height,
                         endX: rtl ? last.left : last.right, endY: last.bottom, endH: last.height};
-                })()
-            """.trimIndent()) { value ->
+                })(false, false, 0, 0)
+            """.trimIndent()
+        }
+        val raw = kotlinx.coroutines.suspendCancellableCoroutine<String?> { continuation ->
+            view.evaluateJavascript(script) { value ->
                 if (continuation.isActive) continuation.resumeWith(Result.success(value))
             }
         } ?: return null
-        if (appVisibleWebView() !== view || raw == "null") return null
+        if (raw == "null" || generation != rangeGeneration || appVisibleWebView() !== view) return null
         val value = JSONObject(raw)
         val text = Locator.Text.fromJSON(value.optJSONObject("text"))
         val viewport = value.optDouble("viewport")
         if (!viewport.isFinite() || viewport <= 0 || text.highlight.isNullOrBlank()) return null
-        if (generation != rangeGeneration) return null
         if (value.optBoolean("custom") && handle == null) {
             rangeView = view
             // Chromium keeps its popup handles alive after ActionMode.finish().

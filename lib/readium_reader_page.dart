@@ -59,7 +59,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
       if (owner == null || owner._disposed) return;
       switch (call.method) {
         case 'selectionStarted':
-          owner._selecting = true;
+          owner._resetSelection(active: true);
           owner.selectedLocator = null;
           owner.onSelectionEnd();
           owner.turns.setSelectionActive(true);
@@ -70,7 +70,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
             owner._selected(call.arguments as Map);
           }
         case 'selectionEnded':
-          owner._selecting = false;
+          owner._resetSelection(active: false);
           owner.turns.setSelectionActive(false);
           owner.onSelectionEnd();
         case 'pageContact':
@@ -122,9 +122,15 @@ class ReadiumReaderBridge extends ChangeNotifier {
   final VoidCallback onSelectionEnd;
   final _viewKey = GlobalKey();
   bool _selecting = false;
-  Future<void> clearSelection() async {
-    _selecting = false;
+  int _selectionEpoch = 0;
+  void _resetSelection({required bool active}) {
+    _selectionEpoch++;
+    _selecting = active;
     _pendingHandle = null;
+  }
+
+  Future<void> clearSelection() async {
+    _resetSelection(active: false);
     if (Platform.isAndroid && _owner == this)
       await native.invokeMethod<void>('clearSelection');
   }
@@ -169,16 +175,22 @@ class ReadiumReaderBridge extends ChangeNotifier {
       while (_pendingHandle != null && _selecting && !_disposed && _owner == this) {
         final next = _pendingHandle!;
         _pendingHandle = null;
-        final snapshot = await native.invokeMapMethod<String, dynamic>('moveSelection', {
-          'start': next.start, 'x': next.point.dx, 'y': next.point.dy,
-        });
-        if (snapshot != null && _selecting && !_disposed && _owner == this) {
-          _selected(snapshot);
+        final epoch = _selectionEpoch;
+        try {
+          final snapshot = await native.invokeMapMethod<String, dynamic>('moveSelection', {
+            'start': next.start, 'x': next.point.dx, 'y': next.point.dy,
+          });
+          if (snapshot != null && epoch == _selectionEpoch && _selecting &&
+              !_disposed && _owner == this) {
+            _selected(snapshot);
+          }
+        } on PlatformException {
+          // A failed request on the previous page must not clear a new range.
+          if (epoch == _selectionEpoch && !_disposed && _owner == this) {
+            await clearSelection();
+          }
         }
       }
-    } on PlatformException {
-      // A resource may have closed while the handle was moving.
-      if (!_disposed && _owner == this) await clearSelection();
     } finally {
       _movingHandle = false;
     }

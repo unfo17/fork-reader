@@ -7,58 +7,99 @@ import 'package:path_provider/path_provider.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 
-/// Only stored in the device vault. Manual tokens and older vault entries
-/// have no refresh metadata.
+/// The slug is public. Resolve it only under the publisher's numeric GitHub
+/// account so renaming an account cannot redirect login to another publisher.
+abstract final class ReadingGithubApp {
+  static const slug = String.fromEnvironment(
+    'READING_GITHUB_APP_SLUG',
+    defaultValue: 'reading-sync-by-unfo17',
+  );
+  static const ownerId = int.fromEnvironment(
+    'READING_GITHUB_APP_OWNER',
+    defaultValue: 61056271,
+  );
+  static Uri get installation =>
+      Uri.https('github.com', '/apps/$slug/installations/new');
+
+  static Future<String> clientId() async {
+    final app = await GithubSyncStore._request(
+      Uri.https('api.github.com', '/apps/$slug'),
+      optional: true,
+    );
+    if (app['missing'] == true) {
+      throw const FormatException('GitHub App 暂不可用，请稍后再试');
+    }
+    final id = app['client_id'];
+    if (app['owner']?['id'] != ownerId ||
+        app['slug'] != slug ||
+        id is! String ||
+        id.isEmpty ||
+        app['permissions']?['contents'] != 'write') {
+      throw const FormatException('无法确认 GitHub App 的发布者或仓库权限');
+    }
+    return id;
+  }
+}
+
+/// GitHub App user access token and rotating refresh token, kept in the vault.
 class GithubSession {
   const GithubSession(
     this.token, {
-    this.clientId,
-    this.refreshToken,
-    this.expiresAt,
+    required this.clientId,
+    required this.refreshToken,
+    required this.expiresAt,
   });
-  final String token;
-  final String? clientId, refreshToken;
-  final int? expiresAt;
+  final String token, clientId, refreshToken;
+  final int expiresAt;
 
-  factory GithubSession.fromVault(Map value) => GithubSession(
-    value['token'] as String,
-    clientId: value['clientId'] as String?,
-    refreshToken: value['refreshToken'] as String?,
-    expiresAt: value['expiresAt'] as int?,
-  );
+  factory GithubSession.fromVault(Map value) {
+    if (value['githubApp'] != ReadingGithubApp.slug ||
+        value['publisher'] != ReadingGithubApp.ownerId ||
+        value['clientId'] is! String ||
+        value['refreshToken'] is! String ||
+        value['expiresAt'] is! int ||
+        value['token'] is! String) {
+      throw const FormatException('云同步已改用 GitHub App，请重新登录');
+    }
+    return GithubSession(
+      value['token'],
+      clientId: value['clientId'],
+      refreshToken: value['refreshToken'],
+      expiresAt: value['expiresAt'],
+    );
+  }
 
   Map<String, Object> toVault() => {
+    'githubApp': ReadingGithubApp.slug,
+    'publisher': ReadingGithubApp.ownerId,
     'token': token,
-    'clientId': ?clientId,
-    'refreshToken': ?refreshToken,
-    'expiresAt': ?expiresAt,
+    'clientId': clientId,
+    'refreshToken': refreshToken,
+    'expiresAt': expiresAt,
   };
 
   factory GithubSession._grant(String id, Map result) {
     final access = result['access_token'];
-    if (access is! String || access.isEmpty) {
-      throw const FormatException('GitHub 授权已失效，请断开连接后重新登录');
+    final refresh = result['refresh_token'];
+    final seconds = result['expires_in'];
+    if (access is! String ||
+        access.isEmpty ||
+        refresh is! String ||
+        refresh.isEmpty ||
+        seconds is! int ||
+        seconds <= 0) {
+      throw const FormatException('GitHub App 授权无效或已过期，请重新登录');
     }
-    final seconds = result['expires_in'] as int?;
     return GithubSession(
       access,
       clientId: id,
-      refreshToken: result['refresh_token'] as String?,
-      expiresAt: seconds == null
-          ? null
-          : DateTime.now().millisecondsSinceEpoch + seconds * 1000,
+      refreshToken: refresh,
+      expiresAt: DateTime.now().millisecondsSinceEpoch + seconds * 1000,
     );
   }
 
   Future<GithubSession> renewIfNeeded() async {
-    final expiry = expiresAt;
-    if (expiry == null ||
-        expiry > DateTime.now().millisecondsSinceEpoch + 60000) {
-      return this;
-    }
-    if (clientId == null || refreshToken == null) {
-      throw const FormatException('GitHub 授权已过期，请断开连接后重新登录');
-    }
+    if (expiresAt > DateTime.now().millisecondsSinceEpoch + 60000) return this;
     final result = await GithubSyncStore._request(
       Uri.https('github.com', '/login/oauth/access_token'),
       method: 'POST',
@@ -68,7 +109,7 @@ class GithubSession {
         'refresh_token': refreshToken,
       },
     );
-    return GithubSession._grant(clientId!, result);
+    return GithubSession._grant(clientId, result);
   }
 }
 
@@ -100,6 +141,9 @@ class GithubSyncStore {
         req.write(jsonEncode(body));
       }
       final res = await req.close().timeout(const Duration(seconds: 30));
+      if (res.statusCode == 401) {
+        throw const FormatException('GitHub App 授权已失效，请重新登录');
+      }
       if (res.statusCode == 404 && optional) return {'missing': true};
       if (res.statusCode == 409 || (res.statusCode == 422 && method == 'PUT')) {
         throw const SyncConflict();
@@ -132,10 +176,10 @@ class GithubSyncStore {
     final code = await _request(
       Uri.https('github.com', '/login/device/code'),
       method: 'POST',
-      body: {'client_id': clientId, 'scope': 'repo'},
+      body: {'client_id': clientId, 'scope': 'offline_access'},
     );
     if (code['user_code'] is! String || code['device_code'] is! String) {
-      throw const FormatException('请检查 Client ID 并启用 Device Flow');
+      throw const FormatException('GitHub App 暂时无法提供设备验证码');
     }
     if (!active()) throw const FormatException('已取消登录');
     var interval = code['interval'] as int? ?? 5;
@@ -202,25 +246,64 @@ class GithubSyncStore {
     optional: optional,
   );
 
-  Future<Map> verify({bool create = false}) async {
+  /// Validate the installation before reading or writing any repository data.
+  /// GitHub returns installations of this app across the user's organizations.
+  Future<Map> verify() async {
     final user = await api('/user');
-    final login = user['login'] as String;
-    var info = await api('/repos/$login/$repo', optional: true);
-    if (info['missing'] == true && create) {
-      info = await api(
-        '/user/repos',
-        method: 'POST',
-        body: {'name': repo, 'private': true, 'auto_init': true},
-      );
+    final uid = user['id'];
+    if (uid is! int || user['login'] is! String) {
+      throw const FormatException('无法识别 GitHub 账号');
     }
-    if (info['private'] != true ||
-        info['owner']?['id'] != user['id'] ||
-        info['permissions']?['push'] == false) {
-      throw const FormatException(
-        '请确认本人名下存在可写的 Reading-Sync 私有仓库，且授权包含 Contents 读写权限',
+    int page = 1;
+    while (true) {
+      final result = await _request(
+        Uri.https('api.github.com', '/user/installations', {
+          'per_page': '100',
+          'page': '$page',
+        }),
+        token: token,
       );
+      final installations = result['installations'] as List;
+      for (final app in installations) {
+        if (app['account']?['id'] != uid ||
+            app['app_slug'] != ReadingGithubApp.slug) {
+          continue;
+        }
+        if (app['suspended_at'] != null ||
+            app['permissions']?['contents'] != 'write') {
+          throw const FormatException('请在 GitHub 启用 Reading 的安装并允许读写仓库内容');
+        }
+        if (app['repository_selection'] != 'selected') {
+          throw const FormatException(
+            '请在 GitHub 选择 Only select repositories，仅授权 Reading-Sync',
+          );
+        }
+        final installation = app['id'] as int;
+        final allowed = await api(
+          '/user/installations/$installation/repositories',
+        );
+        final repositories = allowed['repositories'] as List;
+        if (allowed['total_count'] != 1 || repositories.length != 1) {
+          throw const FormatException('请仅授权本人名下的 Reading-Sync 仓库');
+        }
+        final info = repositories.single;
+        if (info['name'] != repo ||
+            info['private'] != true ||
+            info['owner']?['id'] != uid ||
+            info['archived'] == true ||
+            info['disabled'] == true ||
+            info['permissions']?['push'] != true) {
+          throw const FormatException('请确认 Reading-Sync 为本人名下可写的私有仓库');
+        }
+        return user;
+      }
+      if (installations.isEmpty ||
+          page * 100 >= (result['total_count'] as int)) {
+        break;
+      }
+      page++;
     }
-    return user;
+    throw const FormatException('请先在个人账号安装 GitHub App，授权 Reading-Sync 后重新检查');
   }
 
   Future<String> putCoverPack(

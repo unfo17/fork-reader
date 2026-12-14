@@ -14,15 +14,11 @@ class GithubSyncPage extends StatefulWidget {
   State<GithubSyncPage> createState() => _GithubSyncPageState();
 }
 
-class _GithubSyncPageState extends State<GithubSyncPage> {
-  final client = TextEditingController(),
-      token = TextEditingController(),
-      password = TextEditingController();
-  // Only the public OAuth application identifier belongs in the APK.
-  static const projectClientId = String.fromEnvironment(
-    'READING_GITHUB_CLIENT_ID',
-    defaultValue: 'Ov23liLmzk9mQ4XhJ2fN',
-  );
+class _GithubSyncPageState extends State<GithubSyncPage>
+    with WidgetsBindingObserver {
+  final password = TextEditingController();
+  String? verifiedLogin;
+  bool checking = false, recheckOnResume = false;
   bool authorizing = false;
   GithubSession? authorizedSession;
   String? code, error;
@@ -31,15 +27,21 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
   @override
   void initState() {
     super.initState();
-    client.text =
-        sync.lan.preferences.getString('githubReading.clientId') ?? '';
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && recheckOnResume) {
+      recheckOnResume = false;
+      checkInstallation();
+    }
   }
 
   @override
   void dispose() {
     ticket++;
-    client.dispose();
-    token.dispose();
+    WidgetsBinding.instance.removeObserver(this);
     password.dispose();
     super.dispose();
   }
@@ -51,7 +53,8 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
       authorizedSession = null;
       code = error = null;
       password.clear();
-      token.clear();
+      verifiedLogin = null;
+      checking = recheckOnResume = false;
     });
   }
 
@@ -76,22 +79,20 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
     }
   }
 
-  Future<void> signIn({bool custom = false}) async {
+  Future<void> signIn() async {
     if (authorizing || sync.busy) return;
-    final id = custom ? client.text.trim() : projectClientId;
-    if (id.isEmpty) {
-      setState(() => error = '请输入自定义应用的 Client ID');
-      return;
-    }
     final generation = ++ticket;
     bool active() => mounted && generation == ticket;
     setState(() {
       error = null;
       authorizing = true;
-      token.clear();
+      verifiedLogin = null;
+      checking = recheckOnResume = false;
       password.clear();
     });
     try {
+      final id = await ReadingGithubApp.clientId();
+      if (!active()) return;
       final value = await GithubSyncStore.authorize(
         id,
         (v) async {
@@ -105,14 +106,12 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
         },
       );
       if (!active()) return;
-      if (custom) {
-        await sync.lan.preferences.setString('githubReading.clientId', id);
-      }
-      if (!active()) return;
       setState(() {
         authorizedSession = value;
-        error = null;
+        authorizing = false;
+        code = error = null;
       });
+      await checkInstallation();
     } catch (e) {
       if (active()) {
         setState(
@@ -131,25 +130,57 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
     }
   }
 
+  Future<void> openSetup(Uri uri, {bool check = false}) async {
+    recheckOnResume = check;
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // Also support phones with no browser configured.
+    }
+    if (!mounted) return;
+    recheckOnResume = false;
+    setState(() => error = '请在浏览器打开 $uri');
+  }
+
+  Future<void> checkInstallation() async {
+    final session = authorizedSession;
+    if (checking || session == null || sync.busy) return;
+    final generation = ticket;
+    setState(() {
+      checking = true;
+      error = null;
+    });
+    try {
+      final current = await session.renewIfNeeded();
+      if (!mounted || generation != ticket) return;
+      authorizedSession = current;
+      final user = await GithubSyncStore(current.token).verify();
+      if (mounted && generation == ticket) verifiedLogin = user['login'];
+    } catch (e) {
+      if (mounted && generation == ticket) {
+        error = e is FormatException ? e.message : '无法检查仓库，请检查网络后重试';
+      }
+    } finally {
+      if (mounted && generation == ticket) setState(() => checking = false);
+    }
+  }
+
   Future<void> connect() async {
-    if (sync.busy) return;
-    final session = authorizedSession ?? GithubSession(token.text.trim());
-    if (session.token.isEmpty || password.text.length < 10) {
-      setState(
-        () => error = session.token.isEmpty ? '请填写仓库令牌' : '同步密码至少需要 10 位',
-      );
+    final session = authorizedSession;
+    if (sync.busy || session == null || verifiedLogin == null) return;
+    if (password.text.length < 10) {
+      setState(() => error = '同步密码至少需要 10 位');
       return;
     }
     setState(() => error = null);
-    await sync.connect(
-      session,
-      password.text,
-      create: authorizedSession != null,
-    );
-    if (mounted && sync.login != null) cancel();
+    await sync.connect(session, password.text);
+    if (!mounted) return;
+    if (sync.login != null) {
+      cancel();
+    } else {
+      setState(() => error = sync.message);
+    }
   }
-
-  bool advanced = projectClientId.isEmpty;
 
   Widget hint(String text) => AppText(
     text,
@@ -172,21 +203,15 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
     ),
   );
 
-  Widget field(
-    TextEditingController controller,
-    String label, {
-    bool secret = true,
-  }) => TextField(
-    controller: controller,
-    enabled: !sync.busy,
-    obscureText: secret,
-    enableSuggestions: false,
-    autocorrect: false,
-    decoration: InputDecoration(labelText: label),
-  );
-
   List<Widget> get passwordForm => [
-    field(password, '同步密码（至少 10 位）'),
+    TextField(
+      controller: password,
+      enabled: !sync.busy,
+      obscureText: true,
+      enableSuggestions: false,
+      autocorrect: false,
+      decoration: const InputDecoration(labelText: '同步密码（至少 10 位）'),
+    ),
     hint(
       '请设置独立的同步密码。Reading 在本机用它生成密钥，加密后再上传。换设备需用同一密码解密，GitHub 无法帮你找回。首次同步会合并两端数据。',
     ),
@@ -198,38 +223,28 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
     ),
   ];
 
-  Widget get manualLogin => panel([
-    field(client, '自定义 Client ID（需启用 Device Flow）', secret: false),
+  List<Widget> get installationForm => [
+    hint('首次使用请在个人账号创建 Reading-Sync 私有仓库，勾选添加 README。已有仓库可直接安装。'),
     GlassTextButton(
-      onPressed: sync.busy ? null : () => signIn(custom: true),
-      child: const AppText('使用自定义应用登录'),
+      onPressed: () => openSetup(
+        Uri.https('github.com', '/new', {
+          'name': GithubSyncStore.repo,
+          'visibility': 'private',
+        }),
+      ),
+      child: const AppText('创建私有仓库'),
     ),
-    const ArchiveSection(title: '个人仓库令牌', code: 'GITHUB / TOKEN'),
-    hint('先创建 Reading-Sync 私有仓库并初始化 README，再生成仅授权此仓库、Contents 可读写的细粒度令牌。'),
-    Wrap(
-      spacing: 10,
-      children: [
-        GlassTextButton(
-          compact: true,
-          onPressed: () => launchUrl(
-            Uri.parse(
-              'https://github.com/new?name=Reading-Sync&visibility=private',
-            ),
-          ),
-          child: const AppText('创建仓库'),
-        ),
-        GlassTextButton(
-          compact: true,
-          onPressed: () => launchUrl(
-            Uri.parse('https://github.com/settings/personal-access-tokens/new'),
-          ),
-          child: const AppText('配置令牌'),
-        ),
-      ],
+    hint('安装时选择 Only select repositories，仅勾选 Reading-Sync。已经安装的账号可以调整授权。'),
+    GlassPillButton(
+      icon: CupertinoIcons.lock_shield,
+      label: '安装或配置 GitHub App',
+      onPressed: () => openSetup(ReadingGithubApp.installation, check: true),
     ),
-    field(token, '仓库令牌'),
-    ...passwordForm,
-  ]);
+    GlassTextButton(
+      onPressed: checkInstallation,
+      child: const AppText('重新检查授权'),
+    ),
+  ];
 
   List<Widget> get accountControls {
     if (sync.login != null)
@@ -283,27 +298,28 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
           hint('正在获取 GitHub 验证码…'),
         GlassTextButton(onPressed: cancel, child: const AppText('取消登录')),
       ];
-    if (authorizedSession != null)
+    if (authorizedSession != null) {
       return [
-        hint('GitHub 已授权。连接时将自动创建或使用你的 Reading-Sync 私有仓库。'),
-        ...passwordForm,
+        if (checking)
+          hint('正在检查 GitHub App 和仓库权限…')
+        else if (verifiedLogin != null) ...[
+          hint('已确认 $verifiedLogin / Reading-Sync 私有仓库。'),
+          ...passwordForm,
+        ] else
+          ...installationForm,
         GlassTextButton(
           onPressed: sync.busy ? null : cancel,
           child: const AppText('返回登录'),
         ),
       ];
+    }
     return [
-      if (projectClientId.isNotEmpty) ...[
-        hint(
-          '登录时会复制一次性验证码并打开 GitHub。授权范围包含其他私有仓库的读写权限（repo）。仅授权同步仓库可在高级选项中使用令牌。',
-        ),
-        GlassPillButton(
-          icon: CupertinoIcons.person_crop_circle,
-          label: '登录 GitHub',
-          onPressed: sync.busy ? null : () => signIn(),
-        ),
-      ] else
-        hint('当前构建未配置 GitHub 登录，请使用自定义应用或仓库令牌。'),
+      hint('通过 GitHub App 同步。仅授权个人私有仓库 Reading-Sync。登录时将复制一次性验证码并打开 GitHub。'),
+      GlassPillButton(
+        icon: CupertinoIcons.person_crop_circle,
+        label: '登录 GitHub',
+        onPressed: sync.busy ? null : signIn,
+      ),
     ];
   }
 
@@ -314,9 +330,11 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
     child: ListenableBuilder(
       listenable: sync,
       builder: (context, _) {
-        final showAdvanced =
-            sync.login == null && !authorizing && authorizedSession == null;
-        final feedback = error ?? sync.message;
+        final feedback =
+            error ??
+            (!sync.busy && (authorizing || authorizedSession != null)
+                ? null
+                : sync.message);
         return SingleChildScrollView(
           padding: featurePadding(context),
           child: Column(
@@ -341,43 +359,8 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
                   ],
                 ),
                 ...accountControls,
-                if (feedback != null && !(showAdvanced && advanced))
-                  hint(feedback),
+                if (feedback != null) hint(feedback),
               ]),
-              if (showAdvanced) ...[
-                const SizedBox(height: 14),
-                ContentPanel(
-                  onTap: sync.busy
-                      ? null
-                      : () => setState(() => advanced = !advanced),
-                  child: Row(
-                    children: [
-                      const ArchiveIcon(
-                        CupertinoIcons.slider_horizontal_3,
-                        size: 21,
-                      ),
-                      const SizedBox(width: 12),
-                      const Expanded(
-                        child: AppText(
-                          '高级选项',
-                          style: TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      ArchiveIcon(
-                        advanced
-                            ? CupertinoIcons.chevron_up
-                            : CupertinoIcons.chevron_down,
-                        size: 14,
-                      ),
-                    ],
-                  ),
-                ),
-                if (advanced) ...[
-                  const SizedBox(height: 14),
-                  manualLogin,
-                  if (feedback != null) hint(feedback),
-                ],
-              ],
               const SizedBox(height: 26),
               const ArchiveSection(title: '同步范围', code: 'SYNC / DATA'),
               const SizedBox(height: 14),

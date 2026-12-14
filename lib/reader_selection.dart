@@ -558,7 +558,25 @@ class ReaderSelectionOverlay extends StatefulWidget {
 class _ReaderSelectionOverlayState extends State<ReaderSelectionOverlay> {
   final _info = ValueNotifier(MagnifierInfo.empty);
   int? _pointer;
+  bool _movingStart = false;
   Offset _offset = Offset.zero;
+
+  @override
+  void didUpdateWidget(ReaderSelectionOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final handles = widget.handles;
+    if (handles == null) _pointer = null;
+    if (_pointer == null || handles == null) return;
+    final info = _info.value;
+    final caret = _movingStart ? handles.start : handles.end;
+    if (caret.center.dy == info.caretRect.center.dy) return;
+    _info.value = MagnifierInfo(
+      globalGesturePosition: info.globalGesturePosition,
+      caretRect: caret,
+      fieldBounds: info.fieldBounds,
+      currentLineBoundaries: info.currentLineBoundaries,
+    );
+  }
 
   @override
   void dispose() {
@@ -585,22 +603,37 @@ class _ReaderSelectionOverlayState extends State<ReaderSelectionOverlay> {
       final point = Offset(target.dx.clamp(0.0, size.width), target.dy.clamp(0.0, size.height));
       _info.value = MagnifierInfo(
         globalGesturePosition: point,
-        caretRect: Rect.fromCenter(center: point, width: 1, height: caret.height),
+        // Material animates every change of caret Y. Follow the actual line
+        // for Y so finger jitter does not restart that animation each frame.
+        caretRect: caret,
         fieldBounds: Offset.zero & size,
         currentLineBoundaries: Offset.zero & size,
       );
       if (event is PointerMoveEvent) widget.onMove(start, point);
     }
-    return Positioned(
-      key: ValueKey('reader-handle-$start'),
-      left: center.dx - 22,
-      top: center.dy - 22,
-      width: 44,
-      height: 44,
+    return ValueListenableBuilder<MagnifierInfo>(
+      valueListenable: _info,
+      builder: (context, info, child) {
+        // Paint the grabbed handle immediately, even while the WebView is
+        // still resolving the text boundary. Snap to the caret on release.
+        final delta = _pointer != null && _movingStart == start
+            ? info.globalGesturePosition - caret.center
+            : Offset.zero;
+        return Positioned(
+          key: ValueKey('reader-handle-$start'),
+          left: center.dx + delta.dx - 22,
+          top: center.dy + delta.dy - 22,
+          width: 44,
+          height: 44,
+          child: child!,
+        );
+      },
       child: Listener(
         behavior: HitTestBehavior.opaque,
         onPointerDown: (event) {
           if (_pointer != null) return;
+          AppHaptics.play(context, HapticCue.selection);
+          _movingStart = start;
           _offset = caret.center - event.position;
           setState(() => _pointer = event.pointer);
           update(event);

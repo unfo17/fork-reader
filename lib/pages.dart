@@ -5931,12 +5931,18 @@ class ReaderResumeTransition extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final progress = animation.drive(CurveTween(curve: Curves.easeOutCubic));
+    // Keep the main part of the motion visible as Android brings the task forward.
+    final progress = animation.drive(CurveTween(curve: Curves.easeInOutCubic));
+    // Reveal text ahead of the movement so the first live frame after
+    // Android's task snapshot never shows empty paper.
+    final opacity = animation
+        .drive(CurveTween(curve: Curves.easeOut))
+        .drive(Tween<double>(begin: 0.18, end: 1));
     return AnimatedBuilder(
       animation: progress,
-      child: FadeTransition(opacity: progress, child: child),
+      child: FadeTransition(opacity: opacity, child: child),
       builder: (context, article) => Transform.translate(
-        offset: Offset(0, 10 * (1 - progress.value)),
+        offset: Offset(0, 48 * (1 - progress.value)),
         child: article,
       ),
     );
@@ -5972,6 +5978,12 @@ class _ReaderPageState extends State<ReaderPage>
 
   void _nativeSelected(String text, Rect bounds, ReaderRangeHandles? handles) {
     if (!mounted || text.isEmpty) return;
+    final previous = _nativeSelection.value;
+    if (previous == null) {
+      AppHaptics.play(context, HapticCue.longPress);
+    } else if (previous.text != text) {
+      AppHaptics.play(context, HapticCue.selection);
+    }
     _selection.value = true;
     _nativeSelection.value = (text: text, bounds: bounds, handles: handles);
   }
@@ -7110,7 +7122,7 @@ class _ReaderPageState extends State<ReaderPage>
     widget.state.illustrationChanges.addListener(_illustrationLayoutChanged);
     _autoScroll = createTicker(_autoTick);
     _resumeArticle = AnimationController(
-      vsync: this, value: 1, duration: const Duration(milliseconds: 340),
+      vsync: this, value: 1, duration: const Duration(milliseconds: 500),
     );
     _chapterReveal = AnimationController(
       vsync: this,

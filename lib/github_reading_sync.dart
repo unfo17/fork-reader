@@ -86,8 +86,16 @@ class GithubReadingSync extends ChangeNotifier {
     try {
       final raw = await _vault.invokeMethod<String>('read');
       if (raw != null && !closed) {
-        _credentials = jsonDecode(raw);
-        _restore();
+        final saved = jsonDecode(raw) as Map;
+        try {
+          GithubSession.fromVault(saved);
+          _credentials = saved;
+        } on FormatException catch (error) {
+          // Never replay an OAuth App token or PAT after the switch.
+          await _vault.invokeMethod<void>('write', null);
+          message = error.message;
+        }
+        if (_credentials != null) _restore();
       }
     } catch (_) {
       message = '无法恢复 GitHub 连接，请重新授权';
@@ -151,18 +159,14 @@ class GithubReadingSync extends ChangeNotifier {
     }
   }
 
-  Future<void> connect(
-    GithubSession session,
-    String password, {
-    required bool create,
-  }) async {
+  Future<void> connect(GithubSession session, String password) async {
     if (busy || login != null) return;
     busy = true;
     message = '正在校验私有仓库';
     _update();
     try {
       final store = GithubSyncStore(session.token);
-      final user = await store.verify(create: create);
+      final user = await store.verify();
       final key = await compute(deriveSyncKey, (password, user['id'] as int));
       await store.read(user['login'], SecretKey(base64Decode(key)));
       final credentials = {
