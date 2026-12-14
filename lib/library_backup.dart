@@ -42,6 +42,7 @@ final backupPreferenceKeys = <String>{
   'forcePortrait',
   'readerPreferences',
   'checkAppUpdates',
+  'appPreviewPlan',
   'appTypeface',
   'appCustomFont',
   'readerTypeface',
@@ -272,6 +273,7 @@ Map<String, Object> _validateRecords(Map<String, dynamic> input) {
         'openRecentOnLaunch' ||
         'combinedShelf' ||
         'checkAppUpdates' => value is bool,
+        'appPreviewPlan' => const ['joined', 'declined', 'eligible'].contains(value),
         'appLanguage' => [
           'system',
           'simplified',

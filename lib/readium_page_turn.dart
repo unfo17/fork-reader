@@ -368,6 +368,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
   ReadiumPageFrame? _returnFrame;
   ReaderPageEffect _entryEffect = ReaderPageEffect.staggered;
   bool _entryFromBottom = true;
+  bool _resuming = false;
   late bool _coverInitialEntry = widget.coverInitialEntry;
   ReadiumPageFrame? _from, _to;
   ReaderPageEffect _effect = ReaderPageEffect.none;
@@ -579,12 +580,13 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
       return;
     }
     final entryEffect = effect ?? ReaderPageEffect.staggered;
-    _returnClock.duration = widget.preferences.pageSpeed.durationFor(entryEffect);
+    _returnClock.duration = initial ? widget.preferences.pageSpeed.durationFor(entryEffect) : ReaderTurnScope.duration;
     _returnClock.value = 0;
     setState(() {
       _returnFrame = frame;
       _entryEffect = entryEffect;
       _entryFromBottom = effect == null;
+      _resuming = !initial;
       if (initial) {
         _coverInitialEntry = false;
         if (widget.preview != null) _cached ??= frame!.retain();
@@ -1663,6 +1665,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
           _returnFrame = target!.retain();
           _entryEffect = ReaderPageEffect.staggered;
           _entryFromBottom = true;
+          _resuming = false;
         });
         await _returnClock.forward(from: 0).orCancel;
         return;
@@ -1929,6 +1932,7 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
         frame, _returnClock, direction, true,
         !_entryFromBottom && widget.preferences.mode == ReaderMode.vertical,
         enterFromBottom: _entryFromBottom,
+        resuming: _resuming,
         fillPaper: true,
       ));
     }
@@ -2362,6 +2366,7 @@ class _ReadiumParagraphTurn extends CustomPainter {
     this.incoming,
     this.vertical, {
     this.enterFromBottom = false,
+    this.resuming = false,
     this.fillPaper = false,
     this.predecessor,
   }) : super(repaint: clock);
@@ -2369,7 +2374,7 @@ class _ReadiumParagraphTurn extends CustomPainter {
   final ReadiumPageFrame frame;
   final Animation<double> clock;
   final double direction;
-  final bool incoming, vertical, enterFromBottom;
+  final bool incoming, vertical, enterFromBottom, resuming;
   final bool fillPaper;
   final _ReadiumParagraphTurn? predecessor;
   Size? _size;
@@ -2407,6 +2412,12 @@ class _ReadiumParagraphTurn extends CustomPainter {
         ? [const Rect.fromLTRB(0, 0, 1, 1)]
         : frame.bands;
     Interval timingFor(int index) {
+      if (resuming) {
+        // Match ReaderTurnScope's original incoming paragraph timing.
+        final rank = bands.length < 2 ? 0.0 : index / (bands.length - 1);
+        final start = .06 + .56 * rank;
+        return Interval(start, start + .38, curve: Curves.easeOutCubic);
+      }
       final band = bands[index];
       if (!enterFromBottom && !vertical && bands.length > 1) {
         // Nearby short paragraphs still need distinct phases. Keep a spatial
@@ -2458,6 +2469,7 @@ class _ReadiumParagraphTurn extends CustomPainter {
   double _travel(Interval timing, double progress) {
     final fraction = timing.transform(progress);
     final distance = (incoming ? 1 - fraction : -fraction) * (enterFromBottom ? 1 : direction);
+    if (resuming) return (distance * 8 / _scaleY).roundToDouble();
     if (enterFromBottom) return (distance * frame.image.height / 2).roundToDouble();
     final offset = distance * frame.image.width;
     // Text and illustration textures may have different pixel densities.
@@ -2527,7 +2539,7 @@ class _ReadiumParagraphTurn extends CustomPainter {
       old.incoming != incoming ||
       old.direction != direction ||
       old.vertical != vertical ||
-      old.enterFromBottom != enterFromBottom || old.fillPaper != fillPaper ||
+      old.resuming != resuming || old.enterFromBottom != enterFromBottom || old.fillPaper != fillPaper ||
       old.predecessor != predecessor;
 }
 

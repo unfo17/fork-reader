@@ -5934,17 +5934,17 @@ class _ReaderPageState extends State<ReaderPage>
   double? _nativeSeekPreview;
   int _nativeSeekRequest = 0;
   String? _nativeText;
-  final _nativeSelection = ValueNotifier<({String text, Rect bounds})?>(null);
+  final _nativeSelection = ValueNotifier<({String text, Rect bounds, Offset start, Offset end, bool settled})?>(null);
   void _nativeSelectionEnded() {
     if (!mounted) return;
     _selection.value = false;
     _nativeSelection.value = null;
   }
 
-  void _nativeSelected(String text, Rect bounds) {
+  void _nativeSelected(String text, Rect bounds, Offset start, Offset end, bool settled) {
     if (!mounted || text.isEmpty) return;
     _selection.value = true;
-    _nativeSelection.value = (text: text, bounds: bounds);
+    _nativeSelection.value = (text: text, bounds: bounds, start: start, end: end, settled: settled);
   }
 
   String? _nativeReportedError;
@@ -11343,7 +11343,10 @@ class _ReaderPageState extends State<ReaderPage>
                 valueListenable: _nativeSelection,
                 builder: (context, selected, _) => selected == null
                     ? const SizedBox.shrink()
-                    : ReaderNativeSelectionToolbar(
+                    : ReaderSelectionOverlay(
+                        settled: selected.settled,
+                        start: selected.start,
+                        end: selected.end,
                         bounds: selected.bounds,
                         onAction: (action) => _nativeAction(action, selected.text),
                       ),

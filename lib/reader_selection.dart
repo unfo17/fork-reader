@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -532,6 +533,84 @@ Widget _selectionAction({
 );
 
 /// The same reader action buttons for a native Readium selection.
+/// WebView owns the handles, which can live in a separate Android popup.
+/// Follow the moving range endpoint instead of relying on Flutter pointer events.
+class ReaderSelectionOverlay extends StatefulWidget {
+  const ReaderSelectionOverlay({
+    super.key, required this.start, required this.end, required this.bounds, required this.settled,
+    required this.onAction,
+  });
+  final Offset start, end;
+  final bool settled;
+  final Rect bounds;
+  final ValueChanged<String> onAction;
+
+  @override
+  State<ReaderSelectionOverlay> createState() => _ReaderSelectionOverlayState();
+}
+
+class _ReaderSelectionOverlayState extends State<ReaderSelectionOverlay> {
+  Timer? _settle;
+  Offset? _point;
+
+  @override
+  void didUpdateWidget(ReaderSelectionOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.settled) {
+      _settle?.cancel();
+      _point = null;
+      return;
+    }
+    final start = (oldWidget.start - widget.start).distanceSquared;
+    final end = (oldWidget.end - widget.end).distanceSquared;
+    if (start < 1 && end < 1) return;
+    _point = start > end ? widget.start : widget.end;
+    _settle?.cancel();
+    // Some WebView builds omit the final ActionMode invalidation.
+    _settle = Timer(const Duration(milliseconds: 780), () {
+      if (mounted) setState(() => _point = null);
+    });
+  }
+
+  @override
+  void dispose() {
+    _settle?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final point = _point;
+    if (point == null) {
+      return ReaderNativeSelectionToolbar(bounds: widget.bounds, onAction: widget.onAction);
+    }
+    return IgnorePointer(child: LayoutBuilder(builder: (context, constraints) {
+      final safe = MediaQuery.viewPaddingOf(context);
+      final area = safe.deflateRect(Offset.zero & constraints.biggest);
+      if (area.width < 132 || area.height < 112) return const SizedBox.shrink();
+      final center = Offset(
+        point.dx.clamp(area.left + 66, area.right - 66),
+        (point.dy - 76 < area.top + 28 ? point.dy + 76 : point.dy - 76)
+            .clamp(area.top + 28, area.bottom - 28),
+      );
+      return Stack(children: [
+        Positioned(
+          left: center.dx - 62, top: center.dy - 24,
+          child: RawMagnifier(
+            size: const Size(124, 48),
+            magnificationScale: 1.55,
+            focalPointOffset: point - center,
+            decoration: MagnifierDecoration(
+              shape: StadiumBorder(side: BorderSide(color: Theme.of(context).colorScheme.outline)),
+              shadows: const [BoxShadow(color: Color(0x33000000), blurRadius: 6)],
+            ),
+          ),
+        ),
+      ]);
+    }));
+  }
+}
+
 class ReaderNativeSelectionToolbar extends StatelessWidget {
   const ReaderNativeSelectionToolbar({
     super.key,

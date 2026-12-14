@@ -117,7 +117,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
   final VoidCallback onUserNavigation;
   final VoidCallback onPageTurn;
   final ValueChanged<String> onAnnotation;
-  final void Function(String text, Rect bounds) onSelection;
+  final void Function(String text, Rect bounds, Offset start, Offset end, bool settled) onSelection;
   final VoidCallback onSelectionEnd;
   final _viewKey = GlobalKey();
   bool _selecting = false;
@@ -142,7 +142,16 @@ class ReadiumReaderBridge extends ChangeNotifier {
     final text = at?.text?.highlight;
     if (text == null || text.isEmpty) return;
     selectedLocator = at;
-    onSelection(text, bounds);
+    final handles = snapshot['handles'];
+    if (handles is List && handles.length == 4 &&
+        handles.every((n) => n is num && n.isFinite)) {
+      final points = handles.cast<num>();
+      onSelection(text, bounds,
+        Offset(points[0].toDouble(), points[1].toDouble()),
+        Offset(points[2].toDouble(), points[3].toDouble()), snapshot['settled'] == true);
+    } else {
+      onSelection(text, bounds, bounds.centerLeft, bounds.centerRight, true);
+    }
   }
 
   bool _previewing = false, _landing = false;

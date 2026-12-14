@@ -173,7 +173,9 @@ class _AppUpdateMonitorState extends State<AppUpdateMonitor>
       return;
     }
     final release = service.release!;
+    final invitation = service.inviting;
     final route = _AppUpdatePromptRoute(
+      invitation: invitation,
       release: release,
       canDownload: service.asset != null,
       appearance: GlassAppearance.of(overlay),
@@ -186,7 +188,7 @@ class _AppUpdateMonitorState extends State<AppUpdateMonitor>
       // Save only after actually presenting a prompt, not when a menu or a
       // background app prevented it. Dismissing outside also counts as later.
       try {
-        await service.rememberPrompt(release);
+        if (!invitation) await service.rememberPrompt(release);
       } catch (_) {
         if (mounted && overlay.mounted) {
           showNovelFeedback(overlay, '提醒偏好未保存，下次打开可能再次提示');
@@ -194,6 +196,19 @@ class _AppUpdateMonitorState extends State<AppUpdateMonitor>
       }
       final accepted = await answer;
       await route.completed;
+      if (!mounted || !navigator.mounted) return;
+      if (invitation) {
+        try {
+          await service.setPreviewPlan(
+            accepted == true,
+            declined: accepted != true,
+          );
+          if (accepted == true) await service.rememberPrompt(release);
+        } catch (_) {
+          if (overlay.mounted) showNovelFeedback(overlay, '预览版设置保存失败，请在关于页面重试');
+          return;
+        }
+      }
       if (!mounted || !navigator.mounted || accepted != true) return;
       unawaited(
         pushNovelPage<void>(
@@ -271,11 +286,12 @@ class _AppUpdatePromptRoute extends PopupRoute<bool>
   _AppUpdatePromptRoute({
     required this.release,
     required this.canDownload,
+    required this.invitation,
     required this.appearance,
     required this.reduceMotion,
   });
   final AppRelease release;
-  final bool canDownload;
+  final bool canDownload, invitation;
   final GlassAppearance appearance;
   final bool reduceMotion;
 
@@ -290,7 +306,7 @@ class _AppUpdatePromptRoute extends PopupRoute<bool>
   @override
   Color get barrierColor => Colors.black.withValues(alpha: .16);
   @override
-  String get barrierLabel => '稍后提醒';
+  String get barrierLabel => invitation ? '不加入' : '稍后提醒';
 
   @override
   Widget buildPage(
@@ -318,7 +334,9 @@ class _AppUpdatePromptRoute extends PopupRoute<bool>
                   key: const ValueKey('app-update-prompt'),
                   child: Semantics(
                     namesRoute: true,
-                    label: '发现新版本 ${release.version.name}',
+                    label: invitation
+                        ? '加入预览版计划？'
+                        : '发现新版本 ${release.version.name}',
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -335,9 +353,9 @@ class _AppUpdatePromptRoute extends PopupRoute<bool>
                                   ambient: true,
                                 ),
                                 const SizedBox(height: 16),
-                                const AppText(
-                                  '发现新版本',
-                                  style: TextStyle(
+                                AppText(
+                                  invitation ? '加入预览版计划？' : '发现新版本',
+                                  style: const TextStyle(
                                     fontSize: 22,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -352,6 +370,12 @@ class _AppUpdatePromptRoute extends PopupRoute<bool>
                                   ),
                                 ),
                                 const SizedBox(height: 20),
+                                if (invitation) ...[
+                                  const AppText(
+                                    '预览版可提前体验新功能，也可能存在问题。加入后将接收预览版和正式版更新。拒绝后仅提醒正式版，可在「关于」中重新加入。',
+                                  ),
+                                  const SizedBox(height: 16),
+                                ],
                                 ReleaseNotes(
                                   release.notes.trim().isEmpty
                                       ? '新版本已准备好，可以下载更新。'
@@ -359,16 +383,17 @@ class _AppUpdatePromptRoute extends PopupRoute<bool>
                                   baseUri: release.page,
                                 ),
                                 const SizedBox(height: 8),
-                                AppText(
-                                  '选择稍后提醒，24 小时内不再提示此版本。',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    height: 1.5,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onSurfaceVariant,
+                                if (!invitation)
+                                  AppText(
+                                    '选择稍后提醒，24 小时内不再提示此版本。',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      height: 1.5,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                                    ),
                                   ),
-                                ),
                               ],
                             ),
                           ),
@@ -380,13 +405,17 @@ class _AppUpdatePromptRoute extends PopupRoute<bool>
                               final later = GlassTextButton(
                                 key: const ValueKey('postpone-app-update'),
                                 onPressed: () => Navigator.pop(context, false),
-                                child: const AppText('稍后提醒'),
+                                child: AppText(invitation ? '不加入' : '稍后提醒'),
                               );
                               final update = GlassTextButton(
                                 key: const ValueKey('confirm-app-update'),
                                 onPressed: () => Navigator.pop(context, true),
                                 child: AppText(
-                                  canDownload ? '立即更新' : '查看更新',
+                                  invitation
+                                      ? '加入并下载'
+                                      : canDownload
+                                      ? '立即更新'
+                                      : '查看更新',
                                   style: const TextStyle(
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -520,6 +549,54 @@ class AppUpdatePage extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 12),
+                      if (service.supportsPreview) ...[
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: AppText(
+                                '加入预览版计划',
+                                style: TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            AppControls.toggle(
+                              context,
+                              key: const ValueKey('preview-update-plan'),
+                              value: service.previewEnabled,
+                              onChanged: service.busy
+                                  ? null
+                                  : (enabled) async {
+                                      try {
+                                        await service.setPreviewPlan(enabled);
+                                        if (enabled) await service.check();
+                                      } catch (_) {
+                                        if (context.mounted)
+                                          showNovelFeedback(
+                                            context,
+                                            '设置保存失败，请重试',
+                                          );
+                                      }
+                                    },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        AppText(
+                          service.previewEnabled
+                              ? '同时接收正式版和预览版。退出后，下次有新预览版时会再邀请一次。'
+                              : service.canInvite
+                              ? '默认接收正式版。自动检查时可收到一次预览版邀请。'
+                              : '仅接收正式版更新。打开再关闭此选项可重新接收一次邀请。',
+                          style: TextStyle(
+                            fontSize: 13,
+                            height: 1.5,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
                       GlassTextButton(
                         key: const ValueKey('check-app-update'),
                         onPressed: service.busy ? null : () => service.check(),
@@ -581,7 +658,9 @@ class AppUpdatePage extends StatelessWidget {
                           baseUri: service.release!.page,
                         ),
                         const SizedBox(height: 16),
-                        if (service.asset != null)
+                        if (service.inviting)
+                          const AppText('加入预览版计划后可下载此版本。')
+                        else if (service.asset != null)
                           _UpdateTransferAction(service: service)
                         else if (service.packageUpdates)
                           const AppText('此版本暂无适合本机的 APK。'),

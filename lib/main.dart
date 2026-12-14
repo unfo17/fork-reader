@@ -649,6 +649,7 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
     if (lifecycle == AppLifecycleState.paused ||
         lifecycle == AppLifecycleState.hidden) {
+      _cloud?.background();
       _checkSourcesOnResume = true;
     } else if (lifecycle == AppLifecycleState.resumed && _checkSourcesOnResume) {
       _cloud?.autoSync();

@@ -346,6 +346,51 @@ object ReadiumReader :
         try { root.dispatchTouchEvent(event) } finally { event.recycle() }
     }
 
+    // WebView may not invalidate ActionMode while a handle's popup is being
+    // dragged. The port carries invalidations only, never text or commands.
+    fun watchAppSelection(changed: () -> Unit): (() -> Unit)? {
+        val view = appVisibleWebView() ?: return null
+        val ports = view.createWebMessageChannel()
+        var active = true
+        val key = "readingSelection_" + java.util.UUID.randomUUID().toString().replace("-", "")
+        ports[0].setWebMessageCallback(object : android.webkit.WebMessagePort.WebMessageCallback() {
+            override fun onMessage(port: android.webkit.WebMessagePort, message: android.webkit.WebMessage) {
+                if (active && message.data == "changed") changed()
+            }
+        })
+        view.evaluateJavascript("""
+            (function(){
+                let port;
+                function update() { if (port) port.postMessage("changed"); }
+                function connect(event) {
+                    if (event.data !== "$key" || !event.ports.length) return;
+                    window.removeEventListener("message", connect);
+                    port = event.ports[0];
+                    document.addEventListener("selectionchange", update);
+                    update();
+                }
+                window.addEventListener("message", connect);
+                window.$key = function() {
+                    document.removeEventListener("selectionchange", update);
+                    window.removeEventListener("message", connect);
+                    if (port) port.close();
+                    delete window.$key;
+                };
+            })()
+        """.trimIndent()) {
+            if (active) runCatching {
+                view.postWebMessage(android.webkit.WebMessage(key, arrayOf(ports[1])), android.net.Uri.EMPTY)
+            }
+        }
+        return {
+            active = false
+            runCatching { ports[0].close() }
+            runCatching { ports[1].close() }
+            runCatching { view.evaluateJavascript("window.$key && window.$key()", null) }
+            Unit
+        }
+    }
+
     suspend fun appSelectionSnapshot(): Map<String, Any>? {
         val root = currentReaderWidget?.getView() ?: return null
         val view = appVisibleWebView() ?: return null
@@ -362,17 +407,23 @@ object ReadiumReader :
                     text = Object.assign({}, text || {}, {highlight});
                     // A paginated selection can include off-screen columns.
                     // Anchor the toolbar to visible fragments, not their union.
+                    let first, last;
                     let x = innerWidth, y = innerHeight, right = 0, bottom = 0;
                     for (const r of selection.getRangeAt(0).getClientRects()) {
                         if (!r.width || !r.height || r.right <= 0 || r.bottom <= 0 ||
                             r.left >= innerWidth || r.top >= innerHeight) continue;
+                        if (!first) first = r;
+                        last = r;
                         x = Math.min(x, Math.max(0, r.left));
                         y = Math.min(y, Math.max(0, r.top));
                         right = Math.max(right, Math.min(innerWidth, r.right));
                         bottom = Math.max(bottom, Math.min(innerHeight, r.bottom));
                     }
                     if (right <= x || bottom <= y) return null;
-                    return {text, x, y, width: right-x, height: bottom-y, viewport: innerWidth};
+                    const rtl = getComputedStyle(document.documentElement).direction === 'rtl';
+                    return {text, x, y, width: right-x, height: bottom-y, viewport: innerWidth,
+                        startX: rtl ? first.right : first.left, startY: first.top + first.height/2,
+                        endX: rtl ? last.left : last.right, endY: last.top + last.height/2};
                 })()
             """.trimIndent()) { value ->
                 if (continuation.isActive) continuation.resumeWith(Result.success(value))
@@ -389,6 +440,12 @@ object ReadiumReader :
         val scale = view.width / viewport / density
         return mapOf(
             "locator" to locator.copy(text = text).toJSON().toString(),
+            "handles" to listOf(
+                (viewPosition[0] - rootPosition[0]) / density + value.getDouble("startX") * scale,
+                (viewPosition[1] - rootPosition[1]) / density + value.getDouble("startY") * scale,
+                (viewPosition[0] - rootPosition[0]) / density + value.getDouble("endX") * scale,
+                (viewPosition[1] - rootPosition[1]) / density + value.getDouble("endY") * scale,
+            ),
             "bounds" to listOf(
                 (viewPosition[0] - rootPosition[0]) / density + value.getDouble("x") * scale,
                 (viewPosition[1] - rootPosition[1]) / density + value.getDouble("y") * scale,

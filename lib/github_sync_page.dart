@@ -249,7 +249,7 @@ class _GithubSyncPageState extends State<GithubSyncPage> {
             ),
           ],
         ),
-        hint('打开应用、回到前台和使用期间每 5 分钟检查。'),
+        hint('书架、阅读进度、批注或统计变化后自动同步，连续操作会合并。打开应用或回到前台时检查其他设备的改动。'),
         if (sync.last > 0)
           hint(
             '上次同步  ${DateTime.fromMillisecondsSinceEpoch(sync.last).toString().substring(0, 16)}',

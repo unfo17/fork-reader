@@ -28,16 +28,41 @@ class GithubReadingSync extends ChangeNotifier {
   String? login, message;
   bool busy = false, automatic = false, closed = false;
   int last = 0;
-  Timer? timer, debounce;
+  Timer? _pending, _deadline;
+  bool _background = false;
+
+  void _cancelPending() {
+    _pending?.cancel();
+    _pending = null;
+    _deadline?.cancel();
+    _deadline = null;
+  }
+
+  void _flush() {
+    _cancelPending();
+    if (automatic && !closed) unawaited(sync());
+  }
+
+  void background() {
+    _background = true;
+    // Let the reader persist its final position in this lifecycle pass.
+    if (_pending != null) _changed();
+  }
+
   bool _changedDuringSync = false;
   void _changed() {
-    if (!automatic || closed) return;
+    if (!automatic || closed || Zone.current[this] == true) return;
     if (busy) {
       _changedDuringSync = true;
       return;
     }
-    debounce?.cancel();
-    debounce = Timer(const Duration(seconds: 12), () => unawaited(sync()));
+    _pending?.cancel();
+    _pending = Timer(
+      _background ? Duration.zero : const Duration(seconds: 10),
+      _flush,
+    );
+    // Continuous progress writes must not postpone an actual edit forever.
+    _deadline ??= Timer(const Duration(seconds: 90), _flush);
   }
 
   List<Listenable> get _changes => [
@@ -73,7 +98,6 @@ class GithubReadingSync extends ChangeNotifier {
     }
     local.addListener(_matchImports);
     _matchImports();
-    timer = Timer.periodic(const Duration(minutes: 5), (_) => autoSync());
     _update();
     autoSync();
   }
@@ -99,8 +123,9 @@ class GithubReadingSync extends ChangeNotifier {
   Future<void> setAutomatic(bool value) async {
     await lan.preferences.setBool('$_scope.auto', value);
     automatic = value;
-    if (!value) debounce?.cancel();
+    if (!value) _cancelPending();
     _update();
+    if (value) unawaited(sync());
   }
 
   Future<void> disconnect() async {
@@ -109,6 +134,7 @@ class GithubReadingSync extends ChangeNotifier {
     _update();
     try {
       await _vault.invokeMethod<void>('write', null);
+      _cancelPending();
       login = null;
       automatic = false;
       _covers?.close();
@@ -166,6 +192,7 @@ class GithubReadingSync extends ChangeNotifier {
   String _error(Object e) =>
       e is FormatException ? e.message : '同步未完成，请检查网络和 GitHub 授权后重试';
   void autoSync() {
+    _background = false;
     if (!closed &&
         automatic &&
         DateTime.now().millisecondsSinceEpoch - last > 30000)
@@ -175,7 +202,7 @@ class GithubReadingSync extends ChangeNotifier {
   Future<void> sync() async {
     final credentials = _credentials;
     if (credentials == null || busy || closed) return;
-    debounce?.cancel();
+    _cancelPending();
     busy = true;
     _changedDuringSync = false;
     message = '正在合并书架和阅读记录';
@@ -206,7 +233,12 @@ class GithubReadingSync extends ChangeNotifier {
             throw const FormatException('GitHub 账号已变化，请重新连接');
           final remote = await store.read(user['login'], key);
           if (closed) return;
-          final data = await merge(remote.data, commit: false);
+          // Imported changes notify the same listeners as real edits. Only
+          // suppress this merge's notifications, never concurrent UI writes.
+          final data = await runZoned(
+            () => merge(remote.data, commit: false),
+            zoneValues: {this: true},
+          );
           if (closed) return;
           var coversReady = false;
           try {
@@ -223,7 +255,10 @@ class GithubReadingSync extends ChangeNotifier {
           if (jsonEncode(remote.data) != jsonEncode(data))
             await store.write(user['login'], key, remote.sha, data);
           if (coversReady) _covers!.committed();
-          await _publish(_scope, data['books'], data['history']);
+          await runZoned(
+            () => _publish(_scope, data['books'], data['history']),
+            zoneValues: {this: true},
+          );
           last = DateTime.now().millisecondsSinceEpoch;
           await lan.preferences.setInt('$_scope.last', last);
           await _covers!.display(state.cloudCoverRecords);
@@ -676,8 +711,7 @@ class GithubReadingSync extends ChangeNotifier {
   void dispose() {
     closed = true;
     _covers?.close();
-    timer?.cancel();
-    debounce?.cancel();
+    _cancelPending();
     for (final source in _changes) {
       source.removeListener(_changed);
     }

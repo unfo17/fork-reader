@@ -18,8 +18,8 @@ const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
   defaultValue: readiumUpdateRepository,
 );
-const currentAppVersion = '1.0.2-readium-preview.6';
-const currentAppBuild = 2450;
+const currentAppVersion = '1.0.2-readium-preview.7';
+const currentAppBuild = 2451;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(
@@ -110,13 +110,15 @@ class AppRelease {
     required this.notes,
     required this.page,
     required this.assets,
+    this.prerelease = false,
     bool orderByBuild = false,
   }) : _orderByBuild = orderByBuild;
   final String tag, notes;
   final ReleaseVersion version;
   final Uri page;
   final List<UpdateAsset> assets;
-  final bool _orderByBuild;
+  final bool _orderByBuild, prerelease;
+  bool get isPreview => prerelease || version.preview != null;
   static AppRelease? fromGithub(Map<String, dynamic> json, String repository) {
     if (!RegExp(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$').hasMatch(repository)) {
       throw const FormatException('更新仓库格式错误');
@@ -180,6 +182,7 @@ class AppRelease {
       notes: json['body'] is String ? json['body'] as String : '',
       page: Uri.https('github.com', '/$repository/releases/tag/$tag'),
       assets: assets,
+      prerelease: json['prerelease'] == true,
       orderByBuild: readium,
     );
   }
@@ -338,11 +341,13 @@ class GithubUpdateSource implements UpdateSource {
     this.gateway,
     this.proxy,
     this.assetExtension,
+    this.selectRelease,
     HttpClient Function()? clientFactory,
   }) : assert(gateway == null || proxy == null),
        _clientFactory = clientFactory ?? HttpClient.new;
   final String repository;
   final String? assetExtension;
+  final AppRelease? Function(List<AppRelease>)? selectRelease;
 
   /// Canonical release identity stays on GitHub; only transport is mirrored.
   final Uri? gateway;
@@ -404,7 +409,11 @@ class GithubUpdateSource implements UpdateSource {
   @override
   Future<AppRelease?> latest() => _release('latest');
 
-  Future<AppRelease?> _release(String suffix, {UpdateDownload? task}) async {
+  Future<AppRelease?> _release(
+    String suffix, {
+    UpdateDownload? task,
+    bool stableOnly = false,
+  }) async {
     if (!RegExp(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$').hasMatch(repository)) {
       throw const FormatException('更新仓库格式错误');
     }
@@ -415,7 +424,11 @@ class GithubUpdateSource implements UpdateSource {
       task._client = client;
     }
     try {
-      final list = _listsReleases && suffix == 'latest' && gateway == null;
+      final list =
+          !stableOnly &&
+          _listsReleases &&
+          suffix == 'latest' &&
+          gateway == null;
       final github = Uri.https(
         'api.github.com',
         list
@@ -478,6 +491,21 @@ class GithubUpdateSource implements UpdateSource {
                   )
                   .toList()
                 ..sort((a, b) => b.compareForUpdate(a));
+          if (selectRelease != null) {
+            if (repository == readiumUpdateRepository &&
+                value.length == 100 &&
+                !candidates.any((release) => !release.isPreview)) {
+              // A long preview cycle can push stable off the first page.
+              final stable = await _release('latest', stableOnly: true);
+              if (stable != null &&
+                  !stable.isPreview &&
+                  (proxy == null ||
+                      stable.assets.any((a) => a.digest != null))) {
+                candidates.add(stable);
+              }
+            }
+            return selectRelease!(candidates);
+          }
           return candidates.isEmpty ? null : candidates.first;
         }
         if (value is! Map<String, dynamic>) {
@@ -805,6 +833,7 @@ class AppUpdates extends ChangeNotifier {
       packageUpdates || notificationAssetExtension != null;
   final UpdateSource? _source;
   late final _githubSource = GithubUpdateSource(
+    selectRelease: supportsPreview ? selectRelease : null,
     assetExtension: notificationAssetExtension,
   );
   late final _mirrorSource = GithubUpdateSource(
@@ -819,6 +848,7 @@ class AppUpdates extends ChangeNotifier {
     original: _githubSource,
     mirror: GithubUpdateSource(
       proxy: Uri.parse(readiumUpdateProxy),
+      selectRelease: selectRelease,
       assetExtension: notificationAssetExtension,
     ),
     backupDownload: GithubUpdateSource(proxy: Uri.parse(readiumDownloadProxy)),
@@ -884,7 +914,62 @@ class AppUpdates extends ChangeNotifier {
   UpdateDownload? _download;
   Future<InstalledApp>? _loadingInfo;
   bool get busy => checking || downloading || installing;
-  bool get autoCheck => preferences.getBool('checkAppUpdates') ?? false;
+  bool get autoCheck => preferences.getBool('checkAppUpdates') ?? true;
+  bool get supportsPreview =>
+      packageUpdates && updateRepository == readiumUpdateRepository;
+  String? get _plan => preferences.getString('appPreviewPlan');
+  bool get previewEnabled => supportsPreview && _plan == 'joined';
+  bool get canInvite =>
+      supportsPreview && !previewEnabled && _plan != 'declined';
+  bool get inviting => canInvite && release?.isPreview == true && available;
+  bool _automatic = false;
+
+  // Select after filtering on each transport. A newer preview must not hide
+  // an installable stable update for someone who has not opted in.
+  AppRelease? selectRelease(List<AppRelease> candidates) {
+    final app = installed;
+    final compatible = candidates.where(
+      (r) => !packageUpdates || app == null || r.assetFor(app.abis) != null,
+    );
+    AppRelease? stable, preview;
+    for (final item in compatible) {
+      if (item.isPreview) {
+        if (preview == null || item.compareForUpdate(preview) > 0)
+          preview = item;
+      } else if (stable == null || item.compareForUpdate(stable) > 0) {
+        stable = item;
+      }
+    }
+    if (preview == null || app == null) return stable;
+    if (previewEnabled) {
+      return stable == null || preview.compareForUpdate(stable) > 0
+          ? preview
+          : stable;
+    }
+    if (!preview.isNewerThan(app) ||
+        (stable != null && stable.isNewerThan(app)))
+      return stable;
+    return _automatic && autoCheck && canInvite ? preview : stable;
+  }
+
+  Future<void> setPreviewPlan(bool joined, {bool declined = false}) async {
+    final plan = joined
+        ? 'joined'
+        : declined
+        ? 'declined'
+        : 'eligible';
+    if (!await preferences.setString('appPreviewPlan', plan)) {
+      throw const FileSystemException('预览版计划设置保存失败');
+    }
+    if (!joined && release?.isPreview == true) {
+      release = null;
+      checked = false;
+      _ready = null;
+      needsPermission = false;
+    }
+    _notify();
+  }
+
   String? get installedReleaseKey =>
       installed == null ? null : '${installed!.version}+${installed!.build}';
   bool get shouldShowReleaseNotes =>
@@ -919,6 +1004,7 @@ class AppUpdates extends ChangeNotifier {
   /// release can still be announced immediately; manual updating stays usable.
   bool get shouldPrompt {
     if (!available) return false;
+    if (release!.isPreview && !previewEnabled) return inviting;
     final previous = preferences.getString('lastAppUpdatePrompt')?.split('|');
     if (previous == null ||
         previous.length != 2 ||
@@ -977,12 +1063,19 @@ class AppUpdates extends ChangeNotifier {
     final now = _clock();
     if (automatic && !autoCheck) return;
     checking = true;
+    _automatic = automatic;
     error = null;
     _notify();
     try {
       await _networkPriority(true);
       await loadInstalled(refresh: true);
-      final candidate = await source.latest();
+      final fetched = await source.latest();
+      final candidate =
+          fetched?.isPreview == true &&
+              !previewEnabled &&
+              !(automatic && canInvite && autoCheck)
+          ? null
+          : fetched;
       if (_disposed) return;
       if (_ready != null &&
           !_ready!.matches(candidate, candidate?.assetFor(installed!.abis))) {
@@ -1009,7 +1102,12 @@ class AppUpdates extends ChangeNotifier {
   Future<void> download() async {
     final selected = asset;
     final target = release;
-    if (_disposed || busy || !available || selected == null || target == null) {
+    if (_disposed ||
+        busy ||
+        !available ||
+        selected == null ||
+        target == null ||
+        (target.isPreview && !previewEnabled)) {
       return;
     }
     final task = UpdateDownload(
