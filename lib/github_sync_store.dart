@@ -145,6 +145,22 @@ class GithubSession {
   }
 }
 
+/// A GitHub confirmation is still needed. Only the foreground sign-in flow
+/// may open this URL. Normal background sync never opens a browser.
+class GithubSetupRequired extends FormatException {
+  const GithubSetupRequired(
+    super.message, {
+    this.installationId,
+    this.creationDenied = false,
+  });
+  final int? installationId;
+  final bool creationDenied;
+
+  Uri get url => installationId == null
+      ? ReadingGithubApp.installation
+      : Uri.https('github.com', '/settings/installations/$installationId');
+}
+
 /// GitHub device authorization and private snapshots with optional parts.
 /// Do not forward authorization to download links or redirect targets.
 class GithubSyncStore {
@@ -178,11 +194,13 @@ class GithubSyncStore {
       }
       if (res.statusCode == 404 && optional) return {'missing': true};
       if (method == 'POST' && url.path == '/user/repos') {
-        if (res.statusCode == 403) {
-          throw const FormatException(
-            'GitHub 拒绝建仓，请检查 Reading Sync 的 Repository creation 写入权限',
-          );
+        if (res.statusCode == 429 ||
+            (res.statusCode == 403 &&
+                (res.headers.value('x-ratelimit-remaining') == '0' ||
+                    res.headers.value('retry-after') != null))) {
+          throw const FormatException('GitHub 请求过于频繁，请稍后重新检查授权');
         }
+        if (res.statusCode == 403) return {'creationDenied': true};
         if (res.statusCode == 409 || res.statusCode == 422) {
           // GitHub can hide an existing private repository from this token.
           // Recheck the installation, never modify or replace that repository.
@@ -318,7 +336,10 @@ class GithubSyncStore {
         }
         if (app['suspended_at'] != null ||
             app['permissions']?['contents'] != 'write') {
-          throw const FormatException('请在 GitHub 启用 Reading 的安装并允许读写仓库内容');
+          throw GithubSetupRequired(
+            '请在 GitHub 启用 Reading Sync，并允许读写仓库内容。',
+            installationId: app['id'] as int?,
+          );
         }
         await _checkRepository(app, uid, user['login'], createWhileActive);
         return user;
@@ -329,7 +350,9 @@ class GithubSyncStore {
       }
       page++;
     }
-    throw const FormatException('请先在 GitHub 个人账号安装 Reading Sync，再返回此页');
+    throw const GithubSetupRequired(
+      '请在 GitHub 个人账号安装 Reading Sync，返回后将自动检查并创建缺少的私有仓库。',
+    );
   }
 
   Future<void> _checkRepository(
@@ -338,58 +361,68 @@ class GithubSyncStore {
     String login,
     bool Function()? createWhileActive,
   ) async {
-    const narrowAccess = FormatException(
-      '请在 GitHub 选择 Only select repositories，仅授权 Reading-Sync',
+    final installation = app['id'] as int;
+    final narrowAccess = GithubSetupRequired(
+      '请在 GitHub 选择 Only select repositories，仅授权 Reading-Sync。返回后会自动继续。',
+      installationId: installation,
     );
     final selected = app['repository_selection'] == 'selected';
     if (!selected &&
         (app['repository_selection'] != 'all' || createWhileActive == null)) {
       throw narrowAccess;
     }
-    final installation = app['id'] as int;
     Future<Map> repositories() =>
         api('/user/installations/$installation/repositories');
     bool hasTarget(Map allowed) => (allowed['repositories'] as List)
         .whereType<Map>()
         .any((info) => _isPersonalRepo(info, uid));
 
-    // Never enumerate the user's other repositories on an 'all' installation.
-    var allowed = selected
-        ? await repositories()
-        : const <String, dynamic>{'repositories': []};
-    if (createWhileActive != null && !hasTarget(allowed)) {
-      final existing = await api('/repos/$login/$repo', optional: true);
-      if (existing['missing'] != true) throw narrowAccess;
+    // A user with no repositories may not be offered an empty selection.
+    // Create only the named repo, then require a single grant before uploading.
+    var allowed = selected ? await repositories() : null;
+    if (createWhileActive != null && (allowed == null || !hasTarget(allowed))) {
       if (!createWhileActive()) throw const FormatException('已取消登录');
-      final created = await _createPrivateRepository(uid);
-      // A second device might have won the race. Only retry permission reads.
-      if (selected) {
-        for (final delay in [0, 350, 900]) {
-          if (delay > 0) {
-            await Future<void>.delayed(Duration(milliseconds: delay));
-          }
-          if (!createWhileActive()) throw const FormatException('已取消登录');
-          allowed = await repositories();
-          if (hasTarget(allowed)) break;
+      final existing = await api('/repos/$login/$repo', optional: true);
+      final missing = existing['missing'] == true;
+      if (missing) {
+        if (!createWhileActive()) throw const FormatException('已取消登录');
+        final created = await _createPrivateRepository(uid, installation);
+        if (!selected) {
+          if (!created) throw narrowAccess;
+          throw GithubSetupRequired(
+            '已创建私有仓库 Reading-Sync。请在 GitHub 仅勾选这个仓库，返回后自动同步。',
+            installationId: installation,
+          );
         }
+      } else {
+        // A visible public repo or one owned by someone else cannot be reused.
+        _validateRepository(existing, uid);
+        if (!selected) throw narrowAccess;
       }
-      if (!hasTarget(allowed)) {
-        throw FormatException(
-          created
-              ? '已创建私有仓库 Reading-Sync，请在 GitHub 仅授权该仓库后重新检查'
-              : 'GitHub 未能新建 Reading-Sync。若已有同名私有仓库，请仅授权该仓库',
-        );
+      // GitHub's installation list can lag behind a new grant or creation.
+      // Also handles a simultaneous login on another device winning the race.
+      // Never retry a POST or write a snapshot until the grant is confirmed.
+      for (final delay in [0, 400, 1000, 2000]) {
+        if (delay > 0) {
+          await Future<void>.delayed(Duration(milliseconds: delay));
+        }
+        if (!createWhileActive()) throw const FormatException('已取消登录');
+        allowed = await repositories();
+        if (hasTarget(allowed)) break;
       }
     }
-    final entries = allowed['repositories'] as List;
-    if (!selected ||
+    if (allowed == null ||
         allowed['total_count'] != 1 ||
-        entries.length != 1 ||
+        (allowed['repositories'] as List).length != 1 ||
         !hasTarget(allowed)) {
       throw narrowAccess;
     }
-    final info = entries.single;
-    if (info['private'] != true ||
+    _validateRepository((allowed['repositories'] as List).single, uid);
+  }
+
+  void _validateRepository(Map info, int uid) {
+    if (!_isPersonalRepo(info, uid) ||
+        info['private'] != true ||
         info['archived'] == true ||
         info['disabled'] == true ||
         info['permissions']?['push'] != true) {
@@ -401,12 +434,19 @@ class GithubSyncStore {
       info['name']?.toString().toLowerCase() == repo.toLowerCase() &&
       info['owner']?['id'] == uid;
 
-  Future<bool> _createPrivateRepository(int uid) async {
+  Future<bool> _createPrivateRepository(int uid, int installation) async {
     final created = await api(
       '/user/repos',
       method: 'POST',
       body: {'name': repo, 'private': true, 'auto_init': true},
     );
+    if (created['creationDenied'] == true) {
+      throw GithubSetupRequired(
+        'GitHub 未允许自动建仓。请在 Reading Sync 的安装设置中确认新增的建仓权限，再返回 Reading。',
+        installationId: installation,
+        creationDenied: true,
+      );
+    }
     if (created['creationRejected'] == true) return false;
     if (!_isPersonalRepo(created, uid) || created['private'] != true) {
       throw const FormatException('无法确认新仓库的归属或可见性，已停止同步');

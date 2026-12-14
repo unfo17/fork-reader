@@ -25,6 +25,7 @@ class GithubReadingSync extends ChangeNotifier {
   LibraryState get state => lan.state;
   LocalBookStore get local => lan.books!;
   String? login, message;
+  GithubSetupRequired? setupRequired;
   bool busy = false, automatic = false, closed = false;
   int last = 0;
   Timer? _pending, _deadline;
@@ -166,7 +167,8 @@ class GithubReadingSync extends ChangeNotifier {
   Future<void> connect(GithubSession session, {bool Function()? active}) async {
     if (busy || login != null) return;
     busy = true;
-    message = '正在校验私有仓库';
+    setupRequired = null;
+    message = '正在检查或创建 Reading-Sync 私有仓库';
     Map? verified;
     _update();
     try {
@@ -187,6 +189,9 @@ class GithubReadingSync extends ChangeNotifier {
       await _vault.invokeMethod<void>('write', jsonEncode(credentials));
       _credentials = credentials;
       _restore();
+    } on GithubSetupRequired catch (e) {
+      setupRequired = e;
+      message = e.message;
     } catch (e) {
       message = _error(e);
     } finally {

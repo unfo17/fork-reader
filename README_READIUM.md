@@ -17,8 +17,8 @@ Android 正式版使用 Readium Kotlin Toolkit 3.4.0。EPUB 由 Readium Navigato
 从 1.0.2 Preview 10 起，云同步仅使用 GitHub App 授权，无需同步密码。同步记录不另加密，任何拥有仓库读取权限的人都可查看记录。新版使用独立的 `reading-v3/` 目录，不读取或迁移旧加密数据。升级后请先在保留阅读记录的设备上重新登录，再连接其他设备。请在 [GitHub 授权设置](https://github.com/settings/applications)撤销之前的 OAuth App 授权，使用过个人访问令牌的用户也可以在 GitHub 删除旧令牌。
 
 1. 点击「登录 GitHub」，粘贴 Reading 复制的一次性验证码，确认应用与账号后返回 Reading。
-2. 首次使用点击「安装或配置 Reading Sync」，在 GitHub 个人账号上安装 [Reading Sync by unfo17](https://github.com/apps/reading-sync-by-unfo17/installations/new)。换设备时，已有的安装和授权仍有效即可跳过这一步。
-3. 从 Preview 11 起，返回 Reading 时会检查仓库。若仓库不存在且已授予建仓权限，Reading 会创建并初始化私有仓库。已有仓库时请选择 **Only select repositories**，只勾选 `Reading-Sync`。如果 GitHub 要求先选择已有仓库或建仓权限不可用，可从「手动创建私有仓库」新建 `Reading-Sync`，选择 **Private** 并添加 README，再授权。后台同步不会重建已删除的仓库。
+2. 从 Preview 13 起，如果尚未安装 [Reading Sync by unfo17](https://github.com/apps/reading-sync-by-unfo17/installations/new)，登录后会自动打开 GitHub 安装页。选择个人账号并确认安装。之前安装过的用户可能需要批准新增的建仓权限。
+3. 返回 Reading 后会继续同一次登录。没有 `Reading-Sync` 时会在本人账号下创建并初始化私有仓库。已有同名仓库会先检查归属、可见性和写入权限。若 GitHub 打开仓库授权设置，选择 **Only select repositories**，只勾选 `Reading-Sync`，保存后回到 Reading。若安装页要求先选择已有仓库，可用「手动创建私有仓库」新建 `Reading-Sync` 并选择 **Private**。后台同步不会重建已删除的仓库。
 4. 验证通过后自动合并书架和阅读记录。断开连接会清除本机保存的授权，保留已导入的数据和私有仓库。可在 [GitHub App 设置](https://github.com/settings/installations)卸载应用。
 
 从 Preview 12 起，登录、授权续期和同步都由手机直连 GitHub。云同步页会显示当前授权类型。长期授权无需定期续期，旧版的短期授权仍会按需续期。GitHub App 开启长期授权后，已有用户可以先完成一次同步，再断开连接并重新登录获取新的授权。授权凭据加密保存在本机。设备遗失时，请及时在 [GitHub 授权设置](https://github.com/settings/apps/authorizations)中撤销授权。

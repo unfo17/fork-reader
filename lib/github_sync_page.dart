@@ -18,6 +18,7 @@ class _GithubSyncPageState extends State<GithubSyncPage>
     with WidgetsBindingObserver {
   bool checking = false, recheckOnResume = false;
   bool authorizing = false;
+  final _openedSetupPages = <Uri>{};
   GithubSession? authorizedSession;
   String? code, error;
   int ticket = 0;
@@ -80,6 +81,7 @@ class _GithubSyncPageState extends State<GithubSyncPage>
     bool active() => mounted && generation == ticket;
     setState(() {
       error = null;
+      _openedSetupPages.clear();
       authorizing = true;
       checking = recheckOnResume = false;
     });
@@ -123,14 +125,15 @@ class _GithubSyncPageState extends State<GithubSyncPage>
     }
   }
 
-  Future<void> openSetup(Uri uri, {bool check = false}) async {
-    recheckOnResume = check;
+  Future<void> openSetup(Uri uri) async {
+    final generation = ticket;
+    recheckOnResume = true;
     try {
       if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
     } catch (_) {
       // Also support phones with no browser configured.
     }
-    if (!mounted) return;
+    if (!mounted || generation != ticket) return;
     recheckOnResume = false;
     setState(() => error = '请在浏览器打开 $uri');
   }
@@ -143,6 +146,7 @@ class _GithubSyncPageState extends State<GithubSyncPage>
       checking = true;
       error = null;
     });
+    Uri? nextPage;
     try {
       final current = await session.renewIfNeeded();
       if (!mounted || generation != ticket) return;
@@ -151,13 +155,26 @@ class _GithubSyncPageState extends State<GithubSyncPage>
         current,
         active: () => mounted && generation == ticket,
       );
-      if (mounted && generation == ticket && sync.login != null) cancel();
+      if (!mounted || generation != ticket) return;
+      if (sync.login != null) {
+        cancel();
+        return;
+      }
+      final setup = sync.setupRequired;
+      // First-time installation and approval of changed permissions are
+      // distinct. Backing out of either page must never cause a redirect loop.
+      if (setup != null && _openedSetupPages.add(setup.url)) {
+        nextPage = setup.url;
+      }
     } catch (e) {
       if (mounted && generation == ticket) {
         error = e is FormatException ? e.message : '无法检查仓库，请检查网络后重试';
       }
     } finally {
       if (mounted && generation == ticket) setState(() => checking = false);
+    }
+    if (nextPage != null && mounted && generation == ticket) {
+      await openSetup(nextPage);
     }
   }
 
@@ -182,29 +199,34 @@ class _GithubSyncPageState extends State<GithubSyncPage>
     ),
   );
 
-  List<Widget> get installationForm => [
-    hint('首次使用请在 GitHub 个人账号安装 Reading Sync by unfo17。返回后会自动检查仓库，缺少时自动创建。'),
-    hint('已有 Reading-Sync 时，选择 Only select repositories，只勾选这个仓库。'),
-    GlassPillButton(
-      icon: CupertinoIcons.lock_shield,
-      label: '安装或配置 Reading Sync',
-      onPressed: () => openSetup(ReadingGithubApp.installation, check: true),
-    ),
-    GlassTextButton(
-      onPressed: checkInstallation,
-      child: const AppText('重新检查授权'),
-    ),
-    hint('如果 GitHub 要求先选择仓库或未开放建仓权限，可先手动创建私有仓库。'),
-    GlassTextButton(
-      onPressed: () => openSetup(
-        Uri.https('github.com', '/new', {
-          'name': GithubSyncStore.repo,
-          'visibility': 'private',
-        }),
+  List<Widget> get installationForm {
+    final setup = sync.setupRequired;
+    return [
+      if (setup != null)
+        GlassPillButton(
+          icon: CupertinoIcons.lock_shield,
+          label: setup.installationId == null
+              ? '安装 Reading Sync'
+              : '检查 GitHub 授权',
+          onPressed: () => openSetup(setup.url),
+        ),
+      GlassTextButton(
+        onPressed: checkInstallation,
+        child: const AppText('重新检查授权'),
       ),
-      child: const AppText('手动创建私有仓库'),
-    ),
-  ];
+      if (setup != null &&
+          (setup.creationDenied || setup.installationId == null))
+        GlassTextButton(
+          onPressed: () => openSetup(
+            Uri.https('github.com', '/new', {
+              'name': GithubSyncStore.repo,
+              'visibility': 'private',
+            }),
+          ),
+          child: const AppText('手动创建私有仓库'),
+        ),
+    ];
+  }
 
   List<Widget> get accountControls {
     if (sync.login != null)
@@ -265,7 +287,10 @@ class _GithubSyncPageState extends State<GithubSyncPage>
       ];
     if (authorizedSession != null) {
       return [
-        if (checking) hint('正在检查 GitHub App 和仓库权限…') else ...installationForm,
+        if (checking)
+          hint('正在检查或创建 Reading-Sync 私有仓库…')
+        else
+          ...installationForm,
         GlassTextButton(
           onPressed: sync.busy ? null : cancel,
           child: const AppText('返回登录'),
@@ -274,7 +299,7 @@ class _GithubSyncPageState extends State<GithubSyncPage>
     }
     return [
       hint(
-        '手机直连 GitHub，登录时会复制一次性验证码并打开授权页。安装 Reading Sync 并授予建仓权限后，缺少的 Reading-Sync 私有仓库会自动创建。仅授权此仓库后会自动合并阅读记录。',
+        '登录时会复制一次性验证码并打开 GitHub。首次使用请按提示安装 Reading Sync。授权后若没有 Reading-Sync，将自动创建私有仓库。仅授权此仓库后开始同步。',
       ),
       GlassPillButton(
         icon: CupertinoIcons.person_crop_circle,
