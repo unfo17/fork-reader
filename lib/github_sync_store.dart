@@ -40,31 +40,50 @@ abstract final class ReadingGithubApp {
   }
 }
 
-/// GitHub App user access token and rotating refresh token, kept in the vault.
+/// GitHub omits both expiry and refresh token for a long-lived device grant.
+/// Previously issued rotating grants still work directly against GitHub.
 class GithubSession {
   const GithubSession(
     this.token, {
     required this.clientId,
-    required this.refreshToken,
-    required this.expiresAt,
-  });
-  final String token, clientId, refreshToken;
-  final int expiresAt;
+    this.refreshToken,
+    this.expiresAt,
+  }) : assert((refreshToken == null) == (expiresAt == null));
+  final String token, clientId;
+  final String? refreshToken;
+  final int? expiresAt;
+  bool get longLived => expiresAt == null;
 
   factory GithubSession.fromVault(Map value) {
     if (value['githubApp'] != ReadingGithubApp.slug ||
         value['publisher'] != ReadingGithubApp.ownerId ||
         value['clientId'] is! String ||
-        value['refreshToken'] is! String ||
-        value['expiresAt'] is! int ||
-        value['token'] is! String) {
+        (value['clientId'] as String).isEmpty ||
+        value['token'] is! String ||
+        (value['token'] as String).isEmpty ||
+        value.containsKey('broker')) {
       throw const FormatException('云同步已改用 GitHub App，请重新登录');
+    }
+    // Only an explicitly marked vault entry can omit renewal data.
+    if (value['longLived'] == true &&
+        !value.containsKey('refreshToken') &&
+        !value.containsKey('expiresAt')) {
+      return GithubSession(value['token'], clientId: value['clientId']);
+    }
+    final refresh = value['refreshToken'];
+    final expiry = value['expiresAt'];
+    if (value.containsKey('longLived') ||
+        refresh is! String ||
+        refresh.isEmpty ||
+        expiry is! int ||
+        expiry <= 0) {
+      throw const FormatException('GitHub 授权信息不完整，请重新登录');
     }
     return GithubSession(
       value['token'],
       clientId: value['clientId'],
-      refreshToken: value['refreshToken'],
-      expiresAt: value['expiresAt'],
+      refreshToken: refresh,
+      expiresAt: expiry,
     );
   }
 
@@ -73,17 +92,27 @@ class GithubSession {
     'publisher': ReadingGithubApp.ownerId,
     'token': token,
     'clientId': clientId,
-    'refreshToken': refreshToken,
-    'expiresAt': expiresAt,
+    if (longLived)
+      'longLived': true
+    else ...{
+      'refreshToken': refreshToken!,
+      'expiresAt': expiresAt!,
+    },
   };
 
   factory GithubSession._grant(String id, Map result) {
     final access = result['access_token'];
+    if (result.containsKey('error') || access is! String || access.isEmpty) {
+      throw const FormatException('GitHub App 授权无效或已过期，请重新登录');
+    }
+    if (!result.containsKey('expires_in') &&
+        !result.containsKey('refresh_token') &&
+        !result.containsKey('refresh_token_expires_in')) {
+      return GithubSession(access, clientId: id);
+    }
     final refresh = result['refresh_token'];
     final seconds = result['expires_in'];
-    if (access is! String ||
-        access.isEmpty ||
-        refresh is! String ||
+    if (refresh is! String ||
         refresh.isEmpty ||
         seconds is! int ||
         seconds <= 0) {
@@ -98,7 +127,11 @@ class GithubSession {
   }
 
   Future<GithubSession> renewIfNeeded() async {
-    if (expiresAt > DateTime.now().millisecondsSinceEpoch + 60000) return this;
+    final expiry = expiresAt;
+    if (expiry == null ||
+        expiry > DateTime.now().millisecondsSinceEpoch + 60000) {
+      return this;
+    }
     final result = await GithubSyncStore._request(
       Uri.https('github.com', '/login/oauth/access_token'),
       method: 'POST',
@@ -187,7 +220,9 @@ class GithubSyncStore {
     final code = await _request(
       Uri.https('github.com', '/login/device/code'),
       method: 'POST',
-      body: {'client_id': clientId, 'scope': 'offline_access'},
+      // Respect the app's token lifetime. Requesting offline access here
+      // would force even a non-expiring registration to use rotating tokens.
+      body: {'client_id': clientId},
     );
     if (code['user_code'] is! String || code['device_code'] is! String) {
       throw const FormatException('GitHub App 暂时无法提供设备验证码');

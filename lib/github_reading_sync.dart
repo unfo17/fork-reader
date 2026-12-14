@@ -75,6 +75,7 @@ class GithubReadingSync extends ChangeNotifier {
   ];
   GithubCoverSync? _covers;
   Map? _credentials;
+  bool get longLived => _credentials?['longLived'] == true;
   String get _scope => 'githubReading.v3.${_credentials!['uid']}';
   void _update() {
     if (!closed) notifyListeners();

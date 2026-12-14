@@ -21,7 +21,9 @@ Android 正式版使用 Readium Kotlin Toolkit 3.4.0。EPUB 由 Readium Navigato
 3. 从 Preview 11 起，返回 Reading 时会检查仓库。若仓库不存在且已授予建仓权限，Reading 会创建并初始化私有仓库。已有仓库时请选择 **Only select repositories**，只勾选 `Reading-Sync`。如果 GitHub 要求先选择已有仓库或建仓权限不可用，可从「手动创建私有仓库」新建 `Reading-Sync`，选择 **Private** 并添加 README，再授权。后台同步不会重建已删除的仓库。
 4. 验证通过后自动合并书架和阅读记录。断开连接会清除本机保存的授权，保留已导入的数据和私有仓库。可在 [GitHub App 设置](https://github.com/settings/installations)卸载应用。
 
-自行构建时，维护者可[注册公开 GitHub App](https://github.com/settings/apps/new)，启用 Device Flow 和用户令牌过期，关闭 Webhook，仓库权限开启 Contents 读写并保留默认的 Metadata 只读。自动建仓还需开启 Repository creation 读写，无需授予 Administration 权限。构建参数为 `--dart-define=READING_GITHUB_APP_SLUG=应用路径名` 和 `--dart-define=READING_GITHUB_APP_OWNER=发布者数字ID`。客户端通过 GitHub 核对发布者并获取公开 Client ID，使用设备码授权和短期用户令牌，按需续期。无需在 APK 放置私钥或 Client Secret。
+从 Preview 12 起，登录、授权续期和同步都由手机直连 GitHub。云同步页会显示当前授权类型。长期授权无需定期续期，旧版的短期授权仍会按需续期。GitHub App 开启长期授权后，已有用户可以先完成一次同步，再断开连接并重新登录获取新的授权。授权凭据加密保存在本机。设备遗失时，请及时在 [GitHub 授权设置](https://github.com/settings/apps/authorizations)中撤销授权。
+
+自行构建时，维护者可[注册公开 GitHub App](https://github.com/settings/apps/new)，启用 Device Flow，关闭 Webhook 和安装时的网页授权，仓库权限开启 Contents 读写并保留默认的 Metadata 只读。自动建仓还需开启 Repository creation 读写，无需授予 Administration 权限。构建参数为 `--dart-define=READING_GITHUB_APP_SLUG=应用路径名` 和 `--dart-define=READING_GITHUB_APP_OWNER=发布者数字ID`。客户端通过 GitHub 核对发布者并获取公开 Client ID，使用设备码授权，不请求强制过期的作用域。用户令牌的有效期由 GitHub App 的设置决定。若 GitHub 提供关闭令牌过期的选项，可在应用注册设置中关闭。无需部署中转服务或在 APK 放置私钥、Client Secret。
 
 从 1.0.2 Preview 7 起，启用自动同步后，连续编辑会合并，停止操作约 10 秒后同步。持续编辑最多等待 90 秒，退到后台时尝试立即提交待同步的操作。应用启动和回到前台时会检查其他设备的变化，空闲时不再每 5 分钟轮询。
 

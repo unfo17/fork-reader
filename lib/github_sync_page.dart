@@ -209,6 +209,11 @@ class _GithubSyncPageState extends State<GithubSyncPage>
   List<Widget> get accountControls {
     if (sync.login != null)
       return [
+        hint(
+          sync.longLived
+              ? '长期授权 · 手机直连 GitHub，无需定期续期。'
+              : '短期授权 · 手机直连 GitHub，按需自动续期。',
+        ),
         Row(
           children: [
             const Expanded(
@@ -269,7 +274,7 @@ class _GithubSyncPageState extends State<GithubSyncPage>
     }
     return [
       hint(
-        '登录时会复制一次性验证码并打开 GitHub。安装 Reading Sync 后，如个人账号下没有 Reading-Sync，将自动创建私有仓库。仅授权此仓库后会自动合并阅读记录。',
+        '手机直连 GitHub，登录时会复制一次性验证码并打开授权页。安装 Reading Sync 并授予建仓权限后，缺少的 Reading-Sync 私有仓库会自动创建。仅授权此仓库后会自动合并阅读记录。',
       ),
       GlassPillButton(
         icon: CupertinoIcons.person_crop_circle,
