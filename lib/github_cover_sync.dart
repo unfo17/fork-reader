@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart' show sha256;
-import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -11,7 +10,7 @@ import 'legacy_cover.dart';
 import 'local_book_media.dart';
 import 'local_books.dart';
 
-/// Only references live in the encrypted reading snapshot. Immutable batches
+/// Only references live in the reading snapshot. Immutable batches
 /// keep ordinary progress edits independent of the size of the cover library.
 class GithubCoverSync {
   GithubCoverSync(this.uid, this.books, {Directory? cache})
@@ -34,7 +33,7 @@ class GithubCoverSync {
   int _generation = 0;
 
   static Future<Directory> _open(int uid) async => Directory(
-    '${(await getTemporaryDirectory()).path}/reading-covers-v1/$uid',
+    '${(await getTemporaryDirectory()).path}/reading-covers-v3/$uid',
   ).create(recursive: true);
 
   void close() {
@@ -142,7 +141,6 @@ class GithubCoverSync {
   Future<bool> exchange(
     GithubSyncStore store,
     String login,
-    SecretKey key,
     Map records,
   ) async {
     final root = await _root;
@@ -155,7 +153,7 @@ class GithubCoverSync {
 
     Future<void> flush() async {
       if (pending.isEmpty || _closed) return;
-      final pack = await store.putCoverPack(login, key, pending);
+      final pack = await store.putCoverPack(login, pending);
       for (final entry in refs.entries) {
         records['${entry.key}']['coverPack'] = pack;
         records['${entry.key}']['coverHash'] = entry.value;
@@ -202,7 +200,7 @@ class GithubCoverSync {
     for (final entry in missing.entries) {
       if (_closed) return false;
       try {
-        final pack = await store.readCoverPack(login, key, entry.key);
+        final pack = await store.readCoverPack(login, entry.key);
         for (final hash in entry.value) {
           await _save(hash, base64Decode(pack[hash] as String));
         }

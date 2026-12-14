@@ -16,8 +16,6 @@ class GithubSyncPage extends StatefulWidget {
 
 class _GithubSyncPageState extends State<GithubSyncPage>
     with WidgetsBindingObserver {
-  final password = TextEditingController();
-  String? verifiedLogin;
   bool checking = false, recheckOnResume = false;
   bool authorizing = false;
   GithubSession? authorizedSession;
@@ -42,7 +40,6 @@ class _GithubSyncPageState extends State<GithubSyncPage>
   void dispose() {
     ticket++;
     WidgetsBinding.instance.removeObserver(this);
-    password.dispose();
     super.dispose();
   }
 
@@ -52,8 +49,6 @@ class _GithubSyncPageState extends State<GithubSyncPage>
       authorizing = false;
       authorizedSession = null;
       code = error = null;
-      password.clear();
-      verifiedLogin = null;
       checking = recheckOnResume = false;
     });
   }
@@ -86,9 +81,7 @@ class _GithubSyncPageState extends State<GithubSyncPage>
     setState(() {
       error = null;
       authorizing = true;
-      verifiedLogin = null;
       checking = recheckOnResume = false;
-      password.clear();
     });
     try {
       final id = await ReadingGithubApp.clientId();
@@ -154,31 +147,17 @@ class _GithubSyncPageState extends State<GithubSyncPage>
       final current = await session.renewIfNeeded();
       if (!mounted || generation != ticket) return;
       authorizedSession = current;
-      final user = await GithubSyncStore(current.token).verify();
-      if (mounted && generation == ticket) verifiedLogin = user['login'];
+      await sync.connect(
+        current,
+        active: () => mounted && generation == ticket,
+      );
+      if (mounted && generation == ticket && sync.login != null) cancel();
     } catch (e) {
       if (mounted && generation == ticket) {
         error = e is FormatException ? e.message : '无法检查仓库，请检查网络后重试';
       }
     } finally {
       if (mounted && generation == ticket) setState(() => checking = false);
-    }
-  }
-
-  Future<void> connect() async {
-    final session = authorizedSession;
-    if (sync.busy || session == null || verifiedLogin == null) return;
-    if (password.text.length < 10) {
-      setState(() => error = '同步密码至少需要 10 位');
-      return;
-    }
-    setState(() => error = null);
-    await sync.connect(session, password.text);
-    if (!mounted) return;
-    if (sync.login != null) {
-      cancel();
-    } else {
-      setState(() => error = sync.message);
     }
   }
 
@@ -202,26 +181,6 @@ class _GithubSyncPageState extends State<GithubSyncPage>
       ],
     ),
   );
-
-  List<Widget> get passwordForm => [
-    TextField(
-      controller: password,
-      enabled: !sync.busy,
-      obscureText: true,
-      enableSuggestions: false,
-      autocorrect: false,
-      decoration: const InputDecoration(labelText: '同步密码（至少 10 位）'),
-    ),
-    hint(
-      '请设置独立的同步密码。Reading 在本机用它生成密钥，加密后再上传。换设备需用同一密码解密，GitHub 无法帮你找回。首次同步会合并两端数据。',
-    ),
-    GlassPillButton(
-      icon: CupertinoIcons.lock_shield,
-      label: '连接并同步',
-      onPressed: sync.busy ? null : connect,
-      loading: sync.busy,
-    ),
-  ];
 
   List<Widget> get installationForm => [
     hint('首次使用请在个人账号创建 Reading-Sync 私有仓库，勾选添加 README。已有仓库可直接安装。'),
@@ -300,13 +259,7 @@ class _GithubSyncPageState extends State<GithubSyncPage>
       ];
     if (authorizedSession != null) {
       return [
-        if (checking)
-          hint('正在检查 GitHub App 和仓库权限…')
-        else if (verifiedLogin != null) ...[
-          hint('已确认 $verifiedLogin / Reading-Sync 私有仓库。'),
-          ...passwordForm,
-        ] else
-          ...installationForm,
+        if (checking) hint('正在检查 GitHub App 和仓库权限…') else ...installationForm,
         GlassTextButton(
           onPressed: sync.busy ? null : cancel,
           child: const AppText('返回登录'),
@@ -314,7 +267,7 @@ class _GithubSyncPageState extends State<GithubSyncPage>
       ];
     }
     return [
-      hint('通过 GitHub App 同步。仅授权个人私有仓库 Reading-Sync。登录时将复制一次性验证码并打开 GitHub。'),
+      hint('登录时将复制一次性验证码并打开 GitHub。仅授权个人私有仓库 Reading-Sync，验证通过后自动合并本机和云端记录。'),
       GlassPillButton(
         icon: CupertinoIcons.person_crop_circle,
         label: '登录 GitHub',
@@ -332,7 +285,7 @@ class _GithubSyncPageState extends State<GithubSyncPage>
       builder: (context, _) {
         final feedback =
             error ??
-            (!sync.busy && (authorizing || authorizedSession != null)
+            (authorizing || (checking && sync.login == null)
                 ? null
                 : sync.message);
         return SingleChildScrollView(
@@ -358,6 +311,8 @@ class _GithubSyncPageState extends State<GithubSyncPage>
                     ),
                   ],
                 ),
+                if (sync.login == null && !authorizing && !checking)
+                  hint('同步记录不额外加密。拥有仓库读取权限的人可查看阅读历史和批注。旧版加密记录不会导入。'),
                 ...accountControls,
                 if (feedback != null) hint(feedback),
               ]),
@@ -365,7 +320,7 @@ class _GithubSyncPageState extends State<GithubSyncPage>
               const ArchiveSection(title: '同步范围', code: 'SYNC / DATA'),
               const SizedBox(height: 14),
               panel([
-                hint('加密同步书架、分类、书籍信息、封面缩略图、官网收藏快照、进度、书签批注、阅读历史、统计和阅读纪念。'),
+                hint('同步书架、分类、书籍信息、封面缩略图、官网收藏快照、进度、书签批注、阅读历史、统计和阅读纪念。'),
                 hint('移出在线书架、清除历史也会同步。原书、缓存正文、原图和书源登录凭据留在本机。'),
               ]),
             ],

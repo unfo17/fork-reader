@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:typed_data' show BytesBuilder;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:path_provider/path_provider.dart';
-import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 
 /// The slug is public. Resolve it only under the publisher's numeric GitHub
@@ -113,7 +112,7 @@ class GithubSession {
   }
 }
 
-/// GitHub device authorization and private encrypted snapshots with optional parts.
+/// GitHub device authorization and private snapshots with optional parts.
 /// Do not forward authorization to download links or redirect targets.
 class GithubSyncStore {
   GithubSyncStore(this.token);
@@ -306,80 +305,79 @@ class GithubSyncStore {
     throw const FormatException('请先在个人账号安装 GitHub App，授权 Reading-Sync 后重新检查');
   }
 
-  Future<String> putCoverPack(
-    String login,
-    SecretKey key,
-    Map<String, String> images,
-  ) async {
-    final box = await AesGcm.with256bits().encrypt(
-      utf8.encode(jsonEncode(images)),
-      secretKey: key,
-      aad: _coverContext,
-    );
-    final bytes = box.concatenation();
-    if (bytes.length > 950000) throw const FormatException('封面批次过大');
-    final name = base64UrlEncode(box.nonce);
-    await api(
-      '/repos/$login/$repo/contents/covers-v1/$name',
-      method: 'PUT',
-      body: {
-        'message': 'Sync encrypted cover previews',
-        'content': base64Encode(bytes),
-      },
-    );
-    return name;
-  }
-
-  static final _coverContext = utf8.encode('Reading-Sync/covers-v1');
+  // Separate namespace: encrypted snapshots, parts and covers from earlier
+  // versions are never read, updated or deleted by this client.
+  static const _root = 'reading-v3';
+  static final _digest = RegExp(r'^[0-9a-f]{64}$');
   static bool validPack(Object? name) =>
-      name is String && RegExp(r'^[a-zA-Z0-9_-]{16}$').hasMatch(name);
+      name is String && _digest.hasMatch(name);
+  String _path(String login) =>
+      '/repos/$login/$repo/contents/$_root/index.json';
+  String _partPath(String login, String id) =>
+      '/repos/$login/$repo/contents/$_root/parts/$id.gz';
+  String _coverPath(String login, String id) =>
+      '/repos/$login/$repo/contents/$_root/covers/$id.json';
 
-  Future<Map> readCoverPack(String login, SecretKey key, String name) async {
-    if (!validPack(name)) throw const FormatException('封面索引无效');
-    final file = await api('/repos/$login/$repo/contents/covers-v1/$name');
-    if (file['type'] != 'file' || file['encoding'] != 'base64') {
-      throw const FormatException('无法读取封面');
+  // GitHub's Contents API uses base64 for transport. Access to the private
+  // repository grants access to the data, including notes and thumbnails.
+  static List<int> _bytes(Map file) {
+    if (file['type'] != 'file' ||
+        file['encoding'] != 'base64' ||
+        file['content'] is! String) {
+      throw const FormatException('云端文件过大或格式不支持');
     }
-    final box = SecretBox.fromConcatenation(
-      base64Decode((file['content'] as String).replaceAll('\n', '')),
-      nonceLength: 12,
-      macLength: 16,
-    );
-    if (base64UrlEncode(box.nonce) != name) {
-      throw const FormatException('封面索引不匹配');
-    }
-    final plain = await AesGcm.with256bits().decrypt(
-      box,
-      secretKey: key,
-      aad: _coverContext,
-    );
-    return jsonDecode(utf8.decode(plain)) as Map;
+    return base64Decode((file['content'] as String).replaceAll('\n', ''));
   }
 
-  String _path(String login) => '/repos/$login/$repo/contents/reading-v1.json';
-  // Parts are immutable. Only the encrypted index is updated in place (CAS).
-  // A failed write never exposes a partially uploaded revision.
-  final _parts = <String, String>{};
-  SecretKey? _partsKey;
+  Future<List<int>> _fetch(String path, String id) async {
+    final bytes = _bytes(await api(path));
+    if (bytes.length > 950000 || _hash(bytes) != id) {
+      throw const FormatException('云端文件校验失败，已停止同步');
+    }
+    return bytes;
+  }
+
+  Future<void> _putImmutable(String path, String id, List<int> bytes) async {
+    try {
+      await api(
+        path,
+        method: 'PUT',
+        body: {'message': 'Store Reading data', 'content': base64Encode(bytes)},
+      );
+    } on SyncConflict {
+      // Another device or a previous interrupted sync may have uploaded
+      // this exact file. Reuse it only if its digest matches.
+      await _fetch(path, id);
+    }
+  }
+
+  Future<String> putCoverPack(String login, Map<String, String> images) async {
+    final bytes = utf8.encode(jsonEncode(images));
+    if (bytes.length > 950000) throw const FormatException('封面批次过大');
+    final id = _hash(bytes);
+    await _putImmutable(_coverPath(login, id), id, bytes);
+    return id;
+  }
+
+  Future<Map> readCoverPack(String login, String name) async {
+    if (!validPack(name)) throw const FormatException('封面索引无效');
+    final bytes = await _fetch(_coverPath(login, name), name);
+    return jsonDecode(utf8.decode(bytes)) as Map;
+  }
+
+  final _parts = <String>{};
   String? _partsOwner;
   Directory? _cache;
-
-  void _scope(String login, SecretKey key) {
-    if (_partsOwner == login && identical(_partsKey, key)) return;
+  void _scope(String login) {
+    if (_partsOwner == login) return;
     _parts.clear();
     _partsOwner = login;
-    _partsKey = key;
   }
-
-  static final _context = utf8.encode('Reading-Sync/parts-v2');
-  static final _digest = RegExp(r'^[0-9a-f]{64}$');
-  String _partPath(String login, String id) =>
-      '/repos/$login/$repo/contents/parts-v2/$id';
 
   Future<File?> _cachedPart(String id) async {
     try {
       _cache ??= await Directory(
-        '${(await getTemporaryDirectory()).path}/reading-parts-v2',
+        '${(await getTemporaryDirectory()).path}/reading-parts-v3',
       ).create(recursive: true);
       return File('${_cache!.path}/$id');
     } catch (_) {
@@ -392,7 +390,7 @@ class GithubSyncStore {
       final file = await _cachedPart(id);
       if (file != null) await file.writeAsBytes(bytes);
     } on FileSystemException {
-      // This is an expendable cache of authenticated ciphertext.
+      // This is an expendable cache of hash-checked compressed data.
     }
   }
 
@@ -412,7 +410,7 @@ class GithubSyncStore {
     }
   }
 
-  Future<List<int>> _loadPart(String login, SecretKey key, String id) async {
+  Future<List<int>> _loadPart(String login, String id) async {
     List<int>? bytes;
     try {
       final file = await _cachedPart(id);
@@ -426,91 +424,74 @@ class GithubSyncStore {
       // Cache eviction between stat and read.
     }
     if (bytes == null) {
-      final remote = await api(_partPath(login, id));
-      if (remote['encoding'] != 'base64' || remote['content'] is! String)
-        throw const FormatException('云端分片缺失，已停止同步');
-      bytes = base64Decode((remote['content'] as String).replaceAll('\n', ''));
-      if (bytes.length > 900000 || _hash(bytes) != id)
-        throw const FormatException('云端分片校验失败，已停止同步');
+      bytes = await _fetch(_partPath(login, id), id);
       await _rememberPart(id, bytes);
     }
-    return AesGcm.with256bits().decrypt(
-      SecretBox.fromConcatenation(bytes, nonceLength: 12, macLength: 16),
-      secretKey: key,
-      aad: _context,
-    );
+    return bytes;
   }
 
-  Future<({String? sha, Map data})> read(String login, SecretKey key) async {
-    _scope(login, key);
+  Future<({String? sha, Map data})> read(String login) async {
+    _scope(login);
     final file = await api(_path(login), optional: true);
     if (file['missing'] == true) return (sha: null, data: const {});
-    if (file['type'] != 'file' || file['encoding'] != 'base64') {
-      throw const FormatException('云端文件过大或格式不支持');
-    }
-    final encoded = (file['content'] as String).replaceAll('\n', '');
-    final data = await _decodeEnvelope(encoded, key);
-    if (data.version == 1)
-      return (sha: file['sha'] as String, data: data.record);
-    final entries = data.record['parts'];
-    if (entries is! List || entries.isEmpty || entries.length > 512)
+    final sha = file['sha'];
+    final index = await compute(_decodeIndex, _bytes(file));
+    if (sha is! String ||
+        sha.isEmpty ||
+        index is! Map ||
+        index['version'] != 3) {
       throw const FormatException('无效的同步索引');
+    }
+    final entries = index['parts'];
+    if (entries == null) {
+      return (sha: sha, data: _validate(index['data']));
+    }
+    if (entries is! List ||
+        entries.isEmpty ||
+        entries.length > 512 ||
+        index.containsKey('data') ||
+        !entries.every(validPack)) {
+      throw const FormatException('无效的同步分片索引');
+    }
     final chunks = <List<int>>[];
     var size = 0;
-    for (final id in entries) {
-      if (id is! String || !_digest.hasMatch(id))
-        throw const FormatException('无效的分片标识');
-      final chunk = await _loadPart(login, key, id);
+    for (final id in entries.cast<String>()) {
+      final chunk = await _loadPart(login, id);
       size += chunk.length;
-      if (size > _maxSnapshot) throw const FormatException('同步数据过大');
+      if (size > _maxSnapshot + 1024 * 1024) {
+        throw const FormatException('同步数据过大');
+      }
       chunks.add(chunk);
-      _parts[_hash(chunk)] = id;
+      _parts.add(id);
     }
     final restored = await compute(_joinChunks, chunks);
     await _trimCache(entries.cast<String>());
-    return (sha: file['sha'] as String, data: restored);
+    return (sha: sha, data: restored);
   }
 
-  Future<void> write(String login, SecretKey key, String? sha, Map data) async {
-    _scope(login, key);
-    final pieces = await compute(_splitSnapshot, data);
-    String content;
+  Future<void> write(String login, String? sha, Map data) async {
+    _scope(login);
+    final snapshot = await compute(_splitSnapshot, _validate(data));
     final ids = <String>[];
-    if (pieces.length == 1) {
-      content = await _encodeEnvelope(pieces.single, key, 1);
-    } else {
-      for (final piece in pieces) {
-        final hash = _hash(piece);
-        var id = _parts[hash];
-        if (id == null) {
-          final box = await AesGcm.with256bits().encrypt(
-            piece,
-            secretKey: key,
-            aad: _context,
-          );
-          final bytes = box.concatenation();
-          id = _hash(bytes);
-          await api(
-            _partPath(login, id),
-            method: 'PUT',
-            body: {
-              'message': 'Store encrypted Reading data',
-              'content': base64Encode(bytes),
-            },
-          );
-          _parts[hash] = id;
-          await _rememberPart(id, bytes);
-        }
-        ids.add(id);
+    for (final piece in snapshot.parts) {
+      final id = _hash(piece);
+      if (!_parts.contains(id)) {
+        await _putImmutable(_partPath(login, id), id, piece);
+        _parts.add(id);
+        await _rememberPart(id, piece);
       }
-      content = await _encodeEnvelope(_compress({'parts': ids}), key, 2);
+      ids.add(id);
     }
+    // Publish the mutable index last, conditional on the version we merged.
+    final bytes =
+        snapshot.inline ??
+        utf8.encode(jsonEncode({'version': 3, 'parts': ids}));
     await api(
       _path(login),
       method: 'PUT',
       body: {
         'message': 'Sync Reading library',
-        'content': content,
+        'content': base64Encode(bytes),
         'sha': ?sha,
       },
     );
@@ -518,18 +499,28 @@ class GithubSyncStore {
   }
 }
 
+Object? _decodeIndex(List<int> bytes) => jsonDecode(utf8.decode(bytes));
+
+Map _validate(Object? data) {
+  if (data is! Map || data['books'] is! Map || data['library'] is! Map) {
+    throw const FormatException('同步记录不完整');
+  }
+  return data;
+}
+
 const _maxSnapshot = 64 * 1024 * 1024;
 String _hash(List<int> bytes) => crypto.sha256.convert(bytes).toString();
 
 // Boundaries depend on the most recent bytes, so inserting a book only
 // invalidates its neighborhood instead of shifting every subsequent chunk.
-List<List<int>> _splitSnapshot(Map data) {
-  final bytes = utf8.encode(jsonEncode(data));
-  if (bytes.length > _maxSnapshot)
+({List<int>? inline, List<List<int>> parts}) _splitSnapshot(Map data) {
+  final json = jsonEncode(data);
+  final bytes = utf8.encode(json);
+  if (bytes.length > _maxSnapshot) {
     throw const FormatException('同步记录超过 64 MiB，云端未覆盖');
-  if (bytes.length <= 4 * 1024 * 1024) {
-    final compressed = gzip.encode(bytes);
-    if (compressed.length <= 640000) return [compressed];
+  }
+  if (bytes.length <= 640000) {
+    return (inline: utf8.encode('{"version":3,"data":$json}'), parts: const []);
   }
   final result = <List<int>>[];
   var start = 0, fingerprint = 0;
@@ -543,15 +534,7 @@ List<List<int>> _splitSnapshot(Map data) {
       start = i + 1;
     }
   }
-  // A single incompressible chunk must not be mistaken for the v1 format.
-  if (result.length == 1) {
-    final middle = bytes.length ~/ 2;
-    return [
-      gzip.encode(bytes.sublist(0, middle)),
-      gzip.encode(bytes.sublist(middle)),
-    ];
-  }
-  return result;
+  return (inline: null, parts: result);
 }
 
 final _gear = List.generate(
@@ -565,82 +548,32 @@ final _gear = List.generate(
 Map _joinChunks(List<List<int>> chunks) {
   final bytes = BytesBuilder(copy: false);
   for (final chunk in chunks) {
-    final plain = gzip.decode(chunk);
-    if (plain.length > 768000 || bytes.length + plain.length > _maxSnapshot)
-      throw const FormatException('同步分片长度异常');
-    bytes.add(plain);
+    final sink = _ChunkSink(bytes);
+    gzip.decoder.startChunkedConversion(sink)
+      ..add(chunk)
+      ..close();
   }
-  final data = jsonDecode(utf8.decode(bytes.takeBytes()));
-  if (data is! Map || data['books'] is! Map || data['library'] is! Map)
-    throw const FormatException('同步记录不完整');
-  return data;
+  return _validate(jsonDecode(utf8.decode(bytes.takeBytes())));
+}
+
+// Limit decompression while streaming, before allocating a whole bad chunk.
+class _ChunkSink implements Sink<List<int>> {
+  _ChunkSink(this.output);
+  final BytesBuilder output;
+  int size = 0;
+  @override
+  void add(List<int> data) {
+    size += data.length;
+    if (size > 768000 || output.length + data.length > _maxSnapshot) {
+      throw const FormatException('同步分片长度异常');
+    }
+    output.add(data);
+  }
+
+  @override
+  void close() {}
 }
 
 class SyncConflict implements Exception {
   const SyncConflict();
-}
-
-Future<String> deriveSyncKey((String, int) input) async {
-  final key =
-      await Pbkdf2(
-        macAlgorithm: Hmac.sha256(),
-        iterations: 600000,
-        bits: 256,
-      ).deriveKeyFromPassword(
-        password: input.$1,
-        nonce: utf8.encode('Reading-Sync/v1/${input.$2}'),
-      );
-  return base64Encode(await key.extractBytes());
-}
-
-Future<String> encodeSnapshot(Map data, SecretKey key) async {
-  return _encodeEnvelope(await compute(_compress, data), key, 1);
-}
-
-Future<String> _encodeEnvelope(
-  List<int> plain,
-  SecretKey key,
-  int version,
-) async {
-  final box = await AesGcm.with256bits().encrypt(plain, secretKey: key);
-  return base64Encode(
-    utf8.encode(
-      jsonEncode({
-        'version': version,
-        'data': base64Encode(box.concatenation()),
-      }),
-    ),
-  );
-}
-
-List<int> _compress(Map data) => gzip.encode(utf8.encode(jsonEncode(data)));
-Map _decompress(List<int> bytes) =>
-    jsonDecode(utf8.decode(gzip.decode(bytes))) as Map;
-Future<Map> decodeSnapshot(String content, SecretKey key) async {
-  final decoded = await _decodeEnvelope(content, key);
-  if (decoded.version != 1) throw const FormatException('需要分片读取');
-  return decoded.record;
-}
-
-Future<({int version, Map record})> _decodeEnvelope(
-  String content,
-  SecretKey key,
-) async {
-  try {
-    final envelope = jsonDecode(utf8.decode(base64Decode(content)));
-    final version = envelope['version'];
-    if (version != 1 && version != 2) throw const FormatException();
-    final box = SecretBox.fromConcatenation(
-      base64Decode(envelope['data']),
-      nonceLength: 12,
-      macLength: 16,
-    );
-    final bytes = await AesGcm.with256bits().decrypt(box, secretKey: key);
-    final data = await compute(_decompress, bytes);
-    if (version == 1
-        ? data['books'] is Map && data['library'] is Map
-        : data['parts'] is List)
-      return (version: version as int, record: data);
-  } catch (_) {}
-  throw const FormatException('同步密码不正确或云端格式不兼容，未覆盖数据');
 }

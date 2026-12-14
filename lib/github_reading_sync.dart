@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart' as hash;
-import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'auto_novel_repository.dart';
@@ -76,7 +75,7 @@ class GithubReadingSync extends ChangeNotifier {
   ];
   GithubCoverSync? _covers;
   Map? _credentials;
-  String get _scope => 'githubReading.v1.${_credentials!['uid']}';
+  String get _scope => 'githubReading.v3.${_credentials!['uid']}';
   void _update() {
     if (!closed) notifyListeners();
   }
@@ -89,9 +88,13 @@ class GithubReadingSync extends ChangeNotifier {
         final saved = jsonDecode(raw) as Map;
         try {
           GithubSession.fromVault(saved);
+          // Require an explicit login before uploading readable data for
+          // anyone who previously enabled password-encrypted sync.
+          if (saved.containsKey('key')) {
+            throw const FormatException('同步已取消额外加密，请重新登录 GitHub 启用新版同步');
+          }
           _credentials = saved;
         } on FormatException catch (error) {
-          // Never replay an OAuth App token or PAT after the switch.
           await _vault.invokeMethod<void>('write', null);
           message = error.message;
         }
@@ -159,19 +162,22 @@ class GithubReadingSync extends ChangeNotifier {
     }
   }
 
-  Future<void> connect(GithubSession session, String password) async {
+  Future<void> connect(GithubSession session, {bool Function()? active}) async {
     if (busy || login != null) return;
     busy = true;
     message = '正在校验私有仓库';
+    Map? verified;
     _update();
     try {
       final store = GithubSyncStore(session.token);
       final user = await store.verify();
-      final key = await compute(deriveSyncKey, (password, user['id'] as int));
-      await store.read(user['login'], SecretKey(base64Decode(key)));
+      verified = user;
+      if (closed || active?.call() == false) {
+        message = null;
+        return;
+      }
       final credentials = {
         ...session.toVault(),
-        'key': key,
         'uid': user['id'],
         'login': user['login'],
       };
@@ -184,7 +190,7 @@ class GithubReadingSync extends ChangeNotifier {
       busy = false;
       _update();
     }
-    if (login != null) await sync();
+    if (login != null) await _sync(verified: verified);
   }
 
   bool _temporary(Object e) =>
@@ -203,7 +209,9 @@ class GithubReadingSync extends ChangeNotifier {
       unawaited(sync());
   }
 
-  Future<void> sync() async {
+  Future<void> sync() => _sync();
+
+  Future<void> _sync({Map? verified}) async {
     final credentials = _credentials;
     if (credentials == null || busy || closed) return;
     _cancelPending();
@@ -217,7 +225,6 @@ class GithubReadingSync extends ChangeNotifier {
       if (!identical(previous, session)) {
         // GitHub rotates both tokens. Persist the new pair before reading books.
         final updated = {
-          'key': credentials['key'],
           'uid': credentials['uid'],
           'login': credentials['login'],
           ...session.toVault(),
@@ -227,15 +234,16 @@ class GithubReadingSync extends ChangeNotifier {
       }
       if (closed) return;
       final store = GithubSyncStore(session.token);
-      final key = SecretKey(base64Decode(credentials['key']));
       // A lost PUT response can mean the commit already landed. Always
       // re-read its SHA and merge again rather than replaying the old PUT.
       for (int attempt = 0; attempt < 3; attempt++) {
         try {
-          final user = await store.verify();
+          final user = attempt == 0 && verified != null
+              ? verified
+              : await store.verify();
           if (user['id'] != credentials['uid'])
             throw const FormatException('GitHub 账号已变化，请重新连接');
-          final remote = await store.read(user['login'], key);
+          final remote = await store.read(user['login']);
           if (closed) return;
           // Imported changes notify the same listeners as real edits. Only
           // suppress this merge's notifications, never concurrent UI writes.
@@ -246,7 +254,7 @@ class GithubReadingSync extends ChangeNotifier {
           if (closed) return;
           var coversReady = false;
           try {
-            coversReady = await _covers!.exchange(store, user['login'], key, {
+            coversReady = await _covers!.exchange(store, user['login'], {
               ...data['books'] as Map,
               for (final e in (data['history'] as Map).entries)
                 if (e.value['meta'] != null && e.value['hidden'] != true)
@@ -257,7 +265,7 @@ class GithubReadingSync extends ChangeNotifier {
           }
           if (closed) return;
           if (jsonEncode(remote.data) != jsonEncode(data))
-            await store.write(user['login'], key, remote.sha, data);
+            await store.write(user['login'], remote.sha, data);
           if (coversReady) _covers!.committed();
           await runZoned(
             () => _publish(_scope, data['books'], data['history']),
