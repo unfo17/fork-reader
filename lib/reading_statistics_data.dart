@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'bookmark_library_page.dart';
 import 'catalog.dart';
 import 'library_state.dart';
+import 'book_identity.dart';
 import 'offline_repository.dart';
 import 'reading_activity.dart';
 import 'reading_statistics_analysis.dart';
@@ -203,7 +204,7 @@ class ReadingStatisticsData {
       final count = book.chapters.isEmpty
           ? book.chapterCount
           : book.chapters.length;
-      final position = state.positionFor(id);
+      final position = state.displayPositionFor(id);
       final chapter = position == null
           ? state.chapterFor(id)
           : book.chapters.isEmpty
@@ -231,10 +232,14 @@ class ReadingStatisticsData {
           ),
     ]);
     onlineBooks = state.shelf.length;
-    localBooks = local?.books.length ?? 0;
+    final localIds = {
+      ...?local?.books.map((book) => book.id),
+      ...state.cloudBooks.keys.where(isLocalBook),
+    };
+    localBooks = localIds.length;
     final collection = <int, Novel>{
       for (final id in state.shelf) id: ?known(id),
-      for (final book in local?.books ?? const <Novel>[]) book.id: book,
+      for (final id in localIds) id: ?known(id),
     };
     collectionBooks = List.unmodifiable(collection.values);
     final genreCounts = <String, int>{};

@@ -1,8 +1,8 @@
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
 
 import 'app_interactions.dart';
 import 'app_ui.dart';
+import 'auto_novel_repository.dart';
 import 'bookmark_library_page.dart';
 import 'reading_statistics_page.dart';
 import 'catalog.dart';
@@ -10,6 +10,7 @@ import 'dock_layout.dart';
 import 'archive_feature_ui.dart';
 import 'library_state.dart';
 import 'offline_repository.dart';
+import 'offline_widgets.dart';
 import 'settings_page.dart';
 import 'ui_notifiers.dart';
 import 'updates/app_updates.dart';
@@ -23,12 +24,14 @@ class MyPage extends StatelessWidget {
     this.onOpenReadingHistory,
     this.cachePageBuilder,
     this.showHeader = true,
+    this.onOpenSourceExtensions,
   });
   final LibraryState state;
   final NovelRepository repository;
   final void Function(BuildContext)? onOpenReadingHistory;
   final WidgetBuilder? cachePageBuilder;
   final bool showHeader;
+  final void Function(BuildContext)? onOpenSourceExtensions;
 
   Widget buildHeader(BuildContext context) => const Align(
     alignment: Alignment.centerLeft,
@@ -100,7 +103,19 @@ class MyPage extends StatelessWidget {
                       state: state,
                       onOpenReadingHistory: onOpenReadingHistory,
                       cachePageBuilder: cachePageBuilder,
+                      cacheTasksPageBuilder: switch (repository) {
+                        final OfflineNovelRepository offline => (_) => OfflineCacheTasksPage(repository: offline),
+                        _ => null,
+                      },
                       showHeader: false,
+                      online: switch (repository) {
+                        OfflineNovelRepository(
+                          remote: final AutoNovelRepository source,
+                        ) => source,
+                        final AutoNovelRepository source => source,
+                        _ => null,
+                      },
+                      onOpenSourceExtensions: onOpenSourceExtensions,
                     ),
                   ),
                   reduceMotion: state.reduceMotion,

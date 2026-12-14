@@ -12,8 +12,10 @@ import 'app_window_insets.dart';
 import 'app_licenses.dart';
 import 'app_repository.dart';
 import 'catalog.dart';
-import 'legacy_wenku_repository.dart';
+import 'auto_novel_repository.dart';
+import 'novalpie_session.dart';
 import 'library_state.dart';
+import 'github_reading_sync.dart';
 import 'local_platform.dart';
 import 'local_series_actions.dart';
 import 'listening/audio_output.dart';
@@ -78,13 +80,33 @@ Future<void> main() async {
       WidgetsBinding.instance.platformDispatcher.platformBrightness,
   };
   SystemChrome.setSystemUIOverlayStyle(novelSystemUiStyle(brightness));
-  const remote = LegacyWenkuRepository();
-  final repository = LocalPlatform.fileActions
-      ? await openApplicationLibrary(remote: remote, network: network)
+  final preferences = await SharedPreferences.getInstance();
+  final online = LocalPlatform.fileActions
+      ? AutoNovelRepository(
+          preferences,
+          novalPieSession: LocalPlatform.android || LocalPlatform.ios
+              ? NovalPieSession(preferences) : null,
+        )
+      : null;
+  final onlineSessions = online?.restoreInstalledSessions() ?? Future<void>.value();
+  final repository = online != null
+      ? await openApplicationLibrary(
+          remote: online,
+          network: network,
+        )
       : const DemoNovelRepository();
   if (repository is OfflineNovelRepository) {
     ReaderIllustrationCache.shared.offlineReader =
         repository.cache.readIllustration;
+    await repository.restoreCacheTasks(resume: false);
+    binding.addPostFrameCallback((_) {
+      unawaited(onlineSessions.then((_) {
+        repository.cacheLifecycleChanged(
+          binding.lifecycleState == AppLifecycleState.resumed,
+        );
+        repository.resumeRestoredCacheTasks();
+      }));
+    });
   }
   if (repository is OfflineNovelRepository && repository.local != null) {
     await reconcileLocalSeries(repository.local!, state);
@@ -170,6 +192,7 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
   final _home = GlobalKey<HomeShellState>();
   final _readerHandoff = ReaderHandoffNavigation();
   LanReadingSync? _lanSync;
+  GithubReadingSync? _cloud;
   late ReadingWidgetController _readingWidgets =
       ReadingWidgetController.forState(state);
   late ReadingWidgetCards _widgetCards = ReadingWidgetCards.forState(state);
@@ -184,6 +207,7 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
   bool _startupReadingConsumed = false;
   bool _startupInboxReady = false, _startupUpdatesReady = false;
   bool _startupReadingQueued = false;
+  bool _checkSourcesOnResume = false;
   @override
   void initState() {
     super.initState();
@@ -201,6 +225,18 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
       }),
     );
     unawaited(_prepareReadingWidgets());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _checkSourceUpdates();
+    });
+  }
+
+  void _checkSourceUpdates() {
+    final remote = switch (repository) {
+      OfflineNovelRepository(remote: final AutoNovelRepository source) => source,
+      final AutoNovelRepository source => source,
+      _ => null,
+    };
+    if (remote != null) unawaited(remote.extensions.checkForUpdates());
   }
 
   Future<void> _prepareReadingWidgets() async {
@@ -537,6 +573,22 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
       preferences: preferences,
       books: books,
     );
+    sync.handoff.confirmRequest=(device,book)async{
+      final context=_navigator.currentState?.overlay?.context;
+      if(context==null || WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return false;
+      final reading = _readerHandoff.currentBookId;
+      return await showJellySheet<bool>(
+        context: context,
+        reduceMotion: state.effectiveReduceMotion,
+        surfaceWrapper: reading == null ? null : (child) =>
+            ReaderAppearance(state: state, bookId: reading, child: child),
+        builder: (_) => LanConfirmBookSheet(device: device, book: book),
+      ) ?? false;
+    };
+    if(LocalPlatform.android && source is OfflineNovelRepository && source.remote is AutoNovelRepository){
+      _cloud=GithubReadingSync(sync,source.remote as AutoNovelRepository);
+      unawaited(_cloud!.initialize());
+    }
     setState(() => _lanSync = sync);
     await sync.initialize();
   }
@@ -595,6 +647,24 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
+    if (lifecycle == AppLifecycleState.paused ||
+        lifecycle == AppLifecycleState.hidden) {
+      _cloud?.background();
+      _checkSourcesOnResume = true;
+    } else if (lifecycle == AppLifecycleState.resumed && _checkSourcesOnResume) {
+      _cloud?.autoSync();
+      _checkSourcesOnResume = false;
+      _checkSourceUpdates();
+    }
+    if (repository case final OfflineNovelRepository offline) {
+      if (lifecycle == AppLifecycleState.resumed) {
+        offline.cacheLifecycleChanged(true);
+      }
+      if (lifecycle == AppLifecycleState.paused ||
+          lifecycle == AppLifecycleState.hidden) {
+        offline.cacheLifecycleChanged(false);
+      }
+    }
     if (_returningFromWidgetConfiguration &&
         (lifecycle == AppLifecycleState.paused ||
             lifecycle == AppLifecycleState.hidden ||
@@ -626,6 +696,7 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
     _updateNavigation.dispose();
     updates?.removeListener(_queueStartupReading);
     _readerHandoff.dispose();
+    _cloud?.dispose();
     _lanSync?.dispose();
     _readingWidgets.dispose();
     ReadingWidgetBridge.stop();

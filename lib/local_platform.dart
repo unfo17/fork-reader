@@ -101,7 +101,7 @@ abstract final class LocalPlatform {
   static void reader(
     Object owner, {
     required bool active,
-    required LibraryState state,
+    required ReaderPreferences preferences,
     ValueChanged<int>? onPage,
     bool pageKeysActive = true,
   }) {
@@ -121,7 +121,7 @@ abstract final class LocalPlatform {
       return;
     }
     if (ios || harmony) {
-      final hidden = active && state.readerPreferences.hideSystemStatus;
+      final hidden = active && preferences.hideSystemStatus;
       if (hidden != _iosStatusHidden) {
         _iosStatusHidden = hidden;
         SystemChrome.setEnabledSystemUIMode(
@@ -138,9 +138,9 @@ abstract final class LocalPlatform {
               volumePaging &&
               active &&
               pageKeysActive &&
-              state.readerPreferences.volumePaging,
-          'brightness': active ? state.readerPreferences.brightness : null,
-          'hideStatusBar': active && state.readerPreferences.hideSystemStatus,
+              preferences.volumePaging,
+          'brightness': active ? preferences.brightness : null,
+          'hideStatusBar': active && preferences.hideSystemStatus,
         })
         .catchError((Object _) {});
   }
@@ -169,10 +169,12 @@ class ReaderScreenBinding extends StatefulWidget {
   const ReaderScreenBinding({
     super.key,
     required this.state,
+    this.bookId,
     this.onPage,
     this.readerOverlayOpen,
   });
   final LibraryState state;
+  final int? bookId;
   final ValueChanged<int>? onPage;
   // Read at route/lifecycle changes: opening a sheet need not rebuild the book.
   final ValueGetter<bool>? readerOverlayOpen;
@@ -199,11 +201,14 @@ class _ReaderScreenBindingState extends State<ReaderScreenBinding>
         mounted &&
         _foreground &&
         (_current || widget.readerOverlayOpen?.call() == true);
-    LocalPlatform.keepScreen(this, active && widget.state.keepScreenOn);
+    LocalPlatform.keepScreen(
+      this,
+      active && widget.state.keepScreenOnFor(widget.bookId),
+    );
     LocalPlatform.reader(
       this,
       active: active,
-      state: widget.state,
+      preferences: widget.state.readerPreferencesFor(widget.bookId),
       onPage: widget.onPage,
       pageKeysActive: _current,
     );
@@ -222,6 +227,8 @@ class _ReaderScreenBindingState extends State<ReaderScreenBinding>
     if (oldWidget.state != widget.state) {
       oldWidget.state.readerBehaviorChanges.removeListener(_update);
       widget.state.readerBehaviorChanges.addListener(_update);
+    }
+    if (oldWidget.state != widget.state || oldWidget.bookId != widget.bookId) {
       _update();
     }
   }
@@ -237,7 +244,11 @@ class _ReaderScreenBindingState extends State<ReaderScreenBinding>
     widget.state.readerBehaviorChanges.removeListener(_update);
     WidgetsBinding.instance.removeObserver(this);
     LocalPlatform.keepScreen(this, false);
-    LocalPlatform.reader(this, active: false, state: widget.state);
+    LocalPlatform.reader(
+      this,
+      active: false,
+      preferences: widget.state.readerPreferencesFor(widget.bookId),
+    );
     super.dispose();
   }
 
@@ -250,9 +261,11 @@ class ReaderBrightnessGesture extends StatefulWidget {
     super.key,
     required this.state,
     required this.onChanged,
+    this.bookId,
     this.onExitSwipe,
   });
   final LibraryState state;
+  final int? bookId;
   final void Function(ReaderPreferences value, bool persist) onChanged;
   final VoidCallback? onExitSwipe;
   @override
@@ -261,6 +274,9 @@ class ReaderBrightnessGesture extends StatefulWidget {
 }
 
 class _ReaderBrightnessGestureState extends State<ReaderBrightnessGesture> {
+  ReaderPreferences get _preferences =>
+      widget.state.readerPreferencesFor(widget.bookId);
+
   double? _base;
   double _delta = 0;
   double _horizontal = 0;
@@ -290,7 +306,7 @@ class _ReaderBrightnessGestureState extends State<ReaderBrightnessGesture> {
     _lastHapticStep = step;
     _lastHapticValue = brightness;
     widget.onChanged(
-      widget.state.readerPreferences.copyWith(brightness: brightness),
+      _preferences.copyWith(brightness: brightness),
       persist,
     );
   }
@@ -303,7 +319,7 @@ class _ReaderBrightnessGestureState extends State<ReaderBrightnessGesture> {
     _hasHapticStep = false;
     _fineAdjustmentPending = false;
     _pointerReleased = false;
-    _base = widget.state.readerPreferences.brightness;
+    _base = _preferences.brightness;
     if (_base == null) {
       try {
         final value = await LocalPlatform.readerControls.invokeMethod<double>(
@@ -342,7 +358,7 @@ class _ReaderBrightnessGestureState extends State<ReaderBrightnessGesture> {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: widget.state.readerSettingsChanges,
     builder: (context, _) {
-      final brightness = widget.state.readerPreferences.edgeBrightness;
+      final brightness = _preferences.edgeBrightness;
       final exit = widget.onExitSwipe;
       if (!brightness && exit == null) return const SizedBox.shrink();
       return Listener(

@@ -9,8 +9,6 @@ import 'release_notices.dart';
 import 'current_release_content.dart';
 
 export 'release_notices.dart' show currentReleaseSourcePolicy;
-export 'current_release_content.dart'
-    show ReleaseSection, currentReleaseSummary, currentReleaseSections;
 
 class CurrentReleaseCard extends StatelessWidget {
   const CurrentReleaseCard({super.key, this.updates});
@@ -18,41 +16,37 @@ class CurrentReleaseCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final service = updates;
-    Widget card() => ContentPanel(
-      key: const ValueKey('current-release-card'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ArchiveSection(
-            title: '本版更新',
-            code:
-                'RELEASE / ${service?.installed?.version ?? currentAppVersion}',
-          ),
-          const SizedBox(height: 12),
-          for (final item in currentReleaseSummary)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: ReleaseNotes(
-                item == currentReleaseSourcePolicy ? '**$item**' : '- $item',
-                style: TextStyle(
-                  fontSize: item == currentReleaseSourcePolicy ? 16 : 13,
-                  fontWeight: item == currentReleaseSourcePolicy
-                      ? FontWeight.w700
-                      : FontWeight.normal,
-                  height: 1.6,
-                ),
+    Widget card() {
+      final version = service?.installed?.version ?? currentAppVersion;
+      return ContentPanel(
+        key: const ValueKey('current-release-card'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ArchiveSection(title: '本版更新', code: 'RELEASE / $version'),
+            const SizedBox(height: 12),
+            FutureBuilder<List<String>>(
+              future: loadReleaseItems(version),
+              builder: (context, snapshot) => ReleaseNotes(
+                (snapshot.data ?? const [])
+                    .take(3)
+                    .map((item) => '- $item')
+                    .join('\n'),
+                style: const TextStyle(fontSize: 13, height: 1.6),
               ),
             ),
-          const SizedBox(height: 6),
-          GlassTextButton(
-            key: const ValueKey('view-current-release-details'),
-            onPressed: () =>
-                showInstalledReleaseNotes(context, updates: service),
-            child: const AppText('查看详细更新说明'),
-          ),
-        ],
-      ),
-    );
+            const SizedBox(height: 6),
+            GlassTextButton(
+              key: const ValueKey('view-current-release-details'),
+              onPressed: () =>
+                  showInstalledReleaseNotes(context, updates: service),
+              child: const AppText('查看详细更新说明'),
+            ),
+          ],
+        ),
+      );
+    }
+
     return service == null
         ? card()
         : AnimatedBuilder(animation: service, builder: (_, _) => card());
@@ -73,6 +67,9 @@ Future<bool> showInstalledReleaseNotes(
     if (!context.mounted) return false;
   }
   final installed = updates?.installed;
+  final version = installed?.version ?? currentAppVersion;
+  final sections = installedReleaseSections(await loadReleaseItems(version));
+  if (!context.mounted) return false;
   final appearance = GlassAppearance.of(context);
   final reduced = MediaQuery.disableAnimationsOf(context);
   final completed =
@@ -95,8 +92,9 @@ Future<bool> showInstalledReleaseNotes(
             child: PopScope(
               canPop: !automatic,
               child: _ReleaseDetails(
-                version: installed?.version ?? currentAppVersion,
+                version: version,
                 build: installed?.build ?? currentAppBuild,
+                sections: sections,
               ),
             ),
           ),
@@ -126,18 +124,21 @@ class _ReleaseDetailsRoute extends RawDialogRoute<bool>
 }
 
 class _ReleaseDetails extends StatefulWidget {
-  const _ReleaseDetails({required this.version, required this.build});
+  const _ReleaseDetails({
+    required this.version,
+    required this.build,
+    required this.sections,
+  });
   final String version;
   final int build;
+  final List<ReleaseSection> sections;
   @override
   State<_ReleaseDetails> createState() => _ReleaseDetailsState();
 }
 
 class _ReleaseDetailsState extends State<_ReleaseDetails> {
   final _pages = PageController();
-  final _sections = currentReleaseSections
-      .where((s) => s.items.isNotEmpty)
-      .toList(growable: false);
+  List<ReleaseSection> get _sections => widget.sections;
   int _page = 0;
   bool _moving = false;
   bool _userPaging = false;
@@ -287,9 +288,9 @@ class _ReleaseDetailsState extends State<_ReleaseDetails> {
                                         child: ReleaseNotes(
                                           item == currentReleaseSourcePolicy
                                               ? '> **$item**'
-                                              : index == 0
-                                              ? item
-                                              : '- $item',
+                                              : _sections[index].title == '本次更新'
+                                              ? '- $item'
+                                              : item,
                                           style: TextStyle(
                                             fontSize:
                                                 item ==

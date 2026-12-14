@@ -24,20 +24,28 @@ bool shelfContentMatchesReading(
 void sortShelfContentIds(
   List<int> ids,
   BookShelfContentSort sort, {
+  bool Function(int)? isUnimported,
   required int Function(int) readAt,
   required int Function(int) addedAt,
   required String Function(int) title,
 }) {
   if (sort == BookShelfContentSort.original) return;
   final times = switch (sort) {
-    BookShelfContentSort.recentRead => {for (final id in ids) id: readAt(id)},
+    BookShelfContentSort.recentRead ||
+    BookShelfContentSort.unimported => {for (final id in ids) id: readAt(id)},
     BookShelfContentSort.recentAdded => {for (final id in ids) id: addedAt(id)},
     _ => const <int, int>{},
   };
   final titles = sort == BookShelfContentSort.title
       ? {for (final id in ids) id: title(id)}
       : const <int, String>{};
+  final missing =
+      sort == BookShelfContentSort.unimported && isUnimported != null
+      ? ids.where(isUnimported).toSet()
+      : const <int>{};
   ids.sort((a, b) {
+    if (missing.contains(a) != missing.contains(b))
+      return missing.contains(a) ? -1 : 1;
     final order = sort == BookShelfContentSort.title
         ? titles[a]!.compareTo(titles[b]!)
         : times[b]!.compareTo(times[a]!);

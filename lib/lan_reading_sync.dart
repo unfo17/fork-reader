@@ -337,6 +337,21 @@ class LanReadingSync extends ChangeNotifier with WidgetsBindingObserver {
     if (!_closed) notifyListeners();
   }
 
+  Future<LibraryIncrementalSync> cloudJournal() async {
+    const key = 'githubReading.actor';
+    final actor = preferences.getString(key) ?? deviceId ?? newLanDeviceId();
+    if (preferences.getString(key) == null)
+      await preferences.setString(key, actor);
+    final journal = librarySync ??= LibraryIncrementalSync(
+      actor: actor,
+      state: state,
+      preferences: preferences,
+      books: books,
+    )..addListener(_notify);
+    await journal.initialize();
+    return journal;
+  }
+
   Future<void> initialize() async {
     _observe();
     await handoff.initializeStorage();

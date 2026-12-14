@@ -1,7 +1,13 @@
 import 'dart:convert';
 
 /// Ordering of the featured region, independent of the collection below it.
-enum BookShelfContentSort { original, recentRead, recentAdded, title }
+enum BookShelfContentSort {
+  original,
+  recentRead,
+  recentAdded,
+  title,
+  unimported,
+}
 
 /// Dynamic queries remain selected when the current source has no matches.
 /// Their absence is not deletion of a named organization category.
@@ -45,7 +51,14 @@ class BookShelfContentPreferences {
     'reading',
     'finished',
   };
-  static const sources = {'all', 'local', 'cached', 'online', 'history'};
+  static const sources = {
+    'all',
+    'local',
+    'cached',
+    'online',
+    'history',
+    'unimported',
+  };
 
   final bool followCollection;
   final String category;

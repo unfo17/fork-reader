@@ -284,7 +284,7 @@ class ReadingWidgetCards extends ChangeNotifier {
         if (previous?.signature == signature &&
             (await Future.wait(previous!.images.values.map((path) => File(path).exists())))
                 .every((exists) => exists)) {
-          images = previous!.images;
+          images = previous.images;
         } else {
           images = {};
           await warmReadingDesktopImages(value);

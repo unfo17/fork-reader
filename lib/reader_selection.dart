@@ -531,7 +531,146 @@ Widget _selectionAction({
   ),
 );
 
-/// The same reader action buttons for a native Readium selection.
+/// Endpoints of a DOM selection in logical reader coordinates.
+typedef ReaderRangeHandles = ({Rect start, Rect end, bool rtl});
+
+/// Android EPUBs keep a DOM range for text and locator resolution. The touch
+/// handles and magnifier are the same Material controls as SelectionArea.
+class ReaderSelectionOverlay extends StatefulWidget {
+  const ReaderSelectionOverlay({
+    super.key,
+    required this.handles,
+    required this.bounds,
+    required this.onAction,
+    required this.onMove,
+    required this.onDismiss,
+  });
+  final ReaderRangeHandles? handles;
+  final Rect bounds;
+  final ValueChanged<String> onAction;
+  final void Function(bool start, Offset point) onMove;
+  final VoidCallback onDismiss;
+
+  @override
+  State<ReaderSelectionOverlay> createState() => _ReaderSelectionOverlayState();
+}
+
+class _ReaderSelectionOverlayState extends State<ReaderSelectionOverlay> {
+  final _info = ValueNotifier(MagnifierInfo.empty);
+  int? _pointer;
+  bool _movingStart = false;
+  Offset _offset = Offset.zero;
+
+  @override
+  void didUpdateWidget(ReaderSelectionOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final handles = widget.handles;
+    if (handles == null) _pointer = null;
+    if (_pointer == null || handles == null) return;
+    final info = _info.value;
+    final caret = _movingStart ? handles.start : handles.end;
+    if (caret.center.dy == info.caretRect.center.dy) return;
+    _info.value = MagnifierInfo(
+      globalGesturePosition: info.globalGesturePosition,
+      caretRect: caret,
+      fieldBounds: info.fieldBounds,
+      currentLineBoundaries: info.currentLineBoundaries,
+    );
+  }
+
+  @override
+  void dispose() {
+    _info.dispose();
+    super.dispose();
+  }
+
+  void _finish(PointerEvent event) {
+    if (event.pointer == _pointer) setState(() => _pointer = null);
+  }
+
+  Widget _handle(ReaderRangeHandles handles, bool start, Size size) {
+    final caret = start ? handles.start : handles.end;
+    final type = start != handles.rtl
+        ? TextSelectionHandleType.left
+        : TextSelectionHandleType.right;
+    final controls = materialTextSelectionHandleControls;
+    final anchor = controls.getHandleAnchor(type, caret.height);
+    final handleSize = controls.getHandleSize(caret.height);
+    final center = caret.bottomCenter - anchor + handleSize.center(Offset.zero);
+    void update(PointerEvent event) {
+      if (_pointer != event.pointer) return;
+      final target = event.position + _offset;
+      final point = Offset(target.dx.clamp(0.0, size.width), target.dy.clamp(0.0, size.height));
+      _info.value = MagnifierInfo(
+        globalGesturePosition: point,
+        // Material animates every change of caret Y. Follow the actual line
+        // for Y so finger jitter does not restart that animation each frame.
+        caretRect: caret,
+        fieldBounds: Offset.zero & size,
+        currentLineBoundaries: Offset.zero & size,
+      );
+      if (event is PointerMoveEvent) widget.onMove(start, point);
+    }
+    return ValueListenableBuilder<MagnifierInfo>(
+      valueListenable: _info,
+      builder: (context, info, child) {
+        // Paint the grabbed handle immediately, even while the WebView is
+        // still resolving the text boundary. Snap to the caret on release.
+        final delta = _pointer != null && _movingStart == start
+            ? info.globalGesturePosition - caret.center
+            : Offset.zero;
+        return Positioned(
+          key: ValueKey('reader-handle-$start'),
+          left: center.dx + delta.dx - 22,
+          top: center.dy + delta.dy - 22,
+          width: 44,
+          height: 44,
+          child: child!,
+        );
+      },
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (event) {
+          if (_pointer != null) return;
+          AppHaptics.play(context, HapticCue.selection);
+          _movingStart = start;
+          _offset = caret.center - event.position;
+          setState(() => _pointer = event.pointer);
+          update(event);
+        },
+        onPointerMove: update,
+        onPointerUp: _finish,
+        onPointerCancel: _finish,
+        child: Center(child: IgnorePointer(
+          child: controls.buildHandle(context, type, caret.height),
+        )),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final menu = ReaderNativeSelectionToolbar(
+      bounds: widget.bounds, onAction: widget.onAction,
+    );
+    final handles = widget.handles;
+    // WebViews without CSS Highlights retain native handles and native loupe.
+    if (handles == null) return menu;
+    return LayoutBuilder(builder: (context, constraints) {
+      return Stack(fit: StackFit.expand, children: [
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onDismiss,
+          onPanStart: (_) => widget.onDismiss(),
+        ),
+        _handle(handles, true, constraints.biggest),
+        _handle(handles, false, constraints.biggest),
+        if (_pointer == null) menu else TextMagnifier(magnifierInfo: _info),
+      ]);
+    });
+  }
+}
+
 class ReaderNativeSelectionToolbar extends StatelessWidget {
   const ReaderNativeSelectionToolbar({
     super.key,
@@ -563,6 +702,36 @@ class ReaderNativeSelectionToolbar extends StatelessWidget {
   );
 }
 
+// Keep the toolbar inside the reader even when a range spans the whole page.
+class _SafeToolbarLayout extends TextSelectionToolbarLayoutDelegate {
+  _SafeToolbarLayout({required super.anchorAbove, required super.anchorBelow, required this.insets});
+  final EdgeInsets insets;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      constraints.loosen().deflate(insets + const EdgeInsets.all(6));
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final top = insets.top + 6;
+    final bottom = size.height - insets.bottom - childSize.height - 6;
+    final left = insets.left + 6;
+    final right = size.width - insets.right - childSize.width - 6;
+    final above = anchorAbove.dy - childSize.height;
+    final preferAbove = above >= top || (anchorBelow.dy > bottom &&
+        top - above <= anchorBelow.dy - bottom);
+    final anchor = preferAbove ? anchorAbove : anchorBelow;
+    return Offset(
+      right < left ? left : (anchor.dx - childSize.width / 2).clamp(left, right),
+      bottom < top ? top : (preferAbove ? above : anchor.dy).clamp(top, bottom),
+    );
+  }
+
+  @override
+  bool shouldRelayout(_SafeToolbarLayout oldDelegate) =>
+      insets != oldDelegate.insets || super.shouldRelayout(oldDelegate);
+}
+
 class _ReaderSelectionMenu extends StatelessWidget {
   const _ReaderSelectionMenu({required this.anchors, required this.actions});
   final TextSelectionToolbarAnchors anchors;
@@ -570,11 +739,12 @@ class _ReaderSelectionMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CustomSingleChildLayout(
-    delegate: TextSelectionToolbarLayoutDelegate(
+    delegate: _SafeToolbarLayout(
+      insets: MediaQuery.viewPaddingOf(context),
       anchorAbove: anchors.primaryAnchor - const Offset(0, 8),
       anchorBelow:
           (anchors.secondaryAnchor ?? anchors.primaryAnchor) +
-          const Offset(0, 8),
+          const Offset(0, 28),
     ),
     child: Material(
       type: MaterialType.transparency,

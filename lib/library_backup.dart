@@ -42,6 +42,7 @@ final backupPreferenceKeys = <String>{
   'forcePortrait',
   'readerPreferences',
   'checkAppUpdates',
+  'appPreviewPlan',
   'appTypeface',
   'appCustomFont',
   'readerTypeface',
@@ -237,7 +238,7 @@ Map<String, Object> _validateRecords(Map<String, dynamic> input) {
         'theme' => ['system', 'light', 'dark'].contains(value),
         AppPalettePreferences.key => _validAppPalette(value),
         HapticPreferences.preferenceKey => _validHaptics(value),
-        'shelfSort' => ['recentRead', 'recentAdded', 'title'].contains(value),
+        'shelfSort' => ['recentRead', 'recentAdded', 'title', 'unimported'].contains(value),
         'shelfLayout' ||
         'discoveryLayout' => BookCollectionMode.tryParse(value) != null,
         'shelfGridDensity' ||
@@ -251,6 +252,7 @@ Map<String, Object> _validateRecords(Map<String, dynamic> input) {
           value is String && DiscoveryShelfQuery.tryParse(value) != null,
         'startPage' => AppStartPage.tryParse(value) != null,
         'shelfSourceFilter' => [
+          'unimported',
           'all',
           'local',
           'cached',
@@ -271,6 +273,7 @@ Map<String, Object> _validateRecords(Map<String, dynamic> input) {
         'openRecentOnLaunch' ||
         'combinedShelf' ||
         'checkAppUpdates' => value is bool,
+        'appPreviewPlan' => const ['joined', 'declined', 'eligible'].contains(value),
         'appLanguage' => [
           'system',
           'simplified',

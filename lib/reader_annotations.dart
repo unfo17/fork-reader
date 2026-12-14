@@ -2,8 +2,11 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:html/dom.dart' as html;
+import 'package:html/parser.dart' as html_parser;
 import 'reader_rich_content.dart';
 import 'app_ui.dart';
+import 'reader_illustrations.dart';
 import 'reader_tap_surface.dart';
 
 class ReaderAnnotations extends SingleChildRenderObjectWidget {
@@ -194,10 +197,63 @@ class RenderReaderAnnotations extends RenderProxyBox
   }
 }
 
+class ReaderNotePart {
+  const ReaderNotePart(this.text, {this.image});
+
+  final String text;
+  final String? image;
+
+  static List<ReaderNotePart> fromMarkup(
+    String markup,
+    String? Function(String) resolveImage,
+  ) {
+    final parts = <ReaderNotePart>[];
+    final text = StringBuffer();
+    void flush() {
+      final value = text.toString().replaceAll(RegExp(r'[ \t\r]+'), ' ')
+          .replaceAll(RegExp(r' *\n[ \n]*'), '\n').trim();
+      if (value.isNotEmpty) parts.add(ReaderNotePart(value));
+      text.clear();
+    }
+
+    void visit(html.Node node) {
+      if (node is html.Text) {
+        text.write(node.data);
+      } else if (node is html.Element) {
+        final tag = node.localName;
+        if (const {'script', 'style', 'noscript'}.contains(tag)) return;
+        if (tag == 'img' || tag == 'image') {
+          final source = node.attributes['src'] ??
+              node.attributes['href'] ?? node.attributes['xlink:href'];
+          final image = source == null ? null : resolveImage(source);
+          final alt = node.attributes['alt']?.trim() ?? '';
+          if (image != null) {
+            flush();
+            parts.add(ReaderNotePart(alt, image: image));
+          } else if (alt.isNotEmpty) {
+            text.write(alt);
+          }
+          return;
+        }
+        final block = const {'p', 'div', 'br', 'li', 'figure', 'figcaption'}
+            .contains(tag);
+        if (block) text.writeln();
+        node.nodes.forEach(visit);
+        if (block) text.writeln();
+      }
+    }
+
+    html_parser.parseFragment(markup).nodes.forEach(visit);
+    flush();
+    return parts;
+  }
+}
+
 Future<void> showReaderNote(
   BuildContext context,
-  String text, {
+  List<ReaderNotePart> parts, {
   required bool reduceMotion,
+  ReaderIllustrationCache? imageCache,
   Widget Function(Widget)? surfaceWrapper,
 }) => showJellySheet<void>(
   context: context,
@@ -211,7 +267,22 @@ Future<void> showReaderNote(
         const ArchiveSection(title: '注释', code: 'READER / NOTE'),
         const SizedBox(height: 18),
         SelectionArea(
-          child: Text(text, style: const TextStyle(fontSize: 16, height: 1.8)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 10,
+            children: [
+              for (final part in parts)
+                if (part.image case final image?)
+                  Semantics(
+                    label: part.text.isEmpty ? '注释插图' : part.text,
+                    image: true,
+                    excludeSemantics: true,
+                    child: ReaderIllustration(url: image, cache: imageCache),
+                  )
+                else
+                  Text(part.text, style: const TextStyle(fontSize: 16, height: 1.8)),
+            ],
+          ),
         ),
         const SizedBox(height: 20),
         GlassTextButton(

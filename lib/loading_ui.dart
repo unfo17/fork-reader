@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
 
 import 'archive_design.dart';
 import 'app_language.dart' show AppText;
@@ -11,6 +12,20 @@ import 'archive_shelf_loading.dart';
 import 'book_collection_layout.dart';
 import 'book_grid_density.dart';
 import 'performance_preferences.dart';
+
+class ReaderLoadingIndicator extends StatelessWidget {
+  const ReaderLoadingIndicator({super.key});
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: RepaintBoundary(
+      child: TickerMode(
+        enabled: !MediaQuery.disableAnimationsOf(context),
+        child: const ExpressiveLoadingIndicator(semanticsLabel: '正在加载阅读页面'),
+      ),
+    ),
+  );
+}
 
 enum SkeletonLayout {
   library,
@@ -23,6 +38,8 @@ enum SkeletonLayout {
   reviewThread,
   history,
   actions,
+  detailTags,
+  detailActions,
   inline,
   button,
   cover,
@@ -129,6 +146,26 @@ class _SkeletonPainter extends CustomPainter {
       );
     }
 
+    if (layout == SkeletonLayout.detailTags ||
+        layout == SkeletonLayout.detailActions) {
+      final tags = layout == SkeletonLayout.detailTags;
+      final height = math.min(size.height, tags ? 27.0 : 40.0);
+      final gap = tags ? 7.0 : 10.0;
+      for (
+        double y = 0;
+        y + height <= size.height + 1;
+        y += height + (tags ? 7 : 4)
+      ) {
+        double x = 0;
+        for (final width
+            in tags ? [60.0, 74.0, 48.0, 78.0] : [102.0, 92.0, 76.0]) {
+          if (x + width > size.width && x > 0) break;
+          block(x, y, math.min(width, size.width), height, tags ? 3 : 21);
+          x += width + gap;
+        }
+      }
+      return;
+    }
     if (layout == SkeletonLayout.bookRow) {
       block(0, 13, 56, 76, ArchiveDesign.coverRadius);
       block(71, 20, 65, 7);

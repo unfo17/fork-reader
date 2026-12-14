@@ -85,6 +85,39 @@ EdgeInsets featurePadding(BuildContext context) => EdgeInsets.fromLTRB(
   MediaQuery.paddingOf(context).bottom + 32,
 );
 
+class BookSourceAction extends StatelessWidget {
+  const BookSourceAction({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => GlassTextButton(
+    compact: true,
+    onPressed: onPressed,
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Builder(
+          builder: (context) => ArchiveIcon(
+            icon,
+            size: 16,
+            color: DefaultTextStyle.of(context).style.color,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Flexible(child: AppText(label)),
+      ],
+    ),
+  );
+}
+
 class FeatureEntry extends StatelessWidget {
   const FeatureEntry({
     super.key,

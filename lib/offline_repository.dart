@@ -2,15 +2,19 @@ import 'dart:async';
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
+import 'auto_novel_repository.dart';
 import 'catalog.dart';
 import 'book_search.dart';
 import 'offline_cache.dart';
 import 'local_books.dart';
 import 'network_status.dart';
+import 'novalpie_repository.dart';
 import 'legacy_transport.dart';
 import 'reader_content.dart'
     show ReaderContent, readerHasMissingIllustrations, readerIllustrationUrl;
+import 'reader_rich_content.dart';
 import 'ui_notifiers.dart';
 import 'tag_catalogue.dart';
 
@@ -18,6 +22,7 @@ enum DownloadPhase {
   queued,
   preparing,
   downloading,
+  paused,
   completed,
   cancelled,
   failed,
@@ -29,22 +34,26 @@ class ChapterDownload {
   final Set<int>? chapterIds;
   final CacheEpoch epoch;
   DownloadPhase phase = DownloadPhase.queued;
-  int completed = 0;
+  final _completedChapters = <int>{};
+  int get completed => _completedChapters.length;
   int total = 0;
   int illustrations = 0;
   bool cachingIllustrations = false;
   String? failedChapter;
   Object? error;
+  double? get progress => total > 0 ? completed / total : null;
 
   bool get active => switch (phase) {
     DownloadPhase.queued ||
     DownloadPhase.preparing ||
-    DownloadPhase.downloading => true,
+    DownloadPhase.downloading ||
+    DownloadPhase.paused => true,
     _ => false,
   };
   String get label => switch (phase) {
     DownloadPhase.queued => '等待缓存',
     DownloadPhase.preparing => '正在获取目录',
+    DownloadPhase.paused => '等待恢复缓存',
     DownloadPhase.downloading =>
       cachingIllustrations
           ? '已缓存 $completed / $total 章 · 正在缓存插图'
@@ -59,6 +68,60 @@ class ChapterDownload {
           ? '「$failedChapter」插图未缓存完成，可继续缓存'
           : '「$failedChapter」缓存失败，可重试',
   };
+
+  Map<String, Object?> toSnapshot() => {
+    'novel': novel.toSnapshot(),
+    'chapters': chapterIds?.toList(),
+    'completed': _completedChapters.toList(),
+    'phase': phase.name,
+    'total': total,
+    'illustrations': illustrations,
+    'chapter': failedChapter,
+    if (error case final FormatException failure)
+      'error': failure.message.toString(),
+  };
+
+  static ChapterDownload? restore(
+    Map<String, dynamic> data,
+    OfflineCacheStore cache,
+  ) {
+    final snapshot = data['novel'];
+    if (snapshot is! Map<String, dynamic>) return null;
+    try {
+      final novel = Novel.fromSnapshot(snapshot);
+      if (isLocalBook(novel.id)) return null;
+      final selected = data['chapters'];
+      final job = ChapterDownload(
+        novel,
+        selected is List
+            ? selected.whereType<int>().where((id) => id > 0).toSet()
+            : null,
+        cache.epochFor(novel.id),
+      );
+      job.phase = switch (data['phase']) {
+        'completed' => DownloadPhase.completed,
+        'cancelled' => DownloadPhase.cancelled,
+        'failed' => DownloadPhase.failed,
+        _ => DownloadPhase.paused,
+      };
+      if (data['completed'] case final List ids) {
+        job._completedChapters.addAll(ids.whereType<int>());
+      }
+      if (data['total'] case final int total when total >= job.completed) {
+        job.total = total;
+      }
+      if (data['illustrations'] case final int count) job.illustrations = count;
+      if (data['chapter'] case final String chapter) {
+        job.failedChapter = chapter;
+      }
+      if (data['error'] case final String message) {
+        job.error = FormatException(message);
+      }
+      return job;
+    } on FormatException {
+      return null;
+    }
+  }
 }
 
 class _ChapterRequest {
@@ -77,6 +140,7 @@ class OfflineNovelRepository extends FrameChangeNotifier
     required this.cache,
     this.local,
     this.network,
+    this.backgroundCaching = false,
     Future<Uint8List> Function(String url)? illustrationRequest,
   }) : _illustrationRequest =
            illustrationRequest ??
@@ -84,12 +148,19 @@ class OfflineNovelRepository extends FrameChangeNotifier
                LegacyTransport.illustration(url, cacheForViewing: false)) {
     cache.addListener(_cacheChanged);
     local?.addListener(_cacheChanged);
+    network?.addListener(_resumePausedJobs);
+    if (backgroundCaching) {
+      _background.setMethodCallHandler((call) async {
+        if (call.method == 'expired') _pauseUntilForeground();
+      });
+    }
   }
 
   final NovelRepository remote;
   final OfflineCacheStore cache;
   final LocalBookStore? local;
   final NetworkStatus? network;
+  final bool backgroundCaching;
   final Future<Uint8List> Function(String url) _illustrationRequest;
   bool get offline => network?.offline ?? false;
   bool availableOffline(int id) =>
@@ -104,10 +175,130 @@ class OfflineNovelRepository extends FrameChangeNotifier
   final Map<int, Listenable> _bookObservers = {};
   bool _draining = false;
   bool _disposed = false;
+  bool _foreground = true;
+  bool _suspended = false;
+  bool _resumeEnabled = true;
+  ChapterDownload? _runningJob;
+  Future<void>? _restoredJobs;
+  static const _background = MethodChannel(
+    'org.mewx.wenku8/offline_cache_tasks',
+  );
+  ({bool active, bool foreground, int count, int completed, int total})?
+  _backgroundStatus;
   Object? cacheError;
 
   ChapterDownload? jobFor(int id) => _jobs[id];
   List<ChapterDownload> get jobs => List.unmodifiable(_jobs.values);
+
+  Future<void> restoreCacheTasks({
+    bool resume = true,
+  }) => _restoredJobs ??= () async {
+    _resumeEnabled = resume;
+    try {
+      final records = await cache.readDownloadTasks();
+      if (_disposed) return;
+      for (final record in records) {
+        final job = ChapterDownload.restore(record, cache);
+        if (job != null) _jobs.putIfAbsent(job.novel.id, () => job);
+      }
+      _changed();
+      if (resume) _resumePausedJobs();
+    } on Exception {
+      // A task history file is independent of the cached books and their data.
+    }
+  }();
+
+  void resumeRestoredCacheTasks() {
+    _resumeEnabled = true;
+    _resumePausedJobs();
+  }
+
+  void cacheLifecycleChanged(bool foreground) {
+    _foreground = foreground;
+    if (foreground) {
+      _suspended = false;
+      _resumePausedJobs();
+    }
+    _syncBackground();
+  }
+
+  void _pauseUntilForeground() {
+    if (_foreground || _disposed) return;
+    _suspended = true;
+    final running = _runningJob;
+    if (running != null && running.active) {
+      running.phase = DownloadPhase.paused;
+      _jobChanged(running.novel.id);
+    } else {
+      _syncBackground();
+    }
+  }
+
+  void _resumePausedJobs() {
+    if (_disposed || !_foreground || !_resumeEnabled || offline) return;
+    for (final job in _jobs.values) {
+      if (job.phase != DownloadPhase.paused || identical(job, _runningJob)) {
+        continue;
+      }
+      job.phase = DownloadPhase.queued;
+      _queue.add(job);
+      _jobChanged(job.novel.id);
+    }
+    if (!_draining && _queue.isNotEmpty) unawaited(_drain());
+  }
+
+  void _jobChanged([int? id]) {
+    if (_disposed) return;
+    _changed(id);
+    _syncBackground();
+    final current = _jobs.values.where(
+      (job) => cache.isCurrent(job.novel.id, job.epoch),
+    );
+    final recent = current
+        .where((job) => !job.active)
+        .toList()
+        .reversed
+        .take(60)
+        .toSet();
+    final records = current
+        .where((job) => job.active || recent.contains(job))
+        .map((job) => job.toSnapshot())
+        .toList();
+    unawaited(cache.saveDownloadTasks(records).catchError((Object _) {}));
+  }
+
+  void _syncBackground() {
+    if (!backgroundCaching) return;
+    final transfers = _suspended || _disposed
+        ? const <ChapterDownload>[]
+        : _jobs.values
+              .where((job) => job.active && job.phase != DownloadPhase.paused)
+              .toList();
+    final job = transfers.contains(_runningJob)
+        ? _runningJob
+        : transfers.firstOrNull;
+    final status = (
+      active: job != null,
+      foreground: _foreground,
+      count: transfers.length,
+      completed: job?.completed ?? 0,
+      total: job?.total ?? 0,
+    );
+    if (_backgroundStatus == status) return;
+    _backgroundStatus = status;
+    unawaited(
+      _background
+          .invokeMethod<void>('update', {
+            'active': status.active,
+            'foreground': status.foreground,
+            'count': status.count,
+            'completed': status.completed,
+            'total': status.total,
+          })
+          .catchError((Object _) {}),
+    );
+  }
+
   bool isDirectoryOffline(int id) => _offlineDirectories.contains(id);
   Listenable bookChanges(int id) => _bookObservers.putIfAbsent(
     id,
@@ -263,7 +454,7 @@ class OfflineNovelRepository extends FrameChangeNotifier
     final request = _retainRequest(id, chapter.id, epoch);
     try {
       final previous = await cache.readChapter(id, chapter.id);
-      final text = await _fetch(id, chapter, request);
+      final text = await _fetch(id, chapter, request, saved: previous);
       if (previous != null &&
           readerHasMissingIllustrations(previous) &&
           !_hasIllustration(text)) {
@@ -306,7 +497,7 @@ class OfflineNovelRepository extends FrameChangeNotifier
       if (!_illustrationRepairs.add(request.key) && request.response == null) {
         return null;
       }
-      final repaired = await _fetch(id, chapter, request);
+      final repaired = await _fetch(id, chapter, request, saved: saved);
       if (!_hasIllustration(repaired)) return null;
       await _saveBody(id, chapter.id, repaired, epoch);
       return repaired;
@@ -456,14 +647,38 @@ class OfflineNovelRepository extends FrameChangeNotifier
     }
   }
 
+  static String? _chapterRevision(int id) {
+    if (AutoNovelRepository.isBookId(id)) {
+      return AutoNovelRepository.chapterRevision;
+    }
+    if (NovalPieRepository.isBookId(id)) {
+      return NovalPieRepository.chapterRevision;
+    }
+    return null;
+  }
+
+  static Future<String?> _upgradeChapter(int id, String? cached) async =>
+      cached != null && AutoNovelRepository.isBookId(id)
+      ? AutoNovelRepository.upgradeCachedChapter(cached)
+      : cached;
+
+  static bool _needsChapterRefresh(String text, String? revision) =>
+      revision != null &&
+      (!text.contains(ReaderRichBody.prefix) ||
+          ReaderRichBody.decode(text).revision != revision);
+
   Future<String> _fetch(
     int id,
     NovelChapter chapter,
-    _ChapterRequest request,
-  ) => request.response ??= () async {
+    _ChapterRequest request, {
+    String? saved,
+  }) => request.response ??= () async {
     if (offline) throw const FormatException('当前无网络连接，这一章尚未缓存');
     final text = await remote.chapterContent(id, chapter);
     if (text.trim().isEmpty) throw const FormatException('章节正文为空');
+    if (saved != null && _chapterRevision(id) != null) {
+      return ReaderRichBody.preserveCachedPositions(saved, text);
+    }
     return text;
   }();
 
@@ -477,14 +692,25 @@ class OfflineNovelRepository extends FrameChangeNotifier
     // A concurrent cache miss must not re-fetch a just-completed response.
     final request = _retainRequest(novelId, chapter.id, epoch);
     try {
-      final saved = await cache.readChapter(novelId, chapter.id);
-      if (saved != null) return saved;
-      if (saved != null && offline) {
-        throw const FormatException('本章旧缓存被插图标记截断，请联网刷新本章；原缓存仍保留');
+      final cached = await cache.readChapter(novelId, chapter.id);
+      final saved = await _upgradeChapter(novelId, cached);
+      if (saved != null && saved != cached) {
+        await _saveBody(novelId, chapter.id, saved, epoch);
       }
-      final text = await _fetch(novelId, chapter, request);
-      await _saveBody(novelId, chapter.id, text, epoch);
-      return text;
+      if (saved != null &&
+          (offline ||
+              !_needsChapterRefresh(saved, _chapterRevision(novelId)))) {
+        return saved;
+      }
+      try {
+        final text = await _fetch(novelId, chapter, request, saved: saved);
+        if (saved != null && readerHasMissingIllustrations(text)) return saved;
+        await _saveBody(novelId, chapter.id, text, epoch);
+        return text;
+      } catch (_) {
+        if (saved != null) return saved;
+        rethrow;
+      }
     } finally {
       _releaseRequest(request);
     }
@@ -498,17 +724,20 @@ class OfflineNovelRepository extends FrameChangeNotifier
       chapterIds == null ? null : Set.unmodifiable(chapterIds),
       cache.epochFor(novel.id),
     );
+    if (offline || _suspended) job.phase = DownloadPhase.paused;
+    _jobs.remove(novel.id);
     _jobs[novel.id] = job;
-    _queue.add(job);
-    _changed(novel.id);
-    if (!_draining) unawaited(_drain());
+    if (job.phase == DownloadPhase.queued) _queue.add(job);
+    _jobChanged(novel.id);
+    if (!_draining && _queue.isNotEmpty) unawaited(_drain());
   }
 
   void cancel(int id) {
     final job = _jobs[id];
     if (job?.active != true) return;
     job!.phase = DownloadPhase.cancelled;
-    _changed(id);
+    _queue.remove(job);
+    _jobChanged(id);
   }
 
   void retry(int id) {
@@ -518,10 +747,15 @@ class OfflineNovelRepository extends FrameChangeNotifier
   }
 
   bool _current(ChapterDownload job) {
-    if (_disposed || !job.active) return false;
+    if (_disposed ||
+        !job.active ||
+        job.phase == DownloadPhase.paused ||
+        !identical(_jobs[job.novel.id], job)) {
+      return false;
+    }
     if (!cache.isCurrent(job.novel.id, job.epoch)) {
       job.phase = DownloadPhase.cancelled;
-      _changed(job.novel.id);
+      _jobChanged(job.novel.id);
       return false;
     }
     return true;
@@ -530,20 +764,26 @@ class OfflineNovelRepository extends FrameChangeNotifier
   Future<void> _drain() async {
     _draining = true;
     try {
-      while (_queue.isNotEmpty && !_disposed) {
+      while (_queue.isNotEmpty && !_disposed && !_suspended) {
         final job = _queue.removeFirst();
         if (!_current(job)) continue;
-        await _run(job);
+        _runningJob = job;
+        try {
+          await _run(job);
+        } finally {
+          _runningJob = null;
+        }
       }
     } finally {
       _draining = false;
+      _resumePausedJobs();
     }
   }
 
   Future<void> _run(ChapterDownload job) async {
     try {
       job.phase = DownloadPhase.preparing;
-      _changed(job.novel.id);
+      _jobChanged(job.novel.id);
       if (offline) throw const FormatException('当前无网络连接，联网后可继续缓存');
       // Refresh through the same legacy calls before an explicit book download.
       final meta = await remote.detail(job.novel);
@@ -561,25 +801,36 @@ class OfflineNovelRepository extends FrameChangeNotifier
           .where((c) => job.chapterIds?.contains(c.id) ?? true)
           .toList();
       if (selected.isEmpty) throw const FormatException('选择的章节已不在目录中');
+      final cached = cache.book(meta.id)?.chapterBytes ?? const <int, int>{};
+      job._completedChapters.retainAll(selected.map((chapter) => chapter.id));
+      job._completedChapters.removeWhere((id) => !cached.containsKey(id));
       job.total = selected.length;
       job.phase = DownloadPhase.downloading;
-      _changed(job.novel.id);
+      _jobChanged(job.novel.id);
       final cachedIllustrations = <String>{};
+      final revision = _chapterRevision(meta.id);
       for (final chapter in selected) {
         if (!_current(job)) return;
+        if (job._completedChapters.contains(chapter.id)) continue;
         job.failedChapter = chapter.title;
         job.cachingIllustrations = false;
+        _changed(job.novel.id);
         final request = _retainRequest(meta.id, chapter.id, job.epoch);
         try {
-          final saved = await cache.readChapter(meta.id, chapter.id);
+          final cached = await cache.readChapter(meta.id, chapter.id);
+          final saved = await _upgradeChapter(meta.id, cached);
           if (!_current(job)) return;
           var text = saved;
-          if (text == null || readerHasMissingIllustrations(text)) {
-            text = await _fetch(meta.id, chapter, request);
+          if (text == null ||
+              readerHasMissingIllustrations(text) ||
+              _needsChapterRefresh(text, revision)) {
+            text = await _fetch(meta.id, chapter, request, saved: saved);
             if (saved != null && readerHasMissingIllustrations(text)) {
               job.cachingIllustrations = true;
               throw const FormatException('本章插图地址暂未完整返回，原有正文已保留，请稍后继续缓存');
             }
+          }
+          if (text != cached) {
             // Cancelling stops further calls and suppresses a late body commit.
             if (!_current(job)) return;
             final stored = await cache.saveChapter(
@@ -629,8 +880,8 @@ class OfflineNovelRepository extends FrameChangeNotifier
           }
           if (!_current(job)) return;
           job.cachingIllustrations = false;
-          job.completed++;
-          _changed(job.novel.id);
+          job._completedChapters.add(chapter.id);
+          _jobChanged(job.novel.id);
         } finally {
           _releaseRequest(request);
         }
@@ -638,15 +889,17 @@ class OfflineNovelRepository extends FrameChangeNotifier
       job.failedChapter = null;
       job.phase = DownloadPhase.completed;
       cacheError = null;
-      _changed(job.novel.id);
+      _jobChanged(job.novel.id);
     } catch (error) {
       if (!_current(job)) return;
 
       // Retry skips committed bodies and images, but still examines cached
       // bodies so older text-only downloads can fill their missing media.
       job.error = error;
-      job.phase = DownloadPhase.failed;
-      _changed(job.novel.id);
+      job.phase = offline || !_foreground
+          ? DownloadPhase.paused
+          : DownloadPhase.failed;
+      _jobChanged(job.novel.id);
     }
   }
 
@@ -660,25 +913,29 @@ class OfflineNovelRepository extends FrameChangeNotifier
     _offlineDirectories.remove(id);
     _illustrationRepairs.removeWhere((key) => key.$1 == id);
     cacheError = null;
-    _changed(id);
+    _jobChanged(id);
   }
 
   Future<void> clearCache() async {
     for (final job in _jobs.values) {
       if (job.active) job.phase = DownloadPhase.cancelled;
     }
-    _changed();
+    _queue.clear();
+    _jobChanged();
     await cache.clear();
     _jobs.removeWhere((_, job) => !cache.isCurrent(job.novel.id, job.epoch));
     _offlineDirectories.clear();
     _illustrationRepairs.clear();
     cacheError = null;
-    _changed();
+    _jobChanged();
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _syncBackground();
+    if (backgroundCaching) _background.setMethodCallHandler(null);
+    network?.removeListener(_resumePausedJobs);
     for (final job in _jobs.values) {
       if (job.active) job.phase = DownloadPhase.cancelled;
     }

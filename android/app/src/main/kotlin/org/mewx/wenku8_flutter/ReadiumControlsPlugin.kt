@@ -59,7 +59,14 @@ class ReadiumControlsPlugin : FlutterPlugin {
                     try {
                         when (call.method) {
                             "visualPage" -> result.success(ReadiumReader.appVisualPageState())
-                            "jump" -> result.success(ReadiumReader.appJumpToPage(call.argument<String>("locator") ?: "{}", call.argument<Boolean>("seek") == true))
+                            "jump" -> result.success(ReadiumReader.appJumpToPage(
+                                call.argument<String>("locator") ?: "{}",
+                                call.argument<Boolean>("seek") == true,
+                                call.argument<String>("style"),
+                            ))
+                            "bookLink" -> result.success(ReadiumReader.appFollowBookLink(
+                                call.argument<String>("href").orEmpty(), call.argument<String>("style"),
+                            ))
                             "locator" -> result.success(ReadiumReader.appCurrentLocatorJson())
                             "pageKey" -> result.success(ReadiumReader.appPageKeyJson())
                             "parkPublication" -> {
@@ -77,7 +84,14 @@ class ReadiumControlsPlugin : FlutterPlugin {
                                 )
                                 result.success(null)
                             }
+                            "moveSelection" -> {
+                                result.success(ReadiumReader.appSelectionSnapshot(
+                                    if (call.argument<Boolean>("start") == true) "start" else "end",
+                                    call.argument<Double>("x")!!, call.argument<Double>("y")!!,
+                                ))
+                            }
                             "clearSelection" -> {
+                                ReadiumReader.clearReaderRange()
                                 ReadiumReader.appSelectionMode?.finish()
                                 ReadiumReader.epubEvaluateJavascript("window.getSelection().removeAllRanges();")
                                 result.success(null)
@@ -88,6 +102,7 @@ class ReadiumControlsPlugin : FlutterPlugin {
                                 call.argument<Int>("previewVersion"),
                                 call.argument<Boolean>("stable") == true,
                                 call.argument<Boolean>("waitForPaint") != false,
+                                call.argument<String>("expectedHref"),
                             ))
                             "present" -> {
                                 ReadiumReader.appAwaitPagePresentation()

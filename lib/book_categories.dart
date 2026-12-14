@@ -5,6 +5,7 @@ import 'app_ui.dart';
 import 'feature_pages.dart' show confirmNovelAction;
 import 'local_library_preferences.dart';
 import 'catalog.dart';
+import 'setting_menu.dart';
 
 /// Shelf and local library use one category vocabulary and assignment store.
 Future<void> showBookCategories(
@@ -92,38 +93,15 @@ Future<void> showBookCategories(
         counts['未知作者'] = (counts['未知作者'] ?? 0) + unknownAuthorCount;
       }
       final authors = counts.keys.toList()..sort();
-      final category = await showJellySheet<String>(
-        context: context,
+      final category = await showOptionList<String>(
+        context,
+        title: '按作者分类',
+        selected: selected,
+        options: {
+          for(final author in authors)
+            LocalLibraryPreferences.authorCategory(author): '$author · ${counts[author]} 本',
+        },
         reduceMotion: reduceMotion,
-        heightFactor: .72,
-        builder: (sheet) => ListView(
-          padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-          children: [
-            const ArchiveSection(title: '按作者分类', code: 'LIBRARY / AUTHORS'),
-            const SizedBox(height: 16),
-            if (authors.isEmpty) const AppText('当前书库暂无作者信息'),
-            for (final author in authors)
-              GlassTextButton(
-                key: ValueKey('category-author-$author'),
-                selected:
-                    selected == LocalLibraryPreferences.authorCategory(author),
-                onPressed: () => Navigator.pop(
-                  sheet,
-                  LocalLibraryPreferences.authorCategory(author),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(child: AppText(author)),
-                    const SizedBox(width: 12),
-                    AppText(
-                      '${counts[author]} 本',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
       );
       if (category != null) await organization.select(category, shelf: shelf);
     } else if (result == '_new' || result.startsWith('rename:')) {

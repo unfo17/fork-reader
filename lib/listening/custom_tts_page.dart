@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
+import '../archive_feature_ui.dart';
+import '../app_ui.dart';
 import 'custom_tts.dart';
 import 'controller.dart';
 
@@ -47,27 +50,40 @@ class _CustomState extends State<CustomSpeechPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('自定义语音接口')),
-    body: ListView(
-      padding: const EdgeInsets.all(24),
+  Widget build(BuildContext context) => ArchiveFeaturePage(
+    title: '自定义语音接口',
+    code: 'LISTEN / SPEECH',
+    child: ListView(
+      padding: featurePadding(context),
       children: [
-        TextField(
-          controller: endpoint,
-          decoration: const InputDecoration(labelText: 'HTTPS SSML 接口'),
+        ContentPanel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: endpoint,
+                decoration: const InputDecoration(labelText: 'HTTPS SSML 接口'),
+              ),
+              TextField(
+                controller: voice,
+                decoration: const InputDecoration(labelText: '语音名称'),
+              ),
+              TextField(
+                controller: key,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: '接口密钥（可选，仅保存在本机）'),
+              ),
+              if (error != null) AppText(error!),
+              const SizedBox(height: 24),
+              GlassPillButton(
+                icon: CupertinoIcons.check_mark,
+                onPressed: busy ? null : save,
+                loading: busy,
+                label: '保存',
+              ),
+            ],
+          ),
         ),
-        TextField(
-          controller: voice,
-          decoration: const InputDecoration(labelText: '语音名称'),
-        ),
-        TextField(
-          controller: key,
-          obscureText: true,
-          decoration: const InputDecoration(labelText: '接口密钥（可选，仅保存在本机）'),
-        ),
-        if (error != null) Text(error!),
-        const SizedBox(height: 24),
-        FilledButton(onPressed: busy ? null : save, child: const Text('保存')),
       ],
     ),
   );

@@ -12,6 +12,7 @@ import 'archive_shelf_geometry.dart';
 import 'archive_shelf_loading.dart';
 import 'catalog.dart';
 import 'book_source_badge.dart';
+import 'book_shelf_preferences.dart';
 import 'performance_preferences.dart';
 import 'library_reflow.dart';
 import 'legacy_cover.dart';
@@ -32,8 +33,11 @@ class ArchiveFileCarousel extends StatefulWidget {
     this.library,
     this.entry = ReadingEntry.discovery,
     this.repeatFill = true,
+    this.progressiveLoad = true,
     this.showChrome = true,
     this.initialIndex = 0,
+    this.maximumBooks,
+    this.loadMore,
   });
   final List<Novel> books;
   final void Function(Novel book, Object heroTag) onOpen;
@@ -43,12 +47,16 @@ class ArchiveFileCarousel extends StatefulWidget {
   final LibraryState? library;
   final ReadingEntry entry;
   final bool repeatFill;
+  final bool progressiveLoad;
 
   /// Keeps the physical bank while omitting its browsing labels and actions.
   final bool showChrome;
 
   /// Applied only when this carousel is first mounted, within the book range.
   final int initialIndex;
+  final int? maximumBooks;
+  final Future<void> Function(int requiredCount)? loadMore;
+
   @override
   State<ArchiveFileCarousel> createState() => _ArchiveFileCarouselState();
 }
@@ -58,6 +66,51 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   ScrollController? _scroll;
   late final _WavePose _pose;
   late final ValueNotifier<int> _active;
+  static const _windowStride = 8;
+  final _window = ValueNotifier(0);
+  late int _limit;
+  late List<Novel> _books;
+  bool _loadScheduled = false;
+  bool _loadingPage = false;
+  bool get _usesLookAhead =>
+      widget.progressiveLoad &&
+      (widget.maximumBooks != null || widget.loadMore != null);
+  bool get _repeatFill => widget.repeatFill && !_hasMore;
+  bool get _hasMore =>
+      _usesLookAhead &&
+      (_books.length < widget.books.length || widget.loadMore != null);
+
+  void _refreshBooks() {
+    final limit = _usesLookAhead ? _limit : widget.maximumBooks;
+    _books = limit == null || limit >= widget.books.length
+        ? widget.books
+        : widget.books.take(limit).toList(growable: false);
+  }
+
+  void _requestIfNearEnd(int lane) {
+    if (!_hasMore) return;
+    _limit = math.max(_limit, lane + BookShelfPreferences.lookAhead + 1);
+    if (_limit <= _books.length || _loadScheduled) return;
+    _loadScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadScheduled = false;
+      if (!mounted || !_hasMore) return;
+      if (_books.length < math.min(_limit, widget.books.length)) {
+        setState(() {
+          final oldBooks = _books;
+          _refreshBooks();
+          _syncBooks(oldBooks);
+        });
+      }
+      if (widget.loadMore case final load?
+          when !_loadingPage && _limit > widget.books.length) {
+        _loadingPage = true;
+        unawaited(load(_limit).whenComplete(() => _loadingPage = false));
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   int? _targetIndex;
   int _command = 0;
   bool _reduced = false;
@@ -79,17 +132,21 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   @override
   void initState() {
     super.initState();
-    final initialIndex = widget.books.isEmpty
+    _limit = widget.initialIndex + BookShelfPreferences.lookAhead + 1;
+    _refreshBooks();
+    final initialIndex = _books.isEmpty
         ? 0
-        : widget.initialIndex.clamp(0, widget.books.length - 1).toInt();
+        : widget.initialIndex.clamp(0, _books.length - 1).toInt();
     _pose = _WavePose(
-      widget.books.length,
+      _books.length,
       initialIndex.toDouble(),
       _entrance,
-      repeatFill: widget.repeatFill,
+      repeatFill: _repeatFill,
     );
     _entrance.addListener(_pose.inkChanged);
     _active = ValueNotifier(initialIndex);
+    _window.value = _pose.focus ~/ _windowStride;
+    _requestIfNearEnd(initialIndex);
   }
 
   @override
@@ -108,17 +165,34 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   @override
   void didUpdateWidget(ArchiveFileCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final repeatChanged = oldWidget.repeatFill != widget.repeatFill;
-    final oldIndex = oldWidget.books.isEmpty
+    final oldBooks = _books;
+    if (_usesLookAhead) {
+      _limit = math.max(
+        _limit,
+        _active.value + BookShelfPreferences.lookAhead + 1,
+      );
+    }
+    _refreshBooks();
+    _syncBooks(oldBooks);
+    if (widget.books.length != oldWidget.books.length ||
+        widget.progressiveLoad != oldWidget.progressiveLoad) {
+      _requestIfNearEnd(_active.value);
+    }
+    if (widget.reduceMotion) _finishEntrance();
+  }
+
+  void _syncBooks(List<Novel> oldBooks) {
+    final repeatChanged = _pose.repeatFill != _repeatFill;
+    final oldIndex = oldBooks.isEmpty
         ? 0
-        : _pose.logicalFocus.round() % oldWidget.books.length;
-    final oldBook = oldWidget.books.isEmpty
-        ? null
-        : oldWidget.books[oldIndex].id;
-    _pose.repeatFill = widget.repeatFill;
-    _pose.count = widget.books.length;
-    if (repeatChanged) {
-      final nextIndex = widget.books.indexWhere((book) => book.id == oldBook);
+        : _pose.logicalFocus.round() % oldBooks.length;
+    final oldBook = oldBooks.isEmpty ? null : oldBooks[oldIndex].id;
+    _pose.repeatFill = _repeatFill;
+    _pose.count = _books.length;
+    final nextIndex = oldIndex < _books.length && _books[oldIndex].id == oldBook
+        ? oldIndex
+        : _books.indexWhere((book) => book.id == oldBook);
+    if (repeatChanged || nextIndex != oldIndex) {
       _pose.move(nextIndex < 0 ? 0 : nextIndex.toDouble());
       _command++;
       _targetIndex = null;
@@ -130,17 +204,19 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       _pose.move(_pose.logicalFocus);
     }
     _active.value = _pose.logicalFocus.round();
-    if (widget.reduceMotion) _finishEntrance();
+    _window.value = _pose.focus ~/ _windowStride;
   }
 
   void _scrolled() {
     if (_scroll?.hasClients != true) return;
     _pose.move(_scroll!.offset / _pose.pitch);
+    _window.value = _pose.focus ~/ _windowStride;
     final lane = _pose.logicalFocus.round();
     if (_active.value != lane) {
       _active.value = lane;
+      _requestIfNearEnd(lane);
     }
-    if (!_hapticGesture || widget.books.length < 2) return;
+    if (!_hapticGesture || _books.length < 2) return;
     // 0.4.6's click belonged to the approaching book centre, not to the
     // halfway selection boundary. Detect the crossed centre interval too, so
     // a fast frame cannot skip it. The last centre prevents reversal chatter.
@@ -168,10 +244,10 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   }
 
   Future<void> _centre(int index) async {
-    if (widget.books.length < 2 || _scroll?.hasClients != true) {
+    if (_books.length < 2 || _scroll?.hasClients != true) {
       return;
     }
-    if (!widget.repeatFill) index = index.clamp(0, widget.books.length - 1);
+    if (!_repeatFill) index = index.clamp(0, _books.length - 1);
     if ((_scroll!.offset - index * _pose.pitch).abs() < .01) return;
     _finishEntrance();
     final command = ++_command;
@@ -194,10 +270,21 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     }
   }
 
-  void _step(int delta) =>
-      unawaited(_centre((_targetIndex ?? _active.value) + delta));
+  void _step(int delta) {
+    final index = (_targetIndex ?? _active.value) + delta;
+    if (delta > 0) _requestIfNearEnd(index);
+    unawaited(_centre(index));
+  }
+
+  void _flatBrowsed(int lane) {
+    _pose.move(lane.toDouble());
+    _window.value = _pose.focus ~/ _windowStride;
+    _active.value = lane;
+    _requestIfNearEnd(lane);
+  }
+
   void _open(int index) {
-    if (widget.books.isEmpty) return;
+    if (_books.isEmpty) return;
     AppHaptics.play(context, HapticCue.action);
     _finishEntrance();
     _command++;
@@ -206,7 +293,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     if (_scroll?.hasClients == true) {
       (_scroll!.position as ScrollPositionWithSingleContext).goIdle();
     }
-    final book = widget.books[_pose.bookIndex(index)];
+    final book = _books[_pose.bookIndex(index)];
     widget.onOpen(book, CoverHeroTag(this, book.id));
   }
 
@@ -218,22 +305,25 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     _entrance.dispose();
     _pose.dispose();
     _active.dispose();
+    _window.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (widget.books.isEmpty) return const SizedBox.shrink();
+    if (_books.isEmpty) return const SizedBox.shrink();
     if (!PerformanceScope.of(context).shelf3d) {
       return LibraryReflowPart(
         id: this,
         child: _FlatArchiveCarousel(
-          books: widget.books,
+          books: _books,
           onOpen: widget.onOpen,
           sourceLabel: widget.sourceLabel,
-          repeatFill: widget.repeatFill,
+          repeatFill: _repeatFill,
           showChrome: widget.showChrome,
-          initialIndex: widget.initialIndex,
+          initialIndex: _active.value % _books.length,
+          onBrowse: _flatBrowsed,
+          hasMore: _hasMore,
         ),
       );
     }
@@ -287,6 +377,9 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                       } else if (notification is ScrollStartNotification &&
                           _targetIndex != null) {
                         _hapticGesture = true;
+                      } else if (notification is OverscrollNotification &&
+                          notification.overscroll > 0) {
+                        _requestIfNearEnd(_active.value);
                       } else if (notification is ScrollEndNotification) {
                         _hapticGesture = false;
                       }
@@ -296,28 +389,50 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                       key: const ValueKey('archive-file-carousel'),
                       controller: _scroll,
                       axisDirection: AxisDirection.right,
-                      physics: widget.books.length == 1
+                      physics: _books.length == 1 && !_hasMore
                           ? const NeverScrollableScrollPhysics()
                           : _ArchiveSnapPhysics(pose: _pose),
-                      viewportBuilder: (context, offset) => _ShelfRow(
-                        offset: offset,
-                        pose: _pose,
-                        spine: spine,
-                        cover: cover,
-                        height: height,
-                        dark: dark,
-                        children: [
-                          for (var i = 0; i < _pose.poolCount; i++)
-                            _volume(
-                              context,
-                              widget.books[_pose.bookIndex(i)],
-                              i,
-                              spine,
-                              cover,
-                              height,
-                            ),
-                        ],
-                      ),
+                      viewportBuilder: (context, offset) {
+                        Widget bank(int first, int end) => _ShelfRow(
+                          offset: offset,
+                          pose: _pose,
+                          spine: spine,
+                          cover: cover,
+                          height: height,
+                          dark: dark,
+                          firstSlot: first,
+                          children: [
+                            for (var i = first; i < end; i++)
+                              _volume(
+                                context,
+                                _books[_pose.bookIndex(i)],
+                                i,
+                                spine,
+                                cover,
+                                height,
+                              ),
+                          ],
+                        );
+                        if (widget.maximumBooks == null && !_usesLookAhead) {
+                          return bank(0, _pose.poolCount);
+                        }
+                        return ValueListenableBuilder<int>(
+                          valueListenable: _window,
+                          builder: (context, _, _) {
+                            const stride = _windowStride;
+                            final centre = (_pose.focus ~/ stride) * stride;
+                            final first = math.max(
+                              0,
+                              centre - _pose.edgeSlots - stride,
+                            );
+                            final end = math.min(
+                              _pose.poolCount,
+                              centre + _pose.edgeSlots + stride * 2,
+                            );
+                            return bank(first, end);
+                          },
+                        );
+                      },
                     ),
                   ),
                 ),
@@ -327,7 +442,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                   ValueListenableBuilder<int>(
                     valueListenable: _active,
                     builder: (context, index, _) {
-                      final book = widget.books[index % widget.books.length];
+                      final book = _books[index % _books.length];
                       final scale =
                           MediaQuery.textScalerOf(context).scale(17) / 17;
                       return SizedBox(
@@ -399,11 +514,11 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                     builder: (context, index, _) => Row(
                       children: [
                         const Spacer(),
-                        if (widget.books.length > 1) ...[
+                        if (_books.length > 1 || _hasMore) ...[
                           ArchiveIconButton(
                             tooltip: '上一份档案',
                             haptic: null,
-                            onPressed: widget.repeatFill || index > 0
+                            onPressed: _repeatFill || index > 0
                                 ? () => _step(-1)
                                 : null,
                             icon: const ArchiveIcon(
@@ -414,17 +529,18 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                           ),
                           Semantics(
                             label:
-                                '第 ${index % widget.books.length + 1} 本，共 ${widget.books.length} 本${widget.repeatFill ? '，循环浏览' : ''}',
+                                '第 ${index % _books.length + 1} 本，${_hasMore ? '已加载' : '共'} ${_books.length} 本${_repeatFill ? '，循环浏览' : ''}',
                             child: ArchiveCode(
-                              '${(index % widget.books.length + 1).toString().padLeft(2, '0')} / ${widget.books.length.toString().padLeft(2, '0')}',
+                              '${(index % _books.length + 1).toString().padLeft(2, '0')} / ${_books.length.toString().padLeft(2, '0')}${_hasMore ? '+' : ''}',
                             ),
                           ),
                           ArchiveIconButton(
                             tooltip: '下一份档案',
                             haptic: null,
                             onPressed:
-                                widget.repeatFill ||
-                                    index < widget.books.length - 1
+                                _repeatFill ||
+                                    _hasMore ||
+                                    index < _books.length - 1
                                 ? () => _step(1)
                                 : null,
                             icon: const ArchiveIcon(
@@ -469,7 +585,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     builder: (context) => ValueListenableBuilder<int>(
       valueListenable: _active,
       builder: (context, index, _) {
-        final book = widget.books[index % widget.books.length];
+        final book = _books[index % _books.length];
         final library = widget.library;
         final read = library?.hasRead(book.id) == true;
         final direct = library?.directReadingOn(widget.entry) == true;
@@ -523,7 +639,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
             mainAxisSize: MainAxisSize.min,
             children: [
               ArchiveCode(
-                '${(index % widget.books.length + 1).toString().padLeft(2, '0')} / ${widget.books.length.toString().padLeft(2, '0')}',
+                '${(index % _books.length + 1).toString().padLeft(2, '0')} / ${_books.length.toString().padLeft(2, '0')}',
               ),
               const SizedBox(height: 16),
               SizedBox(
@@ -750,6 +866,9 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                         // identity survives pool wrapping and viewport resizing.
                         heroTag: CoverHeroTag(this, book.id),
                         reduced: _reduced,
+                        warmAhead: _usesLookAhead
+                            ? BookShelfPreferences.lookAhead
+                            : 2,
                       ),
                     ),
                     if (widget.showChrome) ...[
@@ -777,6 +896,8 @@ class _FlatArchiveCarousel extends StatefulWidget {
     required this.repeatFill,
     required this.showChrome,
     required this.initialIndex,
+    required this.onBrowse,
+    required this.hasMore,
   });
   final List<Novel> books;
   final void Function(Novel book, Object heroTag) onOpen;
@@ -784,6 +905,9 @@ class _FlatArchiveCarousel extends StatefulWidget {
   final bool repeatFill;
   final bool showChrome;
   final int initialIndex;
+  final ValueChanged<int> onBrowse;
+  final bool hasMore;
+
   @override
   State<_FlatArchiveCarousel> createState() => _FlatArchiveCarouselState();
 }
@@ -802,10 +926,6 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
   @override
   void didUpdateWidget(_FlatArchiveCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.repeatFill == widget.repeatFill &&
-        (widget.repeatFill || oldWidget.books.length == widget.books.length)) {
-      return;
-    }
     final oldPage = _pages.hasClients
         ? _pages.page?.round() ?? 0
         : _pages.initialPage;
@@ -814,6 +934,10 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
         : oldWidget.books[oldPage % oldWidget.books.length].id;
     final matching = widget.books.indexWhere((book) => book.id == oldId);
     final next = matching < 0 ? 0 : matching;
+    if (oldWidget.repeatFill == widget.repeatFill &&
+        (widget.repeatFill || next == oldPage)) {
+      return;
+    }
     final previous = _pages;
     _pages = PageController(
       initialPage: (widget.repeatFill ? widget.books.length * 10000 : 0) + next,
@@ -843,6 +967,9 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
             if (notification is ScrollStartNotification &&
                 notification.dragDetails != null) {
               _userPaging = true;
+            } else if (notification is OverscrollNotification &&
+                notification.overscroll > 0) {
+              widget.onBrowse(_pages.page?.round() ?? 0);
             } else if (notification is ScrollEndNotification) {
               _userPaging = false;
             }
@@ -852,10 +979,11 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
             key: ObjectKey(_pages),
             controller: _pages,
             itemCount: widget.repeatFill ? null : widget.books.length,
-            onPageChanged: (_) {
+            onPageChanged: (index) {
+              widget.onBrowse(index);
               if (_userPaging) AppHaptics.play(context, HapticCue.shelfStep);
             },
-            physics: widget.books.length == 1
+            physics: widget.books.length == 1 && !widget.hasMore
                 ? const NeverScrollableScrollPhysics()
                 : null,
             itemBuilder: (context, index) {
@@ -944,7 +1072,7 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
   );
 }
 
-/// Keep only the crest and its two neighbours mounted as actual image widgets.
+/// Load cold covers near the crest and retain warm faces across the visible bank.
 class _LazyArchiveCover extends StatefulWidget {
   const _LazyArchiveCover({
     required this.book,
@@ -954,6 +1082,7 @@ class _LazyArchiveCover extends StatefulWidget {
     required this.height,
     required this.heroTag,
     required this.reduced,
+    required this.warmAhead,
   });
   final Novel book;
   final _WavePose pose;
@@ -961,22 +1090,42 @@ class _LazyArchiveCover extends StatefulWidget {
   final double width, height;
   final Object heroTag;
   final bool reduced;
+  final int warmAhead;
   @override
   State<_LazyArchiveCover> createState() => _LazyArchiveCoverState();
 }
 
 class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
-  bool get _near => (widget.pose.focus.round() - widget.index).abs() <= 1;
-  bool get _warm => (widget.pose.focus.round() - widget.index).abs() <= 2;
+  bool get _shouldShowCover {
+    final focus = widget.pose.focus;
+    // The wave's centre moves faster than a cover clears the physical bank.
+    // Use its conservative paint window instead of a fixed detent cutoff.
+    if ((focus - widget.index).abs() > widget.pose.edgeSlots) return false;
+    if (_coverVisible || (focus.round() - widget.index).abs() <= 1) return true;
+    final url = widget.book.coverUrl;
+    return url?.startsWith('wenku-local:') == true
+        ? LocalBookMedia.hasCachedCover(url!)
+        : LegacyCover.hasCached(widget.book.id);
+  }
+
+  int get _warmBand {
+    final distance = widget.index - widget.pose.focus.round();
+    if (distance.abs() <= 2) return 2;
+    if (distance > 2 && distance <= widget.warmAhead) return 1;
+    return 0;
+  }
+
   bool get _focused => widget.pose.focus.round() == widget.index;
-  late bool _lastNear, _lastFocused, _lastWarm;
+  bool _coverVisible = false;
+  late bool _lastFocused;
+  late int _lastWarmBand;
   Object? _warming;
   @override
   void initState() {
     super.initState();
-    _lastNear = _near;
+    _coverVisible = _shouldShowCover;
     _lastFocused = _focused;
-    _lastWarm = _warm;
+    _lastWarmBand = _warmBand;
     widget.pose.addListener(_changed);
   }
 
@@ -988,7 +1137,8 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
 
   void _prewarm() {
     final book = widget.book;
-    if (!_warm ||
+    final band = _warmBand;
+    if (band == 0 ||
         book.coverUrl == null ||
         !TickerMode.valuesOf(context).enabled) {
       return;
@@ -997,7 +1147,7 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
       widget.width,
       MediaQuery.devicePixelRatioOf(context),
     );
-    final key = (book.id, book.coverUrl, width);
+    final key = (book.id, book.coverUrl, width, band);
     if (_warming == key) return;
     _warming = key;
     unawaited(() async {
@@ -1005,7 +1155,7 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
         final bytes = book.coverUrl!.startsWith('wenku-local:')
             ? await LocalBookMedia.loadCover(book.coverUrl!)
             : await LegacyCover.bytes(book.id, url: book.coverUrl);
-        if (!mounted || !_warm || _warming != key) return;
+        if (!mounted || _warmBand != 2 || _warming != key) return;
         // Decode one detent before the face is mounted, at exactly the same
         // resolution/key as NovelCover. No extra image widgets or tickers.
         await precacheImage(
@@ -1026,25 +1176,31 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
       oldWidget.pose.removeListener(_changed);
       widget.pose.addListener(_changed);
     }
-    _lastNear = _near;
+    if (oldWidget.book.id != widget.book.id) {
+      _coverVisible = false;
+    }
+    _coverVisible = _shouldShowCover;
     _lastFocused = _focused;
-    _lastWarm = _warm;
+    _lastWarmBand = _warmBand;
     _prewarm();
   }
 
   void _changed() {
-    if (_warm != _lastWarm) {
-      _lastWarm = _warm;
-      if (_warm) {
+    final band = _warmBand;
+    if (band != _lastWarmBand) {
+      _lastWarmBand = band;
+      if (band != 0) {
         _prewarm();
       } else {
         _warming = null;
       }
     }
-    if (_near == _lastNear && _focused == _lastFocused) return;
+    final visible = _shouldShowCover;
+    final focused = _focused;
+    if (visible == _coverVisible && focused == _lastFocused) return;
     setState(() {
-      _lastNear = _near;
-      _lastFocused = _focused;
+      _coverVisible = visible;
+      _lastFocused = focused;
     });
   }
 
@@ -1055,7 +1211,7 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
   }
 
   @override
-  Widget build(BuildContext context) => !_near
+  Widget build(BuildContext context) => !_coverVisible
       ? const SizedBox.expand()
       : Align(
           alignment: Alignment.topCenter,
@@ -1067,19 +1223,16 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
                 disableAnimations:
                     widget.reduced || MediaQuery.disableAnimationsOf(context),
               ),
-              child: TickerMode(
-                enabled: _near,
-                // Keep the face mounted as focus crosses a detent. Swapping
-                // Hero for a plain cover would restart a partly loaded fade.
-                child: HeroMode(
-                  enabled: _focused,
-                  child: NovelCover(
-                    widget.book,
-                    width: widget.width,
-                    height: widget.height,
-                    heroTag: widget.heroTag,
-                    fadeIn: true,
-                  ),
+              // A stable Hero subtree preserves the decoded frame when the
+              // same face is moving away from and back toward the crest.
+              child: HeroMode(
+                enabled: _focused,
+                child: NovelCover(
+                  widget.book,
+                  width: widget.width,
+                  height: widget.height,
+                  heroTag: widget.heroTag,
+                  fadeIn: true,
                 ),
               ),
             ),
@@ -1276,20 +1429,31 @@ class _ShelfRow extends MultiChildRenderObjectWidget {
     required this.cover,
     required this.height,
     required this.dark,
+    required this.firstSlot,
     required super.children,
   });
   final ViewportOffset offset;
+  final int firstSlot;
   final _WavePose pose;
   final double spine, cover, height;
   final bool dark;
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      ArchiveShelfSceneRender._(offset, pose, spine, cover, height, dark);
+      ArchiveShelfSceneRender._(
+        offset,
+        pose,
+        spine,
+        cover,
+        height,
+        dark,
+        firstSlot,
+      );
   @override
   void updateRenderObject(
     BuildContext context,
     ArchiveShelfSceneRender renderObject,
-  ) => renderObject._update(offset, pose, spine, cover, height, dark);
+  ) =>
+      renderObject._update(offset, pose, spine, cover, height, dark, firstSlot);
 }
 
 class _ShelfParentData extends ContainerBoxParentData<RenderBox> {}
@@ -1306,7 +1470,11 @@ class ArchiveShelfSceneRender extends RenderBox
     this._cover,
     this._height,
     this._dark,
+    this._firstSlot,
   );
+  int _firstSlot;
+  int? _layoutCount;
+  bool? _layoutRepeat;
   ViewportOffset _scrollOffset;
   _WavePose _pose;
   double _spine, _cover, _height;
@@ -1329,7 +1497,7 @@ class ArchiveShelfSceneRender extends RenderBox
   List<int> _visibleSlots = const [];
   double get debugFocus => _pose.logicalFocus;
   int get debugCentreSlot => _pose.focus.round();
-  int get debugPoolCount => _pose.poolCount;
+  int get debugPoolCount => _boxes.length;
   double get debugPitch => _pose.pitch;
   List<int> get debugPaintOrder => _visible;
   @override
@@ -1361,7 +1529,7 @@ class ArchiveShelfSceneRender extends RenderBox
 
   Rect get _viewport => Offset.zero & size;
   Offset _offset(int i) =>
-      Offset(_x[i] - _pose.focus * _pose.pitch, _pose.railY(i));
+      Offset(_x[i] - _pose.focus * _pose.pitch, _pose.railY(_firstSlot + i));
   List<int> get _visible {
     if (_visibleRevision == _pose.revision) return _visibleSlots;
     _visibleRevision = _pose.revision;
@@ -1386,13 +1554,18 @@ class ArchiveShelfSceneRender extends RenderBox
     double cover,
     double height,
     bool dark,
+    int firstSlot,
   ) {
     final geometryChanged =
         _scrollOffset != offset ||
         _pose != pose ||
         _spine != spine ||
         _cover != cover ||
-        _height != height;
+        _height != height ||
+        _firstSlot != firstSlot ||
+        _layoutCount != pose.count ||
+        _layoutRepeat != pose.repeatFill;
+    _firstSlot = firstSlot;
     final inkChanged = _dark != dark;
     final surfaceChanged = _spine != spine || _cover != cover || inkChanged;
     _scrollOffset = offset;
@@ -1437,6 +1610,8 @@ class ArchiveShelfSceneRender extends RenderBox
   @override
   void performLayout() {
     _visibleRevision = -1;
+    _layoutCount = _pose.count;
+    _layoutRepeat = _pose.repeatFill;
     size = constraints.biggest;
     _scrollOffset.applyViewportDimension(size.width);
     // A resized viewport may correct its pixels on the first attempt. Accept
@@ -1463,7 +1638,7 @@ class ArchiveShelfSceneRender extends RenderBox
     var child = firstChild;
     while (child != null) {
       child.layout(BoxConstraints.tight(Size(_spine + _cover, size.height)));
-      _x.add(start + _boxes.length * _pose.pitch);
+      _x.add(start + (_firstSlot + _boxes.length) * _pose.pitch);
       _boxes.add(child);
       child = childAfter(child);
     }

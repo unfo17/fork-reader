@@ -4,7 +4,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show MatrixUtils;
 import 'package:flutter/services.dart';
 
 import 'app_ui.dart';
@@ -14,6 +13,7 @@ import 'library_state.dart';
 import 'reader_annotation_editor.dart';
 import 'reader_bookmark_excerpt.dart';
 import 'local_platform.dart';
+import 'reader_appearance.dart';
 import 'reader_preferences.dart';
 import 'font_settings_page.dart';
 import 'glass_choices.dart';
@@ -83,6 +83,8 @@ class ReaderChapterProgress extends StatefulWidget {
     this.chapterLabel,
     this.onPrevious,
     this.onNext,
+    this.onBookStart,
+    this.onBookEnd,
     this.progressFraction,
   });
   final ReadingPosition? position;
@@ -93,6 +95,7 @@ class ReaderChapterProgress extends StatefulWidget {
   final bool compact;
   final String? chapterLabel;
   final VoidCallback? onPrevious, onNext;
+  final VoidCallback? onBookStart, onBookEnd;
 
   /// New compact usage may adapt source coordinates; the legacy drawer keeps
   /// its saved pixel fraction and does not require a source anchor.
@@ -187,11 +190,12 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
                     GlassIconButton(
                       key: const ValueKey('reader-previous-chapter'),
                       icon: CupertinoIcons.backward_end,
-                      label: '上一章',
+                      label: widget.onBookStart == null ? '上一章' : '上一章，长按跳到书首',
                       liveGlass: false,
                       transparent: true,
                       haptic: HapticCue.pageTurn,
                       onPressed: widget.onPrevious,
+                      onLongPress: widget.onBookStart,
                     ),
                     const SizedBox(width: 4),
                     Expanded(
@@ -239,11 +243,12 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
                     GlassIconButton(
                       key: const ValueKey('reader-next-chapter'),
                       icon: CupertinoIcons.forward_end,
-                      label: '下一章',
+                      label: widget.onBookEnd == null ? '下一章' : '下一章，长按跳到书尾',
                       liveGlass: false,
                       transparent: true,
                       haptic: HapticCue.pageTurn,
                       onPressed: widget.onNext,
+                      onLongPress: widget.onBookEnd,
                     ),
                   ],
                 ),
@@ -346,8 +351,10 @@ class ReaderTools extends StatefulWidget {
     this.listeningBuilder,
     this.initialTab,
     this.scope = ReaderToolsScope.all,
+    this.onAppearanceCategory,
+    this.appearanceCategoryRoute = false,
     this.canHandoff = false,
-    this.onStyleScopeChanged,
+    this.onApplyToAllChanged,
     this.onReaderTypefaceChanged,
     this.languages = const {},
     this.onHiddenLanguagesChanged,
@@ -359,17 +366,20 @@ class ReaderTools extends StatefulWidget {
   final Future<ReaderBookmark?> Function() onAddBookmark;
   final ValueChanged<double> onFontSize;
   final ValueChanged<double> onLineHeight;
-  final VoidCallback onReset;
+  final FutureOr<void> Function() onReset;
   final VoidCallback? onIllustrations;
   final bool initialBookmarks;
   final WidgetBuilder? listeningBuilder;
   final String? initialTab;
   final ReaderToolsScope scope;
+  final void Function(String category, BuildContext context)?
+  onAppearanceCategory;
+  final bool appearanceCategoryRoute;
   final bool canHandoff;
   final ValueChanged<double>? onFontPreview, onLineHeightPreview;
   final ValueChanged<bool>? onPreviewChanged;
   final void Function(ReaderPreferences, bool persist)? onPreferencesChanged;
-  final Future<void> Function(bool)? onStyleScopeChanged;
+  final Future<void> Function(bool)? onApplyToAllChanged;
   final Future<void> Function(String)? onReaderTypefaceChanged;
   final Set<String> languages;
   final Future<void> Function(Set<String>, {String? onlyLanguage})?
@@ -384,22 +394,13 @@ class _ReaderControlsChanges extends ChangeNotifier {
   void refresh() => notifyListeners();
 }
 
-class _ReaderToolsState extends State<ReaderTools>
-    with SingleTickerProviderStateMixin {
+class _ReaderToolsState extends State<ReaderTools> {
   final _controlsChanges = _ReaderControlsChanges();
-  final _bodyKey = GlobalKey();
-  late final AnimationController _expand;
-  Rect? _categoryOrigin;
-  int _categoryTransition = 0;
+  static const _panelTransition = Duration(milliseconds: 220);
 
   @override
   void initState() {
     super.initState();
-    _expand = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 320),
-      value: 1,
-    );
     widget.state.readerSettingsChanges.addListener(_settingsChanged);
     if (widget.scope == ReaderToolsScope.listening) {
       _category = 'listening';
@@ -439,7 +440,6 @@ class _ReaderToolsState extends State<ReaderTools>
   void dispose() {
     widget.state.readerSettingsChanges.removeListener(_settingsChanged);
     _controlsChanges.dispose();
-    _expand.dispose();
     super.dispose();
   }
 
@@ -461,7 +461,7 @@ class _ReaderToolsState extends State<ReaderTools>
       widget.state.readerPreferencesFor(widget.novel.id);
   double get _fontSize => widget.state.readerFontSizeFor(widget.novel.id);
   double get _lineHeight => widget.state.readerLineHeightFor(widget.novel.id);
-  bool _changingScope = false;
+  bool _savingAppearance = false;
   bool _changingLanguages = false;
   bool _backgroundExpanded = false, _backgroundBusy = false;
   Future<List<String>>? _backgrounds;
@@ -688,6 +688,7 @@ class _ReaderToolsState extends State<ReaderTools>
                 _adjustment(
                   ReaderValueSlider(
                     sliderKey: const ValueKey('reader-background-opacity'),
+                    previewOnChange: true,
                     label: '背景浓度',
                     value: _readerPreferences.backgroundOpacity,
                     min: .05,
@@ -750,21 +751,41 @@ class _ReaderToolsState extends State<ReaderTools>
     }
   }
 
-  Future<void> _changeStyleScope(bool book) async {
-    if (_changingScope) return;
-    setState(() => _changingScope = true);
+  Future<void> _changeAppearanceScope(bool value) => _saveAppearance(
+    () => widget.onApplyToAllChanged?.call(value) ??
+        widget.state.setReaderAppearanceAppliesToAll(widget.novel.id, value),
+  );
+
+  Future<void> _saveAppearance(FutureOr<void> Function() change) async {
+    if (_savingAppearance) return;
+    setState(() => _savingAppearance = true);
     try {
-      if (widget.onStyleScopeChanged case final change?) {
-        await change(book);
-      } else {
-        await widget.state.setIndependentReaderStyle(widget.novel.id, book);
-      }
+      await change();
     } catch (_) {
-      if (mounted) showNovelFeedback(context, '排版范围未保存，请重试');
+      if (mounted) showNovelFeedback(context, '外观设置未保存，请重试');
     } finally {
-      if (mounted) setState(() => _changingScope = false);
+      if (mounted) setState(() => _savingAppearance = false);
     }
   }
+
+  Widget _styleScope(BuildContext context) => _adjustment(
+    Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: MergeSemantics(
+        child: Row(
+          children: [
+            const Expanded(child: AppText('应用全部')),
+            AppControls.toggle(
+              context,
+              key: const ValueKey('reader-appearance-apply-all'),
+              value: widget.state.readerAppearanceAppliesToAll(widget.novel.id),
+              onChanged: _savingAppearance ? null : _changeAppearanceScope,
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 
   Future<void> _showLanguage(String? code) async {
     if (_changingLanguages) return;
@@ -899,125 +920,152 @@ class _ReaderToolsState extends State<ReaderTools>
   }
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final compact =
-          !constraints.hasBoundedHeight || constraints.maxHeight < 260;
-      final detail = _category != null;
-      final nested =
-          detail &&
-          widget.scope != ReaderToolsScope.listening &&
-          widget.scope != ReaderToolsScope.operations &&
-          widget.scope != ReaderToolsScope.bookmarks;
-      final title = widget.scope == ReaderToolsScope.operations
-          ? '操作'
-          : detail
-          ? _categoryTitle(_category!)
-          : _rootTitle;
-      final body = AnimatedBuilder(
-        animation: _controlsChanges,
-        builder: (context, _) => KeyedSubtree(
-          key: ValueKey('reader-settings-content-${_category ?? 'grid'}'),
-          child: switch (_category) {
-            null => _categoryGrid(context, compact: compact),
-            'bookmarks' => _bookmarks(context),
-            'listening' =>
-              widget.listeningBuilder?.call(context) ?? const SizedBox.shrink(),
-            'screen' => _settingsItems(
-              _behaviorItems(context, 'screen'),
-              compact: compact,
-            ),
-            _ => _layout(context, compact: compact, category: _category!),
-          },
+  Widget build(BuildContext context) {
+    final panel = LayoutBuilder(builder: _buildPanel);
+    if (!widget.state.effectiveReduceMotion ||
+        MediaQuery.disableAnimationsOf(context)) {
+      return panel;
+    }
+    return MediaQuery(
+      data: MediaQuery.of(context).copyWith(disableAnimations: true),
+      child: panel,
+    );
+  }
+
+  Widget _buildPanel(BuildContext context, BoxConstraints constraints) {
+    final compact =
+        !constraints.hasBoundedHeight || constraints.maxHeight < 260;
+    final detail = _category != null;
+    final nested =
+        detail &&
+        widget.scope != ReaderToolsScope.listening &&
+        widget.scope != ReaderToolsScope.operations &&
+        widget.scope != ReaderToolsScope.bookmarks;
+    final title = widget.scope == ReaderToolsScope.operations
+        ? '操作'
+        : detail
+        ? _categoryTitle(_category!)
+        : _rootTitle;
+    final category = _category;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final controls = AnimatedBuilder(
+      key: ValueKey('reader-settings-content-${category ?? 'grid'}'),
+      animation: _controlsChanges,
+      builder: (context, _) => switch (category) {
+        null => _categoryGrid(context, compact: compact),
+        'bookmarks' => _bookmarks(context),
+        'listening' =>
+          widget.listeningBuilder?.call(context) ?? const SizedBox.shrink(),
+        'screen' => _settingsItems(
+          _behaviorItems(context, 'screen'),
+          compact: compact,
         ),
-      );
-      final contents = Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _adjustment(
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
-              child: Row(
-                children: [
-                  if (nested)
-                    GlassIconButton(
-                      key: const ValueKey('reader-settings-back'),
-                      icon: CupertinoIcons.chevron_back,
-                      label: widget.scope == ReaderToolsScope.appearance
-                          ? '返回外观分类'
-                          : '返回阅读设置分类',
-                      onPressed: _returnCategories,
-                    )
-                  else
-                    const SizedBox(width: 10),
-                  Expanded(
-                    child: AppText(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  if (_category == 'bookmarks')
-                    GlassIconButton(
-                      key: const ValueKey('reader-add-bookmark'),
-                      icon: CupertinoIcons.add,
-                      label: _adding ? '正在保存书签' : '添加当前位置书签',
-                      liveGlass: false,
-                      transparent: true,
-                      onPressed: _adding || widget.position == null
-                          ? null
-                          : _add,
-                    ),
-                  GlassIconButton(
-                    key: const ValueKey('reader-settings-close'),
-                    icon: CupertinoIcons.xmark,
-                    label: '关闭$title',
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ],
+        _ => _layout(context, compact: compact, category: category),
+      },
+    );
+    final body =
+        reduceMotion ||
+            widget.onAppearanceCategory != null ||
+            widget.appearanceCategoryRoute
+        ? controls
+        : AnimatedSwitcher(
+            duration: _panelTransition,
+            switchInCurve: Curves.easeOutCubic,
+            // Keep one live set of controls while the sheet resizes. A
+            // retained outgoing panel could paint its glass over new rows.
+            layoutBuilder: (current, _) => current ?? const SizedBox.shrink(),
+            transitionBuilder: (child, progress) => SlideTransition(
+              position: Tween(
+                begin: const Offset(0, .02),
+                end: Offset.zero,
+              ).animate(progress),
+              child: FadeTransition(
+                opacity: Tween(begin: .78, end: 1.0).animate(progress),
+                child: child,
               ),
+            ),
+            child: controls,
+          );
+    final contents = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _adjustment(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+            child: Row(
+              children: [
+                if (nested)
+                  GlassIconButton(
+                    key: const ValueKey('reader-settings-back'),
+                    icon: CupertinoIcons.chevron_back,
+                    label: widget.scope == ReaderToolsScope.appearance
+                        ? '返回外观分类'
+                        : '返回阅读设置分类',
+                    onPressed: widget.appearanceCategoryRoute
+                        ? () => Navigator.pop(context)
+                        : _returnCategories,
+                  )
+                else
+                  const SizedBox(width: 10),
+                Expanded(
+                  child: AppText(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (_category == 'bookmarks')
+                  GlassIconButton(
+                    key: const ValueKey('reader-add-bookmark'),
+                    icon: CupertinoIcons.add,
+                    label: _adding ? '正在保存书签' : '添加当前位置书签',
+                    liveGlass: false,
+                    transparent: true,
+                    onPressed: _adding || widget.position == null ? null : _add,
+                  ),
+                GlassIconButton(
+                  key: const ValueKey('reader-settings-close'),
+                  icon: CupertinoIcons.xmark,
+                  label: '关闭$title',
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ],
             ),
           ),
-          if (compact)
-            SizedBox(key: _bodyKey, child: _animatedBody(body))
-          else
-            Flexible(
-              child: SizedBox(key: _bodyKey, child: _animatedBody(body)),
+        ),
+        if (compact)
+          AbsorbPointer(absorbing: _savingAppearance, child: body)
+        else
+          Flexible(child: AbsorbPointer(absorbing: _savingAppearance, child: body)),
+      ],
+    );
+    final panel = compact
+        ? SingleChildScrollView(
+            key: const ValueKey('reader-settings-scroll'),
+            primary: false,
+            child: contents,
+          )
+        : contents;
+    return PopScope<ReaderToolAction>(
+      canPop: !nested || widget.appearanceCategoryRoute,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && nested && !widget.appearanceCategoryRoute) {
+          _returnCategories();
+        }
+      },
+      child: reduceMotion
+          ? panel
+          : AnimatedSize(
+              duration: _panelTransition,
+              alignment: Alignment.topCenter,
+              curve: Curves.easeOutCubic,
+              child: panel,
             ),
-        ],
-      );
-      final panel = compact
-          ? SingleChildScrollView(
-              key: const ValueKey('reader-settings-scroll'),
-              primary: false,
-              child: contents,
-            )
-          : contents;
-      return PopScope<ReaderToolAction>(
-        canPop: !nested,
-        onPopInvokedWithResult: (didPop, result) {
-          if (!didPop && nested) {
-            _returnCategories();
-          }
-        },
-        child:
-            widget.state.reduceMotion || MediaQuery.disableAnimationsOf(context)
-            ? panel
-            : AnimatedSize(
-                duration: const Duration(milliseconds: 320),
-                // The sheet itself stays bottom-anchored. Keep its header at
-                // the visible top while the body grows; bottom alignment would
-                // paint the header above AnimatedSize's clip during expansion.
-                alignment: Alignment.topCenter,
-                curve: Curves.easeOutCubic,
-                child: panel,
-              ),
-      );
-    },
-  );
+    );
+  }
 
   static const _categories = <(String, String, IconData)>[
     ('font', '字体', CupertinoIcons.textformat),
@@ -1050,36 +1098,11 @@ class _ReaderToolsState extends State<ReaderTools>
       _categories.where((item) => item.$1 == id).firstOrNull?.$2 ?? '阅读设置';
 
   void _returnCategories() {
-    _categoryTransition++;
-    _expand.stop();
     setState(() {
       _category = null;
       _activeAdjustment = null;
     });
     widget.onPreviewChanged?.call(false);
-  }
-
-  void _openCategory(String id, BuildContext tileContext) {
-    final reduced =
-        widget.state.reduceMotion || MediaQuery.disableAnimationsOf(context);
-    final tile = tileContext.findRenderObject();
-    final origin = tile is RenderBox && tile.attached && tile.hasSize
-        ? MatrixUtils.transformRect(
-            tile.getTransformTo(null),
-            Offset.zero & tile.size,
-          )
-        : null;
-    final ticket = ++_categoryTransition;
-    _expand.value = reduced ? 1 : 0;
-    setState(() {
-      _categoryOrigin = origin;
-      _category = id;
-    });
-    if (reduced) return;
-    // Resolve the original card reveal against the newly laid-out sheet.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && ticket == _categoryTransition) _expand.forward();
-    });
   }
 
   Widget _categoryGrid(BuildContext context, {required bool compact}) {
@@ -1129,56 +1152,63 @@ class _ReaderToolsState extends State<ReaderTools>
                 final item = categories[index];
                 final enabled =
                     item.$1 != 'listening' || widget.listeningBuilder != null;
-                return Builder(
-                  builder: (tileContext) => JellyTapSurface(
-                    key: ValueKey('reader-settings-category-${item.$1}'),
-                    onTap: enabled
-                        ? () => _openCategory(item.$1, tileContext)
-                        : null,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .surfaceContainerHighest
-                            .withValues(alpha: enabled ? .42 : .22),
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                ArchiveIcon(item.$3, size: 20),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: AppText(
-                                    item.$2,
-                                    style: const TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                final key = ValueKey('reader-settings-category-${item.$1}');
+                const padding = EdgeInsets.all(14);
+                final scheme = Theme.of(context).colorScheme;
+                final foreground = Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        ArchiveIcon(item.$3, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: AppText(
+                            item.$2,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
                             ),
-                            const Spacer(),
-                            AppText(
-                              summaries[item.$1]!,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
+                      ],
+                    ),
+                    const Spacer(),
+                    AppText(
+                      summaries[item.$1]!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
                       ),
                     ),
+                  ],
+                );
+                if (widget.onAppearanceCategory case final open?) {
+                  return LiquidGlass(
+                    key: key,
+                    radius: 18,
+                    padding: padding,
+                    tintColor: scheme.surfaceContainerHighest,
+                    tintOpacity: .42,
+                    onTap: () => open(item.$1, context),
+                    child: foreground,
+                  );
+                }
+                return JellyTapSurface(
+                  key: key,
+                  onTap: enabled
+                      ? () => setState(() => _category = item.$1)
+                      : null,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest.withValues(
+                        alpha: enabled ? .42 : .22,
+                      ),
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Padding(padding: padding, child: foreground),
                   ),
                 );
               },
@@ -1188,26 +1218,6 @@ class _ReaderToolsState extends State<ReaderTools>
       ],
       compact: compact,
       shrinkWrap: true,
-    );
-  }
-
-  Widget _animatedBody(Widget child) {
-    if (_category == null ||
-        widget.state.reduceMotion ||
-        MediaQuery.disableAnimationsOf(context)) {
-      return child;
-    }
-    return AnimatedBuilder(
-      animation: _expand,
-      child: child,
-      builder: (context, child) {
-        final progress = Curves.easeOutCubic.transform(_expand.value);
-        return ClipPath(
-          key: const ValueKey('reader-settings-category-reveal'),
-          clipper: _CategoryRevealClipper(_categoryOrigin, _bodyKey, progress),
-          child: Opacity(opacity: .35 + progress * .65, child: child),
-        );
-      },
     );
   }
 
@@ -1238,27 +1248,46 @@ class _ReaderToolsState extends State<ReaderTools>
     );
   }
 
+  Widget _paperChoices(BuildContext context) {
+    final state = widget.state;
+    final brightness = readerAppBrightness(context, state);
+    final system = _readerPreferences.copyWith(paper: ReaderPaper.system);
+    final systemColor = readerFollowsSystemPalette(state, system)
+        ? state.systemTonalColors?.scheme(brightness).surface
+        : null;
+    return ReaderChoicePicker<ReaderPaper>(
+      name: 'reader-paper',
+      label: '阅读配色',
+      value: _readerPreferences.paper,
+      options: {for (final paper in ReaderPaper.values) paper: paper.label},
+      onChanged: (paper) =>
+          _preferences(_readerPreferences.copyWith(paper: paper)),
+      leading: (paper) => Container(
+        width: 16,
+        height: 16,
+        decoration: BoxDecoration(
+          color:
+              (paper == ReaderPaper.system ? systemColor : null) ??
+              ReaderPreferences(
+                paper: paper,
+              ).background(brightness == Brightness.dark),
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: Theme.of(context).colorScheme.outlineVariant,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _layout(
     BuildContext context, {
     required bool compact,
     required String category,
   }) => _settingsItems([
-    if (category == 'page')
-      _adjustment(
-        GlassChoiceGroup<String>(
-          enabled: !_changingScope,
-          name: 'reader-style-scope',
-          label: '排版范围',
-          value: widget.state.independentReaderStyle(widget.novel.id)
-              ? 'book'
-              : 'shared',
-          options: const {'shared': '通用', 'book': '本书'},
-          optionName: (value) => value,
-          labelSize: 14,
-          optionSize: 12,
-          onChanged: (value) => _changeStyleScope(value == 'book'),
-        ),
-      ),
+    if (widget.scope == ReaderToolsScope.appearance ||
+        (widget.scope == ReaderToolsScope.all && category == 'page'))
+      _styleScope(context),
     if (category == 'turn' || category == 'theme')
       _adjustment(
         Column(
@@ -1337,17 +1366,7 @@ class _ReaderToolsState extends State<ReaderTools>
                   ),
                 ),
               ),
-            if (category == 'theme')
-              ReaderChoicePicker<ReaderPaper>(
-                name: 'reader-paper',
-                label: '阅读配色',
-                value: _readerPreferences.paper,
-                options: {
-                  for (final paper in ReaderPaper.values) paper: paper.label,
-                },
-                onChanged: (paper) =>
-                    _preferences(_readerPreferences.copyWith(paper: paper)),
-              ),
+            if (category == 'theme') _paperChoices(context),
           ],
         ),
       ),
@@ -1378,7 +1397,10 @@ class _ReaderToolsState extends State<ReaderTools>
                   children: [
                     const AppText(
                       '阅读字体',
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                     AppText(
                       widget.state.fontLabel(
@@ -1403,11 +1425,12 @@ class _ReaderToolsState extends State<ReaderTools>
     if (category == 'theme')
       AnimatedOptionSection(
         expanded: _readerPreferences.darkPaper(
-          Theme.of(context).brightness == Brightness.dark,
+          readerAppBrightness(context, widget.state) == Brightness.dark,
         ),
         child: _adjustment(
           ReaderValueSlider(
             sliderKey: const ValueKey('reader-night-text-brightness'),
+            previewOnChange: true,
             label: '夜读文字亮度',
             value: _readerPreferences.nightTextBrightness,
             min: .35,
@@ -1431,12 +1454,14 @@ class _ReaderToolsState extends State<ReaderTools>
         LanguageSettingMenu(
           key: const ValueKey('reader-language'),
           state: widget.state,
+          label: '应用语言',
         ),
       ),
     if (category == 'font')
       _adjustment(
         ReaderValueSlider(
           sliderKey: const ValueKey('reader-font-slider'),
+          previewOnChange: true,
           label: '字体大小',
           value: _fontSize,
           min: minimumReaderFontSize,
@@ -1454,6 +1479,7 @@ class _ReaderToolsState extends State<ReaderTools>
       _adjustment(
         ReaderValueSlider(
           sliderKey: const ValueKey('reader-line-height-slider'),
+          previewOnChange: true,
           label: _readerPreferences.mode == ReaderMode.vertical ? '列距' : '行距',
           value: _lineHeight,
           min: 1.3,
@@ -1490,6 +1516,7 @@ class _ReaderToolsState extends State<ReaderTools>
             ReaderValueSlider(
               key: ValueKey('reader-margin-control-$_marginEdge'),
               sliderKey: const ValueKey('reader-margin-slider'),
+              previewOnChange: true,
               label: '页边距 · $_marginEdge',
               value: _marginValue(_readerPreferences),
               min: 0,
@@ -1512,6 +1539,7 @@ class _ReaderToolsState extends State<ReaderTools>
           children: [
             ReaderValueSlider(
               sliderKey: const ValueKey('reader-paragraph-gap-slider'),
+              previewOnChange: true,
               label: '段落间距',
               value: _readerPreferences.paragraphGap,
               min: 0,
@@ -1582,6 +1610,7 @@ class _ReaderToolsState extends State<ReaderTools>
           _adjustment(
             ReaderValueSlider(
               sliderKey: const ValueKey('reader-letter-spacing'),
+              previewOnChange: true,
               label: '字间距',
               value: _readerPreferences.letterSpacing,
               min: -.5,
@@ -1629,7 +1658,7 @@ class _ReaderToolsState extends State<ReaderTools>
         Align(
           alignment: Alignment.centerRight,
           child: GlassTextButton(
-            onPressed: widget.onReset,
+            onPressed: () => _saveAppearance(widget.onReset),
             child: const AppText('恢复默认排版'),
           ),
         ),
@@ -1942,6 +1971,7 @@ class _ReaderToolsState extends State<ReaderTools>
                     _adjustment(
                       ReaderValueSlider(
                         sliderKey: const ValueKey('reader-status-font-size'),
+                        previewOnChange: true,
                         label: '阅读信息字号',
                         value: prefs.statusFontSize,
                         min: 9,
@@ -1964,6 +1994,7 @@ class _ReaderToolsState extends State<ReaderTools>
                     _adjustment(
                       ReaderValueSlider(
                         sliderKey: const ValueKey('reader-status-top-offset'),
+                        previewOnChange: true,
                         label: '阅读信息上下位置',
                         value: prefs.statusTopOffset,
                         min: -8,
@@ -1997,6 +2028,7 @@ class _ReaderToolsState extends State<ReaderTools>
           child: _adjustment(
             ReaderValueSlider(
               sliderKey: const ValueKey('reader-status-inset'),
+              previewOnChange: true,
               label: '阅读信息左右留边',
               value: prefs.statusSideInset,
               min: 0,
@@ -2026,10 +2058,13 @@ class _ReaderToolsState extends State<ReaderTools>
                   AppControls.toggle(
                     context,
                     key: const ValueKey('reader-keep-screen-on'),
-                    value: widget.state.keepScreenOn,
+                    value: widget.state.keepScreenOnFor(widget.novel.id),
                     onChanged: (value) async {
                       try {
-                        await widget.state.setKeepScreenOn(value);
+                        await widget.state.setKeepScreenOn(
+                          value,
+                          bookId: widget.novel.id,
+                        );
                       } catch (_) {
                         if (context.mounted) {
                           showNovelFeedback(context, '亮屏设置保存失败，请重试');
@@ -2186,6 +2221,7 @@ class _ReaderToolsState extends State<ReaderTools>
           child: _adjustment(
             ReaderValueSlider(
               sliderKey: const ValueKey('reader-brightness'),
+              previewOnChange: true,
               label: '阅读亮度',
               value: prefs.brightness ?? .7,
               min: 0,
@@ -2207,38 +2243,6 @@ class _ReaderToolsState extends State<ReaderTools>
   }
 }
 
-/// Reveals the detail surface outward from the selected card, without laying
-/// out the controls at intermediate sizes or adding another backdrop filter.
-class _CategoryRevealClipper extends CustomClipper<Path> {
-  const _CategoryRevealClipper(
-    this.origin,
-    this.coordinateSpace,
-    this.progress,
-  );
-  final Rect? origin;
-  final GlobalKey coordinateSpace;
-  final double progress;
-
-  @override
-  Path getClip(Size size) {
-    final bounds = Offset.zero & size;
-    final body = coordinateSpace.currentContext?.findRenderObject();
-    // Resolve during paint, after the sheet has its new height. This keeps the
-    // very first frame at the tapped card even while the surface grows upward.
-    final start = origin != null && body is RenderBox && body.hasSize
-        ? body.globalToLocal(origin!.topLeft) & origin!.size
-        : bounds;
-    final rect = Rect.lerp(start, bounds, progress)!;
-    return Path()..addRRect(
-      RRect.fromRectAndRadius(rect, Radius.circular(18 * (1 - progress))),
-    );
-  }
-
-  @override
-  bool shouldReclip(_CategoryRevealClipper old) =>
-      origin != old.origin || progress != old.progress;
-}
-
 class ReaderChoicePicker<T extends Enum> extends StatelessWidget {
   const ReaderChoicePicker({
     super.key,
@@ -2247,11 +2251,13 @@ class ReaderChoicePicker<T extends Enum> extends StatelessWidget {
     required this.value,
     required this.options,
     required this.onChanged,
+    this.leading,
   });
   final String name, label;
   final T value;
   final Map<T, String> options;
   final ValueChanged<T> onChanged;
+  final Widget Function(T)? leading;
   @override
   Widget build(BuildContext context) => GlassChoiceGroup<T>(
     name: name,
@@ -2262,23 +2268,7 @@ class ReaderChoicePicker<T extends Enum> extends StatelessWidget {
     onChanged: onChanged,
     labelSize: 14,
     optionSize: 12,
-    leading: value is ReaderPaper
-        ? (option) {
-            final paper = option as ReaderPaper;
-            final dark = Theme.of(context).brightness == Brightness.dark;
-            return Container(
-              width: 16,
-              height: 16,
-              decoration: BoxDecoration(
-                color: ReaderPreferences(paper: paper).background(dark),
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: Theme.of(context).colorScheme.outlineVariant,
-                ),
-              ),
-            );
-          }
-        : null,
+    leading: leading,
   );
 }
 
@@ -2315,6 +2305,7 @@ class ReaderValueSlider extends StatefulWidget {
     this.divisions,
     this.onPreview,
     this.onInteractionChanged,
+    this.previewOnChange = false,
     this.hapticSteps,
     this.inline = false,
     this.leading,
@@ -2331,6 +2322,7 @@ class ReaderValueSlider extends StatefulWidget {
   final ValueChanged<double>? onCommitted;
   final ValueChanged<double>? onPreview;
   final ValueChanged<bool>? onInteractionChanged;
+  final bool previewOnChange;
   final int? hapticSteps;
   final bool inline;
   final Widget? leading;
@@ -2356,8 +2348,11 @@ class _ReaderValueSliderState extends State<ReaderValueSlider> {
   void _change(double value) {
     final next = value.clamp(widget.min, widget.max);
     final previous = _draft;
-    final firstDragChange = _dragging && !_previewChanged;
-    if (_dragging && next != _draft) _previewChanged = true;
+    final firstDragChange = _dragging && !_previewChanged && next != previous;
+    if (firstDragChange) {
+      _previewChanged = true;
+      if (widget.previewOnChange) widget.onInteractionChanged?.call(true);
+    }
     setState(() => _draft = next);
     // The reader owns both its explicit progress cadence and semantic steps;
     // the glass adapter is muted so one changed value cannot pulse twice.
@@ -2386,7 +2381,9 @@ class _ReaderValueSliderState extends State<ReaderValueSlider> {
     if (!_dragging) return;
     _dragging = false;
     if (_previewChanged) widget.onCommitted?.call(_draft);
-    widget.onInteractionChanged?.call(false);
+    if (!widget.previewOnChange || _previewChanged) {
+      widget.onInteractionChanged?.call(false);
+    }
   }
 
   @override
@@ -2449,7 +2446,9 @@ class _ReaderValueSliderState extends State<ReaderValueSlider> {
               _pointerCancelled = false;
               _dragging = true;
               _previewChanged = false;
-              widget.onInteractionChanged?.call(true);
+              if (!widget.previewOnChange) {
+                widget.onInteractionChanged?.call(true);
+              }
             },
             onChangeEnd: (value) {
               if (_pointerCancelled) return;

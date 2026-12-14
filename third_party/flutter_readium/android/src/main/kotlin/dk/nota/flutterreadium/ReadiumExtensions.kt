@@ -135,6 +135,24 @@ fun decorationStyleFromMap(decoMap: Map<*, *>?): Decoration.Style? {
 private const val READIUM_FLUTTER_PATH_PREFIX =
     "https://readium_assets/flutter_assets/packages/flutter_readium"
 
+// Older document imports have an HTML root and body but no head. Normalize
+// the served resource only: rewriting stored EPUBs would change their WK IDs.
+private val bodyStart = Regex("""<body(?=[\s>])""", RegexOption.IGNORE_CASE)
+private val emptyHead = Regex("""<head\s*/>""", RegexOption.IGNORE_CASE)
+private val openHead = Regex("""<head(?=[\s>])""", RegexOption.IGNORE_CASE)
+
+private fun String.withReadingHead(): String {
+    if (contains("</head>", ignoreCase = true)) return this
+    val body = bodyStart.find(this)?.range?.first ?: return this
+    val prefix = substring(0, body)
+    val head = when {
+        emptyHead.containsMatchIn(prefix) -> emptyHead.replaceFirst(prefix, "<head></head>")
+        openHead.containsMatchIn(prefix) -> "$prefix</head>"
+        else -> "$prefix<head></head>"
+    }
+    return head + substring(body)
+}
+
 // Helper for injecting extra files into an epub.
 fun Resource.injectScriptsAndStyles(
     tocIds: List<String>,
@@ -149,7 +167,7 @@ fun Resource.injectScriptsAndStyles(
             return@TransformingResource Try.success(bytes)
         }
 
-        val content = bytes.toString(Charsets.UTF_8).trim()
+        val content = bytes.toString(Charsets.UTF_8).trim().withReadingHead()
         val headEndIndex = content.indexOf("</head>", 0, true)
         if (headEndIndex == -1) {
             PluginLog.w(TAG, "No </head> element found, cannot inject scripts in: $filename")
@@ -184,6 +202,7 @@ fun Resource.injectScriptsAndStyles(
 
         val injectLines =
             listOf(
+                if (ReadiumReader.appSelectionToolbar) "<style type=\"text/css\">$EPUB_BOOK_NOTE_CSS</style>" else "",
                 """<script type="text/javascript" src="$READIUM_FLUTTER_PATH_PREFIX/assets/helpers/flutterReadiumTools.js"></script>""",
                 """<link rel="stylesheet" type="text/css" href="$READIUM_FLUTTER_PATH_PREFIX/assets/helpers/flutterReadiumTools.css"></link>""",
                 """<script type="text/javascript">

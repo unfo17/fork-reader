@@ -437,9 +437,12 @@ class ReaderPreferences {
     backgroundFit: backgroundFit ?? this.backgroundFit,
   );
 
-  /// A book can keep its typography while interaction and device settings
-  /// continue to follow the shared reader. Explicit null margins stay null.
-  ReaderPreferences withLayoutOf(ReaderPreferences layout) => ReaderPreferences(
+  /// Keep shared navigation behavior while taking appearance from the book.
+  /// Older book records can still inherit the shared screen settings.
+  ReaderPreferences withLayoutOf(
+    ReaderPreferences layout, {
+    bool includeScreen = true,
+  }) => ReaderPreferences(
     paper: layout.paper,
     margin: layout.margin,
     marginLeft: layout.marginLeft,
@@ -462,19 +465,23 @@ class ReaderPreferences {
     tapPaging: tapPaging,
     tapBothSidesNext: tapBothSidesNext,
     volumePaging: volumePaging,
-    brightness: brightness,
+    brightness: includeScreen ? layout.brightness : brightness,
     autoScrollSpeed: autoScrollSpeed,
     tapLayout: tapLayout,
-    edgeBrightness: edgeBrightness,
+    edgeBrightness: includeScreen ? layout.edgeBrightness : edgeBrightness,
     pageEffect: pageEffect,
     pageSpeed: pageSpeed,
-    hideSystemStatus: hideSystemStatus,
-    showStatusInfo: showStatusInfo,
-    showChapterInfo: showChapterInfo,
-    showReadingProgress: showReadingProgress,
+    hideSystemStatus: includeScreen
+        ? layout.hideSystemStatus
+        : hideSystemStatus,
+    showStatusInfo: includeScreen ? layout.showStatusInfo : showStatusInfo,
+    showChapterInfo: includeScreen ? layout.showChapterInfo : showChapterInfo,
+    showReadingProgress: includeScreen
+        ? layout.showReadingProgress
+        : showReadingProgress,
     chapterEntrance: chapterEntrance,
-    statusSideInset: statusSideInset,
-    statusFontSize: statusFontSize,
-    statusTopOffset: statusTopOffset,
+    statusSideInset: includeScreen ? layout.statusSideInset : statusSideInset,
+    statusFontSize: includeScreen ? layout.statusFontSize : statusFontSize,
+    statusTopOffset: includeScreen ? layout.statusTopOffset : statusTopOffset,
   );
 }

@@ -768,7 +768,7 @@ ImportedBook _epub(
     final formats = <int, ReaderRichParagraph>{};
     final notes = <String, String>{}, noteLinks = <html.Element, String>{};
     final noteTargets = <html.Element>{};
-    final noteDocuments = <String, html.Document>{file.path: document};
+    final noteElements = <String, Map<String, html.Element>>{};
     for (final a
         in preserveRichText
             ? document.querySelectorAll('a[href]')
@@ -777,15 +777,24 @@ ImportedBook _epub(
         final href = a.attributes['href']!;
         final to = target(file.path, href);
         if (to.fragment.isEmpty || !files.containsKey(to.path)) continue;
-        if (!noteDocuments.containsKey(to.path)) {
-          if (noteDocuments.length >= 3) {
-            noteDocuments.remove(
-              noteDocuments.keys.where((k) => k != file.path).first,
+        if (!noteElements.containsKey(to.path)) {
+          if (noteElements.length >= 3) {
+            noteElements.remove(
+              noteElements.keys.where((k) => k != file.path).first,
             );
           }
-          noteDocuments[to.path] = parseDocument(to.path);
+          final noteDocument = to.path == file.path
+              ? document
+              : parseDocument(to.path);
+          final byId = <String, html.Element>{};
+          // The HTML library's getElementById treats the ID as a CSS selector.
+          // Publication fragments are literal IDs and can contain punctuation.
+          for (final element in noteDocument.querySelectorAll('[id]')) {
+            byId.putIfAbsent(element.id, () => element);
+          }
+          noteElements[to.path] = byId;
         }
-        final note = noteDocuments[to.path]!.getElementById(to.fragment);
+        final note = noteElements[to.path]![to.fragment];
         if (note == null) continue;
         final explicit =
             epubSemantic(a).contains('noteref') ||
@@ -1798,7 +1807,28 @@ Future<_LocalLibrarySnapshot> _loadLocalLibrary(String path) async {
           .toList();
       if (chapters.isEmpty || chapters.any((c) => c.id <= 0)) continue;
       final source = Map<String, dynamic>.from(map['source']);
-      books[id] = novel.withChapters(chapters);
+      var display = novel;
+      final origins = source['epubOrigins'];
+      // Older converted documents retained inline art without cover metadata.
+      if (novel.coverUrl == null && origins is List && origins.isNotEmpty &&
+          origins.first.toString().startsWith('c0.xhtml#')) {
+        try {
+          final index = File('${entity.path}/media.json');
+          if (await index.exists() && await index.length() <= 1024 * 1024) {
+            final images = jsonDecode(await index.readAsString())['entries'] as Map;
+            for (final image in images.entries) {
+              if (!RegExp(r'^image-0\.(jpg|png|webp|gif)$').hasMatch(image.value)) continue;
+              final url = 'wenku-local://$id/${image.key}';
+              if (!LocalBookMedia.valid(Uri.parse(url))) continue;
+              display = Novel.fromSnapshot({...novel.toSnapshot(), 'coverUrl': url});
+              break;
+            }
+          }
+        } catch (_) {
+          // A missing or damaged picture must not hide the book.
+        }
+      }
+      books[id] = display.withChapters(chapters);
       sources[id] = source;
     } catch (_) {
       /* An interrupted staged import is never shown as a book. */
@@ -1940,6 +1970,7 @@ class LocalBookStore extends ChangeNotifier
   }
 
   List<Novel> get originals => List.unmodifiable(_books.values.map(_withCover));
+  String? originalDigest(int id) => _sources[id]?['digest'] as String?;
   String? readingIdentity(int id) {
     if (_sources[id] case final source? when source['digest'] is String) {
       // Match both the original and its directory interpretation. The same

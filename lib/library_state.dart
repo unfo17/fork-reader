@@ -495,6 +495,7 @@ class LibraryState extends ChangeNotifier {
     );
     _shelfSort = switch (_prefs.get('shelfSort')) {
       'recentAdded' => 'recentAdded',
+      'unimported' => 'unimported',
       'title' => 'title',
       _ => 'recentRead',
     };
@@ -535,7 +536,7 @@ class LibraryState extends ChangeNotifier {
     _discoveryShelfQuery =
         discoveryQuery ?? const DiscoveryShelfQuery.defaults();
     _shelfSourceFilter =
-        ['local', 'cached'].contains(_prefs.get('shelfSourceFilter'))
+        ['local', 'cached', 'unimported'].contains(_prefs.get('shelfSourceFilter'))
         ? _prefs.get('shelfSourceFilter') as String
         : 'all';
     _adaptWhenOffline = _prefs.get('adaptWhenOffline') != false;
@@ -702,7 +703,7 @@ class LibraryState extends ChangeNotifier {
     };
   }
 
-  Future<int> mergeLanPositions(Map<Novel, ReadingPosition> incoming) async {
+  Future<int> mergeLanPositions(Map<Novel, ReadingPosition> incoming,{bool allowPending=false}) async {
     if (_restoreBarrier case final barrier?) {
       await barrier.future;
     }
@@ -713,6 +714,10 @@ class LibraryState extends ChangeNotifier {
         final book = entry.key, position = entry.value;
         if (_activeReaders.containsKey(book.id) ||
             position.updatedAt <= (_positions[book.id]?.updatedAt ?? -1)) {
+          continue;
+        }
+        if (allowPending && book.chapters.isEmpty && !isLocalBook(book.id)) {
+          updates[book.id]=position;
           continue;
         }
         final chapter = chapterForPosition(book, position);
@@ -972,7 +977,7 @@ class LibraryState extends ChangeNotifier {
   BookShelfPreferences get shelfPreferences => _shelfPreferences;
   BookShelfContentPreferences get shelfContent =>
       switch (_shelfContent.source) {
-        'all' || 'local' || 'cached' => _shelfContent,
+        'all' || 'local' || 'cached' || 'unimported' => _shelfContent,
         _ => _shelfContent.copyWith(source: 'all'),
       };
   BookCollectionMode get discoveryViewMode => _discoveryViewMode;
@@ -984,13 +989,34 @@ class LibraryState extends ChangeNotifier {
   DiscoveryShelfQuery get discoveryShelfQuery => _discoveryShelfQuery;
   bool get hasDiscoveryShelfQuery => _hasDiscoveryShelfQuery;
   bool get keepScreenOn => _keepScreenOn;
+  bool keepScreenOnFor(int? bookId) =>
+      _readerStyleFor(bookId)?.keepScreenOn ?? _keepScreenOn;
   bool get forcePortrait => _forcePortrait;
   ReaderPreferences get readerPreferences => _readerPreferences;
-  bool independentReaderStyle(int id) => _bookReaderStyles[id]?.enabled == true;
+  bool readerAppearanceAppliesToAll(int id) =>
+      _bookReaderStyles[id]?.applyToAll == true;
   ReaderBookStyle? _readerStyleFor(int? id) {
     final style = _bookReaderStyles[id];
     return style?.enabled == true ? style : null;
   }
+
+  ReaderBookStyle _newBookAppearance(int id) {
+    final saved = _bookReaderStyles[id];
+    return ReaderBookStyle(
+      preferences: _readerPreferences,
+      fontSize: _fontSize,
+      lineHeight: _lineHeight,
+      typeface: _readerTypeface,
+      keepScreenOn: _keepScreenOn,
+      hiddenLanguages: saved?.hiddenLanguages ?? const {},
+      onlyLanguage: saved?.onlyLanguage,
+    );
+  }
+
+  ReaderBookStyle? _bookAppearanceForEdit(int? id) =>
+      id == null || readerAppearanceAppliesToAll(id)
+      ? null
+      : _readerStyleFor(id) ?? _newBookAppearance(id);
 
   ReaderPreferences readerPreferencesFor(int? id) =>
       _readerStyleFor(id)?.resolve(_readerPreferences) ?? _readerPreferences;
@@ -1039,8 +1065,32 @@ class LibraryState extends ChangeNotifier {
   double get glassOpacity => _glassOpacity;
 
   bool contains(int id) => _shelf.contains(id);
-  int chapterFor(int id) => _chapters[id] ?? _positions[id]?.chapter ?? 0;
+  int chapterFor(int id) => _chapters[id] ?? _positions[id]?.chapter ??
+      (isLocalBook(id) && cloudBooks[id]?['position'] != null
+          ? 0
+          : (_cloudHistory[id]?['chapter'] as int?) ?? 0);
+  int displayChapterFor(int id) => displayPositionFor(id)?.chapter ?? chapterFor(id);
   Novel? cachedNovel(int id) => _known[id];
+
+  // Missing local files remain visible without pretending to be imports.
+  final Map<int,Map> cloudBooks = {};
+  final Map<int, Map> _cloudHistory = {};
+  Map? cloudRecord(int id) => cloudBooks[id] ?? _cloudHistory[id];
+  Map<int, Map> get cloudCoverRecords => {
+    for (final e in _cloudHistory.entries)
+      if (!historyHidden(e.key) && e.value['coverHash'] != null) e.key: e.value,
+    ...cloudBooks,
+  };
+  bool historyHidden(int id) => _hiddenHistory.contains(id);
+  int historyChangedAt(int id) =>
+      _prefs.getInt('history_visibility_$id') ?? 0;
+
+  void publishCloudBooks(Map<int,Map> entries, {Map<int, Map> history = const {}}) {
+    _cloudHistory..clear()..addAll(history);
+    cloudBooks..clear()..addAll(entries);
+    _historyChanged();
+    if (!_disposed) notifyListeners();
+  }
   ReadingPosition? positionFor(int id) => _positions[id];
   List<ReaderBookmark> bookmarksFor(int id) =>
       List.unmodifiable(_bookmarks[id] ?? const <ReaderBookmark>[]);
@@ -1151,14 +1201,25 @@ class LibraryState extends ChangeNotifier {
   }
 
   bool hasRead(int id) =>
-      _chapters.containsKey(id) || _positions.containsKey(id);
+      _chapters.containsKey(id) || _positions.containsKey(id) || _cloudHistory.containsKey(id);
   int addedAt(int id) => _added[id] ?? 0;
   int shelfRevision(int id) => _shelfRevisions[id] ?? 0;
   Map<int, int> get shelfRevisions => Map.unmodifiable(_shelfRevisions);
-  int lastReadAt(int id) => _positions[id]?.updatedAt ?? 0;
+  int lastReadAt(int id) => _positions[id]?.updatedAt ??
+      (_cloudHistory[id]?['at'] as int?) ?? 0;
+
+  // For dashboards only. The reader must wait for file and layout matching.
+  ReadingPosition? displayPositionFor(int id) {
+    final saved = positionFor(id);
+    if (saved != null) return saved;
+    final snapshot = cloudRecord(id)?['position'];
+    return snapshot is Map
+        ? ReadingPosition.fromJson(Map<String, dynamic>.from(snapshot))
+        : null;
+  }
 
   bool finishedReading(Novel novel) {
-    final position = positionFor(novel.id);
+    final position = displayPositionFor(novel.id);
     final count = novel.chapters.isEmpty
         ? novel.chapterCount
         : novel.chapters.length;
@@ -1251,7 +1312,7 @@ class LibraryState extends ChangeNotifier {
       );
     }
     await _queuePositionWrite(() async {
-      final nextSort = ['recentRead', 'recentAdded', 'title'].contains(sort)
+      final nextSort = ['recentRead', 'recentAdded', 'title', 'unimported'].contains(sort)
           ? sort!
           : _shelfSort;
       final nextFilter =
@@ -1263,7 +1324,7 @@ class LibraryState extends ChangeNotifier {
           _shelfLayout;
       final nextGridDensity = gridDensity ?? _shelfGridDensity;
       final nextShelfPreferences = shelfPreferences ?? _shelfPreferences;
-      final nextSource = ['all', 'local', 'cached'].contains(source)
+      final nextSource = ['all', 'local', 'cached', 'unimported'].contains(source)
           ? source!
           : _shelfSourceFilter;
       await _commitLibraryRecords({
@@ -1369,13 +1430,21 @@ class LibraryState extends ChangeNotifier {
     });
   }
 
-  Future<void> setKeepScreenOn(bool value) async {
+  Future<void> setKeepScreenOn(bool value, {int? bookId}) async {
     if (_restoreBarrier case final barrier?) {
-      return barrier.future.then((_) => setKeepScreenOn(value));
+      return barrier.future.then((_) => setKeepScreenOn(value, bookId: bookId));
+    }
+    if (_bookAppearanceForEdit(bookId) case final style?) {
+      return _setBookReaderStyle(bookId!, style.copyWith(keepScreenOn: value));
     }
     await _queuePositionWrite(() async {
-      await writeLibraryPreference(_prefs, 'readerKeepScreenOn', value);
-      if (_keepScreenOn != value) {
+      final synchronized = await _commitReaderAppearance(
+        {'readerKeepScreenOn': value},
+        updateBook: bookId == null
+            ? null
+            : (style) => style.copyWith(keepScreenOn: value),
+      );
+      if (_keepScreenOn != value || synchronized) {
         _keepScreenOn = value;
         if (!_disposed) {
           _readerBehaviorChanges.notifyListeners();
@@ -1504,23 +1573,54 @@ class LibraryState extends ChangeNotifier {
         (_) => setReaderPreferences(value, persist: persist, bookId: bookId),
       );
     }
-    if (_readerStyleFor(bookId) case final style?) {
+    final applyToAll = bookId != null && readerAppearanceAppliesToAll(bookId);
+    if (bookId != null && !applyToAll) {
       final shared = value.withLayoutOf(_readerPreferences);
-      return _setBookReaderStyle(
-        bookId!,
-        style.copyWith(preferences: value),
-        persist: persist,
-        shared: shared,
-      );
+      final savedStyle = _readerStyleFor(bookId);
+      if (savedStyle != null ||
+          jsonEncode(value.toJson()) != jsonEncode(shared.toJson())) {
+        return _setBookReaderStyle(
+          bookId,
+          (savedStyle ?? _newBookAppearance(bookId)).copyWith(
+            preferences: value,
+            hasOwnScreen: true,
+          ),
+          persist: persist,
+          shared: shared,
+        );
+      }
     }
-    final record = jsonEncode(value.toJson());
-    ReaderPreferences.fromJson(jsonDecode(record));
+    final settings = value.toJson();
+    final record = jsonEncode(settings);
+    ReaderPreferences.fromJson(settings);
+    var synchronized = false;
     if (persist) {
-      await _queuePositionWrite(
-        () => writeLibraryPreference(_prefs, 'readerPreferences', record),
-      );
+      await _queuePositionWrite(() async {
+        // Diff against the saved settings, since a slider may already have
+        // previewed its new value in the current book.
+        final previous = ReaderPreferences.fromRecord(
+          _prefs.get('readerPreferences'),
+        ).toJson();
+        final patch = {
+          for (final key in {...previous.keys, ...settings.keys})
+            if (previous[key] != settings[key]) key: settings[key],
+        };
+        synchronized = await _commitReaderAppearance(
+          {'readerPreferences': record},
+          updateBook: applyToAll && patch.isNotEmpty
+              ? (style) => style.copyWith(
+                  preferences: ReaderPreferences.fromJson({
+                    ...style.preferences.toJson(),
+                    ...patch,
+                  }),
+                )
+              : null,
+        );
+      });
     }
-    if (jsonEncode(_readerPreferences.toJson()) == record) return;
+    if (!synchronized && jsonEncode(_readerPreferences.toJson()) == record) {
+      return;
+    }
     _readerPreferences = value;
     if (!_disposed) {
       _readerSettings.notifyListeners();
@@ -1529,22 +1629,43 @@ class LibraryState extends ChangeNotifier {
     }
   }
 
-  Future<void> setIndependentReaderStyle(int id, bool enabled) async {
+  Future<void> setReaderAppearanceAppliesToAll(int id, bool value) async {
     if (_restoreBarrier case final barrier?) {
-      return barrier.future.then((_) => setIndependentReaderStyle(id, enabled));
+      return barrier.future.then(
+        (_) => setReaderAppearanceAppliesToAll(id, value),
+      );
     }
-    if (independentReaderStyle(id) == enabled) return;
-    final style =
-        (_bookReaderStyles[id] ??
-                ReaderBookStyle(
-                  preferences: _readerPreferences,
-                  fontSize: _fontSize,
-                  lineHeight: _lineHeight,
-                  typeface: _readerTypeface,
-                ))
-            .copyWith(enabled: enabled);
-    if (enabled) await fonts.ensureLoaded(_readerFontIdForStyle(style));
+    // Snapshot the settings after any accepted slider or choice has committed.
+    await _positionWrites.catchError((Object _) {});
+    if (readerAppearanceAppliesToAll(id) == value) return;
+    final style = (_bookReaderStyles[id] ?? _newBookAppearance(id)).copyWith(
+      enabled: !value,
+      applyToAll: value,
+    );
+    if (!value) await fonts.ensureLoaded(_readerFontIdForStyle(style));
     await _setBookReaderStyle(id, style);
+  }
+
+  // Called within the preference write queue so shared settings and existing
+  // book overrides are committed together.
+  Future<bool> _commitReaderAppearance(
+    Map<String, Object> changes, {
+    ReaderBookStyle Function(ReaderBookStyle)? updateBook,
+  }) async {
+    final updated = <int, ReaderBookStyle>{};
+    if (updateBook != null) {
+      for (final entry in _bookReaderStyles.entries) {
+        final next = updateBook(entry.value);
+        final record = jsonEncode(next.toJson());
+        if (record != jsonEncode(entry.value.toJson())) {
+          updated[entry.key] = next;
+          changes['$bookReaderStylePrefix${entry.key}'] = record;
+        }
+      }
+    }
+    await _commitLibraryRecords(changes);
+    _bookReaderStyles.addAll(updated);
+    return updated.isNotEmpty;
   }
 
   Set<String> hiddenReaderLanguagesFor(int id) =>
@@ -1569,6 +1690,7 @@ class LibraryState extends ChangeNotifier {
           lineHeight: _lineHeight,
           typeface: _readerTypeface,
           enabled: false,
+          hasOwnScreen: false,
         );
     await _setBookReaderStyle(
       id,
@@ -1634,6 +1756,15 @@ class LibraryState extends ChangeNotifier {
     ReaderBookStyle.fromJson(value.toJson());
     final previous = _bookReaderStyles[id];
     final previousShared = _readerPreferences;
+    (double?, bool, bool) windowAppearance() {
+      final preferences = readerPreferencesFor(id);
+      return (
+        preferences.brightness,
+        preferences.hideSystemStatus,
+        keepScreenOnFor(id),
+      );
+    }
+    final oldWindow = windowAppearance();
     final sharedRecord = shared == null ? null : jsonEncode(shared.toJson());
     final sharedChanged =
         sharedRecord != null &&
@@ -1656,19 +1787,22 @@ class LibraryState extends ChangeNotifier {
     }
     if (!_disposed) {
       _readerSettings.notifyListeners();
-      if (sharedChanged) _readerBehaviorChanges.notifyListeners();
+      if (sharedChanged || oldWindow != windowAppearance()) {
+        _readerBehaviorChanges.notifyListeners();
+      }
       _settings.notifyListeners();
     }
   }
 
   Set<int> get recordedReadingIds =>
-      Set.unmodifiable({..._chapters.keys, ..._positions.keys});
+      Set.unmodifiable({..._chapters.keys, ..._positions.keys, ..._cloudHistory.keys});
 
   List<int> get readingHistoryIds {
     final ids =
         {
             ..._chapters.keys,
             ..._positions.keys,
+            ..._cloudHistory.keys,
           }.where((id) => id > 0 && !_hiddenHistory.contains(id)).toList()
           ..sort((a, b) {
             final time = lastReadAt(b).compareTo(lastReadAt(a));
@@ -1725,62 +1859,54 @@ class LibraryState extends ChangeNotifier {
   }
 
   /// Hide history without destroying resume positions, shelf or body files.
-  Future<void> hideReadingHistory(int id) {
+  Future<void> hideReadingHistory(int id) => _setHistoryVisibility({id}, true);
+
+  Future<void> clearReadingHistory() => _setHistoryVisibility(null, true);
+
+  Future<void> restoreReadingHistory(int id) => _setHistoryVisibility({id}, false);
+
+  Future<void> _setHistoryVisibility(Set<int>? ids, bool hidden) {
     if (_restoreBarrier case final barrier?) {
-      return barrier.future.then((_) => hideReadingHistory(id));
+      return barrier.future.then((_) => _setHistoryVisibility(ids, hidden));
     }
     return _queuePositionWrite(() async {
-      if (id <= 0 || !hasRead(id) || _hiddenHistory.contains(id)) return;
-      final next = {..._hiddenHistory, id};
-      await writeLibraryPreference(
-        _prefs,
-        'reading_history_hidden',
-        next.map((id) => '$id').toList(),
-      );
-      _hiddenHistory
-        ..clear()
-        ..addAll(next);
-      _historyChanged();
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await _writeHistoryVisibility({
+        for (final id in ids ?? readingHistoryIds.toSet())
+          if (id > 0 && hasRead(id) && historyHidden(id) != hidden)
+            id: (hidden, now),
+      });
     });
   }
 
-  Future<void> clearReadingHistory() {
-    if (_restoreBarrier case final barrier?) {
-      return barrier.future.then((_) => clearReadingHistory());
-    }
-    return _queuePositionWrite(() async {
-      final visible = readingHistoryIds;
-      if (visible.isEmpty) return;
-      final next = {..._hiddenHistory, ...visible};
-      await writeLibraryPreference(
-        _prefs,
-        'reading_history_hidden',
-        next.map((id) => '$id').toList(),
-      );
-      _hiddenHistory
-        ..clear()
-        ..addAll(next);
-      _historyChanged();
-    });
-  }
+  // Visibility has its own clock. Clearing history must never discard the
+  // last position, and an older remote hide must not undo a new reading.
+  Future<void> mergeHistoryVisibility(Map<int, Map> history) =>
+      _queuePositionWrite(() => _writeHistoryVisibility({
+        for (final e in history.entries)
+          if (e.value['changed'] is int &&
+              e.value['changed'] > historyChangedAt(e.key) &&
+              e.value['changed'] >= (_positions[e.key]?.updatedAt ?? 0) &&
+              (historyHidden(e.key) || e.value['hidden'] == true))
+            e.key: (e.value['hidden'] == true, e.value['changed'] as int),
+      }));
 
-  Future<void> restoreReadingHistory(int id) {
-    if (_restoreBarrier case final barrier?) {
-      return barrier.future.then((_) => restoreReadingHistory(id));
+  Future<void> _writeHistoryVisibility(Map<int, (bool, int)> updates) async {
+    if (updates.isEmpty) return;
+    final next = {..._hiddenHistory};
+    for (final e in updates.entries) {
+      if (e.value.$1) {
+        next.add(e.key);
+      } else {
+        next.remove(e.key);
+      }
     }
-    return _queuePositionWrite(() async {
-      if (id <= 0 || !hasRead(id) || !_hiddenHistory.contains(id)) return;
-      final next = {..._hiddenHistory}..remove(id);
-      await writeLibraryPreference(
-        _prefs,
-        'reading_history_hidden',
-        next.map((id) => '$id').toList(),
-      );
-      _hiddenHistory
-        ..clear()
-        ..addAll(next);
-      _historyChanged();
+    await _commitLibraryRecords({
+      'reading_history_hidden': next.map((id) => '$id').toList(),
+      for (final e in updates.entries) 'history_visibility_${e.key}': e.value.$2,
     });
+    _hiddenHistory..clear()..addAll(next);
+    _historyChanged();
   }
 
   int chapterForNovel(Novel novel) {
@@ -2929,7 +3055,10 @@ class LibraryState extends ChangeNotifier {
     await _queuePositionWrite(() async {
       await writeLibraryPreference(_prefs, 'chapter_$id', chapter);
       if (hidden != null) {
-        await writeLibraryPreference(_prefs, 'reading_history_hidden', hidden);
+        await _commitLibraryRecords({
+          'reading_history_hidden': hidden,
+          'history_visibility_${id}': DateTime.now().millisecondsSinceEpoch,
+        });
       }
     });
   }
@@ -3018,7 +3147,10 @@ class LibraryState extends ChangeNotifier {
       );
       if (snapshot != null) await _writeNovel(novel, snapshot);
       if (hidden != null) {
-        await writeLibraryPreference(_prefs, 'reading_history_hidden', hidden);
+        await _commitLibraryRecords({
+          'reading_history_hidden': hidden,
+          'history_visibility_${novel.id}': DateTime.now().millisecondsSinceEpoch,
+        });
       }
     });
   }
@@ -3060,30 +3192,43 @@ class LibraryState extends ChangeNotifier {
         (_) => setReaderTypeface(choice, bookId: bookId),
       );
     }
-    if (_readerStyleFor(bookId) case final style?) {
+    if (_bookAppearanceForEdit(bookId) case final style?) {
       if (!isReaderFontChoice(choice) && !fonts.available(choice)) {
         throw const FormatException('请先导入这款字体');
       }
       await fonts.ensureLoaded(choice);
       return _setBookReaderStyle(bookId!, style.copyWith(typeface: choice));
     }
-    return _setFont(choice, reader: true);
+    return _setFont(choice, reader: true, applyToAll: bookId != null);
   }
 
-  Future<void> _setFont(String choice, {required bool reader}) async {
+  Future<void> _setFont(
+    String choice, {
+    required bool reader,
+    bool applyToAll = false,
+  }) async {
     if (_restoreBarrier case final barrier?) {
-      return barrier.future.then((_) => _setFont(choice, reader: reader));
+      return barrier.future.then(
+        (_) => _setFont(choice, reader: reader, applyToAll: applyToAll),
+      );
     }
     if (!(reader && isReaderFontChoice(choice)) && !fonts.available(choice)) {
       throw const FormatException('请先导入这款字体');
     }
     await fonts.ensureLoaded(choice);
     await _queuePositionWrite(() async {
-      if ((reader ? _readerTypeface : appFontChoice) == choice) return;
+      if (!applyToAll && (reader ? _readerTypeface : appFontChoice) == choice) {
+        return;
+      }
       final oldReader = readerFontId;
       final oldApp = appFontId;
       if (reader) {
-        await _commitLibraryRecords({'readerTypeface': choice});
+        await _commitReaderAppearance(
+          {'readerTypeface': choice},
+          updateBook: applyToAll
+              ? (style) => style.copyWith(typeface: choice)
+              : null,
+        );
         _readerTypeface = choice;
       } else {
         final builtin = AppTypeface.fromRecord(choice);
@@ -3159,7 +3304,7 @@ class LibraryState extends ChangeNotifier {
         ),
       );
     }
-    if (_readerStyleFor(bookId) case final style?) {
+    if (_bookAppearanceForEdit(bookId) case final style?) {
       return _setBookReaderStyle(
         bookId!,
         style.copyWith(
@@ -3186,12 +3331,23 @@ class LibraryState extends ChangeNotifier {
       _settings.notifyListeners();
     }
     if (persist) {
-      if (fontSize?.isFinite == true) {
-        await writeLibraryPreference(_prefs, 'readerFontSize', font);
-      }
-      if (lineHeight?.isFinite == true) {
-        await writeLibraryPreference(_prefs, 'readerLineHeight', spacing);
-      }
+      final sizeChanged = fontSize?.isFinite == true;
+      final spacingChanged = lineHeight?.isFinite == true;
+      await _queuePositionWrite(() async {
+        final synchronized = await _commitReaderAppearance(
+          {
+            if (sizeChanged) 'readerFontSize': font,
+            if (spacingChanged) 'readerLineHeight': spacing,
+          },
+          updateBook: bookId == null || (!sizeChanged && !spacingChanged)
+              ? null
+              : (style) => style.copyWith(
+                  fontSize: sizeChanged ? font : null,
+                  lineHeight: spacingChanged ? spacing : null,
+                ),
+        );
+        if (synchronized && !_disposed) _readerSettings.notifyListeners();
+      });
     }
   }
 

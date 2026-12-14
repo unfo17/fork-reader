@@ -1,0 +1,11 @@
+{
+  "books": [
+    {
+      "url": "book.json",
+      "title": "山里的旧站",
+      "author": "Reading 示例",
+      "genre": "短篇",
+      "summary": "一篇供测试书源安装、搜索和阅读的短篇。"
+    }
+  ]
+}

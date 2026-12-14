@@ -43,7 +43,6 @@ class LocalBookEditLayout extends StatelessWidget {
       onPressed: primary ? onPrimary : onSecondary,
       height: DockLayout.heightOf(context),
       iconSize: DockLayout.iconSize,
-      fontSize: DockLayout.labelFontSize,
     );
     return Scaffold(
       body: Atmosphere(

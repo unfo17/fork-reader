@@ -31,6 +31,7 @@ class DiscoveryFilters extends StatefulWidget {
     this.publicationCatalog,
     this.selectedPublication,
     this.preparePublications,
+    this.sortOptions = NovelSort.values,
   });
   final NovelSort sort;
   final List<Novel> books;
@@ -42,6 +43,7 @@ class DiscoveryFilters extends StatefulWidget {
   final PublicationCatalog? publicationCatalog;
   final PublicationLibrary? selectedPublication;
   final Future<void> Function()? preparePublications;
+  final List<NovelSort> sortOptions;
   @override
   State<DiscoveryFilters> createState() => _DiscoveryFiltersState();
 }
@@ -247,7 +249,7 @@ class _DiscoveryFiltersState extends State<DiscoveryFilters> {
                       widget.selectedTags.isEmpty
                   ? widget.sort
                   : null,
-              options: {for (final sort in NovelSort.values) sort: sort.label},
+              options: {for (final sort in widget.sortOptions) sort: sort.label},
               optionName: (sort) => sort?.name ?? 'none',
               onChanged: (sort) => Navigator.pop<DiscoverySelection>(
                 context,

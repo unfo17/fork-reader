@@ -7,6 +7,7 @@ import android.view.MenuItem
 import android.view.View
 import androidx.fragment.app.commitNow
 import androidx.lifecycle.lifecycleScope
+import dk.nota.flutterreadium.EPUB_BOOK_INTERACTIONS
 import dk.nota.flutterreadium.EpubImageTapBridge
 import dk.nota.flutterreadium.FlutterEpubPreferences
 import dk.nota.flutterreadium.NarrationSyncInterface
@@ -133,15 +134,18 @@ class EpubReaderFragment :
 
     override fun onPageLoaded() {
         PluginLog.d(TAG, "::onPageLoaded")
+        injectContentInteractions()
         lifecycleScope.launch {
             applyCustomCssVariables()
             ReadiumReader.appReapplyStyle()
-            injectImageTapListeners()
         }
         listener?.onPageLoaded()
     }
 
-    private suspend fun injectImageTapListeners() {
+    private fun injectContentInteractions() {
+        if (ReadiumReader.appSelectionToolbar) {
+            ReadiumReader.appEvaluateAllWebViews(EPUB_BOOK_INTERACTIONS)
+        }
         ReadiumReader.appEvaluateAllWebViews(
             """
             (function() {
@@ -153,7 +157,7 @@ class EpubReaderFragment :
                     if (img && img.tagName && img.tagName.toLowerCase()==='svg') img=img.querySelector('image');
                     if (!img) return;
                     var anchor=img.closest ? img.closest('a') : null;
-                    if(anchor && ((anchor.getAttribute('epub:type')||'').indexOf('noteref')>=0 || anchor.getAttribute('role')==='doc-noteref'))return;
+                    if (anchor && (anchor.getAttribute('href') || '').trim().replace(/^#$/, '')) return;
                     // Viewing an illustration is a handled content interaction.
                     e.preventDefault();e.stopPropagation();
                     var figure = img.closest ? img.closest('figure') : null;
@@ -762,6 +766,7 @@ class EpubReaderFragment :
 
         return object : ActionMode.Callback {
             private var selectionUpdate: Job? = null
+            private var stopWatching: (() -> Unit)? = null
             private var selectionDirty = false
             private var lastSelection: Map<String, Any>? = null
 
@@ -769,11 +774,11 @@ class EpubReaderFragment :
                 selectionDirty = true
                 if (selectionUpdate != null) return
                 selectionUpdate = lifecycleScope.launch {
-                    var retryMissingRange = lastSelection == null
+                    var retries = 5
                     try {
                         while (selectionDirty && ReadiumReader.appSelectionMode === mode) {
                             selectionDirty = false
-                            delay(16)
+                            delay(if (retries == 5) 16L else 40L)
                             val snapshot = try {
                                 ReadiumReader.appSelectionSnapshot()
                             } catch (cancelled: CancellationException) {
@@ -788,13 +793,17 @@ class EpubReaderFragment :
                                     android.util.Log.d("ReadiumControlTiming", "selectionUpdate")
                                 }
                                 ReadiumReader.appSelectionChanged?.invoke(snapshot)
-                            } else if (snapshot == null && retryMissingRange && lastSelection == null) {
-                                retryMissingRange = false
+                                if (ReadiumReader.hasReaderRange) {
+                                    mode?.finish()
+                                    return@launch
+                                }
+                            } else if (snapshot == null && retries > 0) {
+                                retries--
                                 selectionDirty = true
                             }
                         }
                     } finally {
-                        selectionUpdate = null
+                        if (selectionUpdate === coroutineContext[Job]) selectionUpdate = null
                     }
                 }
             }
@@ -806,7 +815,16 @@ class EpubReaderFragment :
                 ReadiumReader.appSelectionMode = mode
                 if (ReadiumReader.appSelectionToolbar) {
                     menu?.clear()
+                    selectionUpdate?.cancel()
+                    selectionUpdate = null
                     lastSelection = null
+                    ReadiumReader.clearReaderRange()
+                    stopWatching?.invoke()
+                    stopWatching = runCatching {
+                        ReadiumReader.watchAppSelection {
+                            if (ReadiumReader.appSelectionMode === mode) scheduleSelection(mode)
+                        }
+                    }.getOrNull()
                     ReadiumReader.appSelectionDidStart?.invoke()
                     scheduleSelection(mode)
                     return true
@@ -878,10 +896,13 @@ class EpubReaderFragment :
             override fun onDestroyActionMode(mode: ActionMode?) {
                 if (ReadiumReader.appSelectionMode !== mode) return
                 ReadiumReader.appSelectionMode = null
+                stopWatching?.invoke()
+                stopWatching = null
                 selectionDirty = false
                 selectionUpdate?.cancel()
+                selectionUpdate = null
                 lastSelection = null
-                ReadiumReader.appSelectionDidEnd?.invoke()
+                if (!ReadiumReader.hasReaderRange) ReadiumReader.appSelectionDidEnd?.invoke()
             }
         }
     }

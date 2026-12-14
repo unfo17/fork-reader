@@ -7,6 +7,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_interactions.dart';
 import 'app_ui.dart';
+import 'auto_novel_repository.dart';
+import 'offline_repository.dart';
+import 'source_account_page.dart';
 import 'catalog.dart';
 import 'feature_pages.dart';
 import 'library_state.dart';
@@ -162,12 +165,14 @@ class WenkuReviewsPage extends StatefulWidget {
     required this.account,
     required this.state,
     required this.repository,
+    this.source,
     this.thread,
     this.feed,
     this.onPosted,
   });
   final Novel novel;
-  final WenkuAccount account;
+  final WenkuAccount? account;
+  final OnlineReviewSource? source;
   final LibraryState state;
   final NovelRepository repository;
   final WenkuReview? thread;
@@ -183,6 +188,7 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
       WenkuReviewFeed(
         id: widget.thread?.id ?? widget.novel.id,
         replies: widget.thread != null,
+        read: widget.source?.read,
       );
   @override
   void initState() {
@@ -196,23 +202,75 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
     super.dispose();
   }
 
+  bool _openingForm=false;
+  Future<void> _openForm(Future<Uri> Function(int?) target) async {
+    if(_openingForm)return;
+    _openingForm=true;
+    try {
+      final repository=widget.repository;
+      final remote=repository is OfflineNovelRepository?repository.remote:repository;
+      if(remote is! AutoNovelRepository)throw const FormatException('未找到书源');
+      final extensions=remote.extensions;
+      final book=extensions.sourceForBook(widget.novel.id);
+      final entry=book==null?null:extensions.installedById(book.id);
+      final session=entry==null?null:extensions.webAccountFor(entry.id);
+      if(entry==null || session==null)throw const FormatException('当前平台无法打开官网编辑器');
+      if(session.account.value==null){
+        await openSourceAccount(context,remote,entry,reduceMotion:widget.state.reduceMotion);
+        if(!mounted||session.account.value==null)return;
+      }
+      final address=await target(widget.thread?.id);
+      if(!mounted)return;
+      await pushNovelPage<void>(context,SourceReviewForm(address:address,reply:widget.thread!=null,session:session),reduceMotion:widget.state.reduceMotion);
+      if(!mounted)return;
+      if(widget.thread!=null){
+        widget.onPosted?.call();
+      }else{
+        await _feed.load(refresh:true);
+      }
+    } catch(error){
+      if(mounted)showNovelFeedback(context,error is FormatException?error.message:'无法打开官网编辑器');
+    } finally {_openingForm=false;}
+  }
+
   Future<void> _compose() async {
-    if (widget.account.busy) return;
-    if (!widget.account.authenticated) {
+    final account = widget.account;
+    final source = widget.source;
+    if(source?.webComposer case final target?)return _openForm(target);
+    if (source != null) {
+      if (source.accountName() == null) {
+        final repository = widget.repository;
+        final remote = repository is OfflineNovelRepository ? repository.remote : repository;
+        if (remote is AutoNovelRepository) {
+          final extension = remote.extensions.sourceForBook(widget.novel.id);
+          final entry = extension == null ? null : remote.extensions.installedById(extension.id);
+          if (entry != null && remote.accountFor(entry) != null) {
+            await openSourceAccount(context, remote, entry, reduceMotion: widget.state.reduceMotion);
+            if (!mounted) return;
+          }
+        }
+        if (source.accountName() == null) {
+          showNovelFeedback(context, '请先在设置中登录当前书源');
+          return;
+        }
+      }
+    } else if (account == null || account.busy) {
+      return;
+    } else if (!account.authenticated) {
       await pushNovelPage<void>(
         context,
         WenkuAccountPage(
-          account: widget.account,
+          account: account,
           state: widget.state,
           repository: widget.repository,
         ),
         reduceMotion: widget.state.reduceMotion,
       );
     }
-    if (!mounted || !widget.account.authenticated) return;
-    if (widget.account.profile == null) {
+    if (!mounted || (source == null && account?.authenticated != true)) return;
+    if (source == null && account!.profile == null) {
       try {
-        await widget.account.refreshProfile();
+        await account.refreshProfile();
       } catch (error) {
         if (mounted) {
           showNovelFeedback(context, WenkuAccount.describeError(error));
@@ -225,7 +283,8 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
       context,
       ReviewComposerPage(
         novel: widget.novel,
-        account: widget.account,
+        account: account,
+        source: source,
         reduceMotion: widget.state.reduceMotion,
         thread: widget.thread,
       ),
@@ -245,6 +304,7 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
       WenkuReviewsPage(
         novel: widget.novel,
         account: widget.account,
+        source: widget.source,
         state: widget.state,
         repository: widget.repository,
         thread: review,
@@ -259,24 +319,29 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
   }
 
   Future<void> _loginToRead() async {
-    if (widget.account.busy) return;
+    final account = widget.account;
+    if (account == null || account.busy) return;
     await pushNovelPage<void>(
       context,
       WenkuAccountPage(
-        account: widget.account,
+        account: account,
         state: widget.state,
         repository: widget.repository,
       ),
       reduceMotion: widget.state.reduceMotion,
     );
-    if (mounted && widget.account.authenticated) {
+    if (mounted && account.authenticated) {
       await _feed.load(refresh: true);
     }
   }
 
   @override
   Widget build(BuildContext context) => ArchiveFeaturePage(
-    title: widget.thread?.title ?? '作品评论',
+    title: widget.thread != null
+        ? (widget.thread!.title.isEmpty ? '评论详情' : widget.thread!.title)
+        : widget.source?.chapterId == null
+        ? '作品评论'
+        : '本章评论',
     code: widget.thread == null
         ? 'REVIEW / ${ArchiveDesign.fileCode(widget.novel.id)}'
         : 'THREAD / ${widget.thread!.id}',
@@ -335,6 +400,8 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
                                 ),
                               ),
                               const SizedBox(width: 12),
+                              if ((widget.thread == null ? widget.source?.canPublish : widget.source?.canReply) ?? true)
+                              if (widget.source?.flat != true || widget.thread == null || widget.thread!.id > 0)
                               GlassTextButton(
                                 key: const ValueKey('review-compose'),
                                 compact: true,
@@ -469,7 +536,7 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
                                   children: [
                                     Expanded(
                                       child: AppText(
-                                        '${review.replies} 条回复 · 查看全文',
+                                        widget.source?.flat == true ? '查看全文' : '${review.replies} 条回复 · 查看全文',
                                       ),
                                     ),
                                     const ArchiveIcon(
@@ -519,10 +586,12 @@ class ReviewComposerPage extends StatefulWidget {
     required this.novel,
     required this.account,
     required this.reduceMotion,
+    this.source,
     this.thread,
   });
   final Novel novel;
-  final WenkuAccount account;
+  final WenkuAccount? account;
+  final OnlineReviewSource? source;
   final bool reduceMotion;
   final WenkuReview? thread;
   @override
@@ -536,8 +605,16 @@ class _ReviewComposerPageState extends State<ReviewComposerPage> {
   Future<void> _writes = Future.value();
   bool _busy = false, _loaded = false, _posted = false;
   String? _error;
-  String get _key =>
-      'review_draft_${widget.account.profile?.id ?? 0}_${widget.novel.id}_${widget.thread?.id ?? 0}';
+  late final String? _accountName = widget.source?.accountName();
+  String get _key {
+    final source = widget.source;
+    if (source != null) {
+      final owner = Uri.encodeComponent(_accountName ?? '');
+      return 'online_review_draft_${owner}_${widget.novel.id}_${source.chapterId ?? 0}_${widget.thread?.id ?? 0}';
+    }
+    return 'review_draft_${widget.account?.profile?.id ?? 0}_${widget.novel.id}_${widget.thread?.id ?? 0}';
+  }
+
   late final String _draftKey = _key;
   @override
   void initState() {
@@ -586,11 +663,17 @@ class _ReviewComposerPageState extends State<ReviewComposerPage> {
   Future<void> _post() async {
     if (_busy || !_loaded || _posted) return;
     final title = _title.text.trim(), content = _body.text.trim();
-    if (content.length < 10) {
-      setState(() => _error = '请填写至少 10 字的正文');
+    final source = widget.source;
+    if (source != null &&
+        (_accountName == null || source.accountName() != _accountName)) {
+      setState(() => _error = '登录状态已更改，请返回后重新打开评论编辑页');
       return;
     }
-    if (widget.thread == null && title.length < 2) {
+    if (content.isEmpty || source == null && content.length < 10) {
+      setState(() => _error = source == null ? '请填写至少 10 字的正文' : '请填写评论正文');
+      return;
+    }
+    if (source == null && widget.thread == null && title.length < 2) {
       setState(() => _error = '请填写至少 2 字的标题');
       return;
     }
@@ -601,10 +684,18 @@ class _ReviewComposerPageState extends State<ReviewComposerPage> {
     FocusManager.instance.primaryFocus?.unfocus();
     await _save();
     try {
-      if (widget.thread case final thread?) {
-        await widget.account.replyReview(threadId: thread.id, content: content);
+      if (source != null) {
+        if (source.accountName() != _accountName) {
+          throw const FormatException('登录状态已更改，请返回后重新打开评论编辑页');
+        }
+        await source.publish(content, widget.thread?.id);
+      } else if (widget.thread case final thread?) {
+        await widget.account!.replyReview(
+          threadId: thread.id,
+          content: content,
+        );
       } else {
-        await widget.account.postReview(
+        await widget.account!.postReview(
           bookId: widget.novel.id,
           title: title,
           content: content,
@@ -687,7 +778,7 @@ class _ReviewComposerPageState extends State<ReviewComposerPage> {
             ContentPanel(
               child: Column(
                 children: [
-                  if (widget.thread == null)
+                  if (widget.source == null && widget.thread == null)
                     TextField(
                       key: const ValueKey('review-title'),
                       onTap: () =>

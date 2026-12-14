@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'app_ui.dart';
 import 'user_fonts.dart' show bookOriginalFont;
@@ -42,6 +43,7 @@ import 'catalog.dart';
 import 'glass_dock.dart';
 import 'home_navigation.dart';
 import 'library_state.dart';
+import 'github_reading_sync.dart';
 import 'reading_activity.dart';
 import 'reading_moment_cover.dart';
 import 'reading_moments.dart';
@@ -67,6 +69,9 @@ import 'native_effects.dart' show NativeGlassGroup;
 import 'lan_handoff_widgets.dart';
 import 'lan_reading_sync.dart';
 import 'network_status.dart';
+import 'novalpie_page.dart';
+import 'novalpie_repository.dart';
+import 'novalpie_session.dart';
 import 'novel_feed_controller.dart';
 import 'offline_repository.dart';
 import 'offline_widgets.dart';
@@ -110,12 +115,20 @@ import 'reader_source_progress.dart';
 import 'reader_preferences.dart';
 import 'reader_text.dart';
 import 'reading_history.dart';
+import 'auto_novel_repository.dart';
+import 'source_account_page.dart';
+import 'source_extension_page.dart';
+import 'source_extensions.dart';
+import 'source_community.dart';
+import 'auto_novel_downloads.dart';
+import 'glass_choices.dart';
 import 'recent_searches.dart';
 import 'ui_notifiers.dart';
 import 'route_identity.dart';
 import 'feature_pages.dart';
 import 'wenku_features.dart';
 import 'review_pages.dart';
+import 'wenku_reviews.dart';
 import 'updates/release_notices.dart' show appDisplayName;
 
 export 'app_ui.dart' show sectionHeader;
@@ -141,9 +154,15 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     _selectTab(_navigation.destination(1));
   }
 
-  late final _navigation = HomeNavigation(widget.state, widget.network);
+  late final _navigation = HomeNavigation(
+    widget.state,
+    widget.network,
+    discoveryAvailable: _autoNovel != null,
+    onlineAccount: _autoNovel?.discoveryAccount,
+  );
   late List<int> _visibleTabs;
   final _visitedTabs = <int>{};
+  AppLifecycleListener? _onlineLifecycle;
   bool _catalogStarted = false;
   static final _scrollPlatforms = TargetPlatform.values.toSet();
   late final _tabScrolls = [
@@ -161,8 +180,12 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     widget.repository,
     initialItems: 60,
   );
+  AutoNovelRepository? get _autoNovel => switch (widget.repository) {
+    OfflineNovelRepository(remote: final AutoNovelRepository source) => source,
+    _ => null,
+  };
   late final _searchFeed = NovelFeedController(widget.repository, search: true)
-    ..searchField = BookSearchField.title;
+    ..searchField = _autoNovel?.searchModes.first ?? BookSearchField.title;
   LocalBookStore? get _localBooks => widget.repository is OfflineNovelRepository
       ? (widget.repository as OfflineNovelRepository).local
       : null;
@@ -237,6 +260,10 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     _tab = _navigation.destination(widget.state.startPage.index);
     _visitedTabs.add(_tab);
     _navigation.addListener(_navigationChanged);
+    _autoNovel?.discoveryAccount.addListener(_onlineAccountChanged);
+    if (_autoNovel?.novalPieSession != null) {
+      _onlineLifecycle = AppLifecycleListener(onResume: _resumeNovalPie);
+    }
     _searchText.addListener(_searchEdited);
     _searchFeed.addListener(_searchSucceeded);
     widget.state.blockedTagsChanges.addListener(_blockedTagsChanged);
@@ -245,9 +272,25 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       unawaited(offline.loadCache().catchError((Object _) {}));
     }
     final repository = widget.repository;
+    final discovery = DiscoverPage(
+      books: const [],
+      state: widget.state,
+      repository: repository,
+      onSearch: _openSearch,
+      showHeader: false,
+      compactMainPageControls: true,
+      feed: _catalog,
+      onOpenConnectorCatalogue: _openConnectorCatalogue,
+      onSourceChanged: () {
+        if (_autoNovel case final source?) _syncSearchMode(source);
+        _searchStarted = false;
+        unawaited(_searchFeed.reloadSource(load: false));
+      },
+    );
     final settings = MyPage(
       state: widget.state,
       repository: repository,
+      onOpenSourceExtensions: _autoNovel != null ? discovery.openExtensions : null,
       onOpenReadingHistory: (context) =>
           openReadingHistory(context, widget.state, repository),
       cachePageBuilder: repository is OfflineNovelRepository
@@ -299,7 +342,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
             ),
           );
     _headers = [
-      (_) => const SizedBox.shrink(),
+      discovery.buildHeader,
       shelf.buildHeader,
       localPage?.buildHeader ??
           (_) => const ArchiveMasthead(title: '本地', code: '03 / LOCAL ARCHIVE'),
@@ -307,7 +350,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     ];
     _pageWidgets =
         [
-              const SizedBox.shrink(),
+              discovery,
               shelf,
               localPage ?? const Center(child: AppText('当前数据源未启用本地书库')),
               settings,
@@ -325,6 +368,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
 
   void _ensureCatalog() {
     if (_tab != 0 || !_visibleTabs.contains(0)) return;
+    if (_autoNovel case final source? when !source.hasBrowsableSources) return;
     if (!_catalogStarted) {
       _catalogStarted = true;
       _catalog.loadInitial();
@@ -334,8 +378,63 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   }
 
   void _blockedTagsChanged() {
+    final source = _autoNovel;
+    if (source != null) source.blockedTags = widget.state.blockedTags;
     _catalog.setBlockedTags(widget.state.blockedTags);
     _searchFeed.setBlockedTags(widget.state.blockedTags);
+  }
+
+  void _syncSearchMode(AutoNovelRepository source) {
+    final modes = source.searchModes;
+    _searchFeed.searchField = modes.where((mode) => mode == _searchFeed.searchField).firstOrNull ?? modes.first;
+  }
+
+  void _onlineAccountChanged() {
+    final source = _autoNovel;
+    if (source == null) return;
+    final available = source.hasBrowsableSources;
+    _syncSearchMode(source);
+    _catalogStarted = available && _tab == 0 && _navigation.tabs.contains(0);
+    _searchStarted = available && _searchOpen && _searchScope == 0;
+    if (!available && _searchOpen && _searchScope == 0) _closeSearch();
+    if (mounted && _searchMounted && _searchScope == 0) setState(() {});
+    unawaited(_catalog.reloadSource(load: _catalogStarted));
+    unawaited(_searchFeed.reloadSource(load: _searchStarted));
+  }
+
+  Future<void> _resumeNovalPie() async {
+    final source = _autoNovel;
+    if (source == null ||
+        widget.network?.offline == true ||
+        !source.connectorInstalled(ReadingSourceConnector.novalPie)) {
+      return;
+    }
+    final session = source.novalPieSession;
+    if (session == null || !await session.restore() || !mounted ||
+        (source.selectedExtension != null || !source.catalogue.isNovalPie)) {
+      return;
+    }
+    if (_tab == 0 && _catalog.error != null) unawaited(_catalog.retry());
+    if (_searchOpen && _searchScope == 0 && _searchFeed.error != null) {
+      unawaited(_searchFeed.retry());
+    }
+  }
+
+  void _openConnectorCatalogue(BuildContext page, AutoNovelCatalogue catalogue) {
+    final source = _autoNovel;
+    if (source == null || !_visibleTabs.contains(0)) {
+      showNovelFeedback(page, '当前阅读模式下无法打开「发现」');
+      return;
+    }
+    if (_searchOpen) _closeSearch();
+    source.catalogue = catalogue;
+    _syncSearchMode(source);
+    _catalogStarted = true;
+    _searchStarted = false;
+    unawaited(_catalog.reloadSource());
+    unawaited(_searchFeed.reloadSource(load: false));
+    Navigator.of(page).popUntil((route) => route.isFirst);
+    _selectTab(0);
   }
 
   void _navigationChanged() {
@@ -378,6 +477,8 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   @override
   void dispose() {
     widget.state.blockedTagsChanges.removeListener(_blockedTagsChanged);
+    _onlineLifecycle?.dispose();
+    _autoNovel?.discoveryAccount.removeListener(_onlineAccountChanged);
     _navigation.removeListener(_navigationChanged);
     _navigation.dispose();
     _pageTransition.dispose();
@@ -402,6 +503,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   void _openSearch() {
     _searchFocus.canRequestFocus = true;
     _searchScope = _tab;
+    if (_searchScope == 0 && _autoNovel != null) _syncSearchMode(_autoNovel!);
     final feed = _activeSearch;
     _searchText.value = TextEditingValue(
       text: feed.query,
@@ -453,6 +555,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       _searchOpen = false;
       _searchCovered = false;
     });
+    _ensureCatalog();
     if (_reduceMotion) {
       _searchExpansion.value = 0;
     } else {
@@ -598,6 +701,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         if (!didPop && _searchMounted) _closeSearch();
       },
       child: Scaffold(
+        // Search keeps its scroll viewport while the IME moves. The results
+        // supply their own bottom clearance instead of rebuilding their rows.
+        resizeToAvoidBottomInset: !_searchMounted,
         body: Atmosphere(
           // Each tab/search paints its own archive diagram; the shell only
           // supplies the fallback canvas during a transition.
@@ -632,6 +738,10 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                                   top: _searchTabsHeight(context),
                                 ),
                                 child: InlineSearchResults(
+                                  key: ValueKey((
+                                    _searchScope,
+                                    _searchScope == 0 ? _autoNovel?.discoverySource : null,
+                                  )),
                                   feed: _activeSearch,
                                   state: widget.state,
                                   repository: widget.repository,
@@ -678,10 +788,11 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                                     height: FrostedHeader.toolbarHeight,
                                     child: _expandedSearchHeader(context),
                                   ),
-                                  SizedBox(
-                                    height: _searchTabsHeight(context),
-                                    child: _searchTabs(context),
-                                  ),
+                                  if (_showSearchTabs)
+                                    SizedBox(
+                                      height: _searchTabsHeight(context),
+                                      child: _searchTabs(context),
+                                    ),
                                 ],
                               )
                             : ArchiveMotionScope(
@@ -785,10 +896,10 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                   alignment: Alignment.bottomCenter,
                   child: Padding(
                     padding: EdgeInsets.fromLTRB(
-                      22 + MediaQuery.paddingOf(context).left,
+                      22 + MediaQuery.viewPaddingOf(context).left,
                       0,
-                      22 + MediaQuery.paddingOf(context).right,
-                      DockLayout.bottomPaddingOf(context),
+                      22 + MediaQuery.viewPaddingOf(context).right,
+                      DockLayout.bottomPaddingOf(context, viewPadding: true),
                     ),
                     child: LibraryReflowPart(
                       child: GlassDock(
@@ -850,7 +961,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                     code: switch (_searchScope) {
                       1 => '02 / PERSONAL ARCHIVE',
                       2 => '03 / LOCAL ARCHIVE',
-                      _ => 'WENKU8 / READING ARCHIVE',
+                      _ => _autoNovel == null
+                          ? 'WENKU8 / READING ARCHIVE'
+                          : _autoNovel!.discoveryTitle,
                     },
                     brand: _searchScope == 0,
                   ),
@@ -920,6 +1033,17 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
           },
         ),
       ),
+      if (_autoNovel case final source? when _searchScope == 0 && source.searchSources.length > 1)
+        SizedBox(
+          width: 44,
+          height: 44,
+          child: ArchiveIconButton(
+            key: const ValueKey('online-search-source'),
+            icon: const ArchiveIcon(CupertinoIcons.globe, size: 19),
+            tooltip: '搜索书源 · ${source.searchSources[source.searchSource] ?? '搜索书源'}',
+            onPressed: () => _chooseSearchSource(source),
+          ),
+        ),
       SizedBox(
         width: 46,
         height: 46,
@@ -933,26 +1057,41 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     ],
   );
 
-  double _searchTabsHeight(BuildContext context) =>
+  List<BookSearchField> get _visibleFields => _searchScope == 0 && _autoNovel != null
+      ? _autoNovel!.searchModes
+      : const [BookSearchField.title, BookSearchField.author, BookSearchField.tags, BookSearchField.id];
+  bool get _showSearchTabs => _visibleFields.length > 1;
+
+  double _searchTabsHeight(BuildContext context) => !_showSearchTabs ? 0 :
       math.max(48, MediaQuery.textScalerOf(context).scale(14) * 1.4 + 12) + 16;
 
-  Widget _searchTabs(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 4, bottom: 4),
-    child: AppControls.segments<BookSearchField>(
+  Widget _searchTabs(BuildContext context) {
+    final fields = _visibleFields;
+    final online = _searchScope == 0 && _autoNovel != null;
+    String label(BookSearchField field) => !online && field == BookSearchField.id ? 'ID' : field.label;
+    final tabs = AppControls.segments<BookSearchField>(
       context,
       key: const ValueKey('home-search-tabs'),
       groupValue: _activeSearch.searchField,
-      children: {
-        BookSearchField.title: Text(appText(context, '书名')),
-        BookSearchField.author: Text(appText(context, '作者')),
-        BookSearchField.tags: Text(appText(context, '标签')),
-        BookSearchField.id: Text(appText(context, 'ID')),
-      },
+      children: {for (final field in fields) field: Text(appText(context, label(field)))},
       onValueChanged: (field) {
         if (field != null) _selectSearchField(field);
       },
-    ),
-  );
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: LayoutBuilder(builder: (context, constraints) {
+        final length = fields.map((f) => label(f).runes.length).reduce(math.max);
+        final width = fields.length.toDouble() * math.max(60.0, MediaQuery.textScalerOf(context).scale(14) * length + 24);
+        if (width <= constraints.maxWidth) return tabs;
+        return SingleChildScrollView(
+          key: ValueKey(fields.map((f) => f.name).join(',')),
+          scrollDirection: Axis.horizontal,
+          child: SizedBox(width: width, child: tabs),
+        );
+      }),
+    );
+  }
 
   Future<void> _selectSearchField(BookSearchField field) async {
     if (_activeSearch.searchField == field) return;
@@ -960,6 +1099,32 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     final pending = _activeSearch.selectSearchField(field);
     setState(() {});
     await pending;
+  }
+
+  Future<void> _chooseSearchSource(AutoNovelRepository source) async {
+    _dismissSearchKeyboard();
+    final selected = await showJellySheet<Object>(
+      context: context,
+      reduceMotion: _reduceMotion,
+      builder: (sheet) => Padding(
+        padding: const EdgeInsets.all(24),
+        child: GlassChoiceGroup<Object>(
+          name: 'online-search-source',
+          label: '搜索书源',
+          value: source.searchSource,
+          options: source.searchSources,
+          onChanged: (entry) => Navigator.pop(sheet, entry),
+        ),
+      ),
+    );
+    if (!mounted || selected == null || selected == source.searchSource ||
+        !source.selectDiscoverySource(selected)) return;
+    _syncSearchMode(source);
+    _catalogStarted = false;
+    _searchStarted = true;
+    setState(() {});
+    unawaited(_catalog.reloadSource(load: false));
+    await _searchFeed.reloadSource();
   }
 }
 
@@ -1001,6 +1166,8 @@ class DiscoverPage extends StatelessWidget {
     this.feed,
     this.categoryTitle,
     this.onChooseCategory,
+    this.onSourceChanged,
+    this.onOpenConnectorCatalogue,
   });
   final List<Novel> books;
   final LibraryState state;
@@ -1011,21 +1178,73 @@ class DiscoverPage extends StatelessWidget {
   final NovelFeedController? feed;
   final String? categoryTitle;
   final void Function(BuildContext context)? onChooseCategory;
+  final VoidCallback? onSourceChanged;
+  final void Function(BuildContext, AutoNovelCatalogue)? onOpenConnectorCatalogue;
+  AutoNovelRepository? get _autoNovel => switch (repository) {
+    OfflineNovelRepository(remote: final AutoNovelRepository source) => source,
+    _ => null,
+  };
+
+  void _openExtensionBook(BuildContext context, Novel book) =>
+      openDetail(context, book, state, repository);
+
+  void openExtensions(BuildContext context) {
+    if (_autoNovel case final source?) {
+      openSourceExtensions(
+        context, source.extensions, onOpen: _openExtensionBook,
+        onOpenConnector: _openConnector,
+        reduceMotion: state.reduceMotion,
+      );
+    }
+  }
+
+  void _openConnector(BuildContext context, InstalledSourceExtension entry) {
+    final source = _autoNovel;
+    if (source == null || source.accountFor(entry) == null) {
+      showNovelFeedback(context, '当前平台无法打开此书源');
+      return;
+    }
+    if (entry.connector != null && source.accountFor(entry)?.value != null) {
+      final root = source.catalogues.where((item) => item.name == entry.catalogues.first).firstOrNull;
+      if (root != null) onOpenConnectorCatalogue?.call(context, root);
+      return;
+    }
+    unawaited(openSourceAccount(
+      context, source, entry, reduceMotion: state.reduceMotion,
+    ));
+  }
 
   Widget buildHeader(BuildContext context) => Row(
     children: [
       Expanded(
-        child: const ArchiveMasthead(
-          title: appDisplayName,
-          code: 'WENKU8 / READING ARCHIVE',
-          brand: true,
+        child: switch (_autoNovel) {
+          final source? => ListenableBuilder(
+            listenable: Listenable.merge([source.catalogueChanges, source.discoveryAccount]),
+            builder: (context, _) => ArchiveMasthead(
+              title: appDisplayName,
+              code: source.discoveryTitle,
+              brand: true,
+            ),
+          ),
+          null => const ArchiveMasthead(
+            title: appDisplayName,
+            code: 'WENKU8 / READING ARCHIVE',
+            brand: true,
+          ),
+        },
+      ),
+      if (_autoNovel != null)
+        GlassIconButton(
+          icon: CupertinoIcons.square_stack_3d_up,
+          label: '书源扩展',
+          onPressed: () => openExtensions(context),
         ),
-      ),
-      GlassIconButton(
-        icon: CupertinoIcons.search,
-        label: '搜索',
-        onPressed: onSearch,
-      ),
+      if (_autoNovel?.hasBrowsableSources != false)
+        GlassIconButton(
+          icon: CupertinoIcons.search,
+          label: '搜索',
+          onPressed: onSearch,
+        ),
     ],
   );
 
@@ -1044,6 +1263,23 @@ class DiscoverPage extends StatelessWidget {
   );
 
   Widget _buildContent(BuildContext context, List<Novel> books) {
+    if (_autoNovel case final source? when !source.hasBrowsableSources) {
+      return GlassHeaderLayout(
+        showHeader: showHeader,
+        header: buildHeader(context),
+        body: ListView(
+          padding: featurePadding(context),
+          children: [
+            InstalledSourceList(
+              extensions: source.extensions,
+              reduceMotion: state.reduceMotion,
+              onOpen: _openExtensionBook,
+              onOpenConnector: _openConnector,
+            ),
+          ],
+        ),
+      );
+    }
     final mode = state.discoveryViewMode;
     final grid = mode.isGrid;
     // Discovery deliberately has one source for both the featured shelf and
@@ -1186,17 +1422,23 @@ class DiscoverPage extends StatelessWidget {
                           key: ValueKey((
                             'archive-files',
                             mode,
-                            featured
-                                .take(featuredCount)
-                                .map((book) => book.id)
-                                .join(','),
+                            feed,
+                            _autoNovel?.catalogue,
+                            feed?.sort,
+                            feed?.publication,
+                            feed?.tags.join(','),
                           )),
-                          books: featured
-                              .take(featuredCount)
-                              .toList(growable: false),
+                          books: featured,
+                          maximumBooks:
+                              state.discoveryShelfPreferences.maximumBooks,
+                          loadMore: feed?.hasMore == true && feed?.error == null
+                              ? (_) => feed!.loadMore()
+                              : null,
                           library: state,
                           repeatFill:
                               state.discoveryShelfPreferences.repeatFill,
+                          progressiveLoad:
+                              state.discoveryShelfPreferences.progressiveLoad,
                           reduceMotion: state.reduceMotion,
                           animateEntrance: true,
                           onOpen: (book, tag) => openDetail(
@@ -1250,6 +1492,12 @@ class DiscoverPage extends StatelessWidget {
                                   ? '正在加载发现书目…'
                                   : feed?.error != null
                                   ? feed!.failureMessage
+                                  : _autoNovel?.catalogue.rankProvider != null
+                                  ? '官网暂未返回此榜单的数据，可切换周期重试'
+                                  : _autoNovel?.catalogue.isFavorites == true ||
+                                        _autoNovel?.selectedExtension == null &&
+                                        _autoNovel?.catalogue == AutoNovelCatalogue.novalPieFavorites
+                                  ? '此收藏夹暂无书籍'
                                   : '暂无书籍',
                             ),
                           ),
@@ -1334,6 +1582,9 @@ class DiscoverPage extends StatelessWidget {
   }
 
   String get _lowerCategory =>
+      _autoNovel?.selectedSection ??
+      _autoNovel?.selectedExtension?.catalogLabel ??
+      _autoNovel?.catalogue.label ??
       categoryTitle ??
       feed?.publication?.name ??
       (feed?.tags.isNotEmpty == true
@@ -1351,17 +1602,206 @@ class DiscoverPage extends StatelessWidget {
         viewKey: const ValueKey('discover-view'),
         onCategory: onChooseCategory != null
             ? () => onChooseCategory!(context)
+            : _autoNovel != null && feed != null
+            ? () => _chooseSource(context, _autoNovel!)
             : feed == null
             ? null
             : () => _chooseSort(context),
         onFilter: onChooseCategory != null
             ? () => onChooseCategory!(context)
+            : _autoNovel != null && _autoNovel!.discoveryFilters.isNotEmpty
+            ? () => _sourceFilters(context, _autoNovel!)
+            : _autoNovel != null && _autoNovel!.selectedExtension == null &&
+                  !_autoNovel!.catalogue.isNovalPie &&
+                  _autoNovel!.catalogue != AutoNovelCatalogue.web
+            ? () => _chooseCatalogueOptions(context, _autoNovel!, _autoNovel!.catalogue)
             : feed == null
             ? null
             : () => _chooseSort(context),
         onView: () => _chooseView(context),
         loading: feed?.loading == true && feed?.hasLoaded != true,
       );
+
+  Future<void> _sourceFilters(BuildContext context, AutoNovelRepository source) async {
+    final filters = source.discoveryFilters;
+    final selected = await showJellySheet<Map<String, String>>(
+      context: context,
+      reduceMotion: state.reduceMotion,
+      maxHeight: MediaQuery.sizeOf(context).height * .7,
+      builder: (sheet) {
+        final values = {for (final filter in filters) filter.parameter: filter.selected};
+        return StatefulBuilder(builder: (context, update) => SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            for (final filter in filters)
+              GlassChoiceGroup<String>(
+                name: 'source-filter-${filter.parameter}',
+                label: filter.name,
+                value: values[filter.parameter]!,
+                options: filter.options,
+                onChanged: (value) => update(() => values[filter.parameter] = value),
+              ),
+            GlassTextButton(
+              onPressed: () => Navigator.pop(sheet, values),
+              child: const AppText('应用筛选'),
+            ),
+            GlassTextButton(
+              onPressed: () => Navigator.pop(sheet, <String, String>{}),
+              child: const AppText('更多筛选'),
+            ),
+          ]),
+        ));
+      },
+    );
+    if (!context.mounted || selected == null || !identical(filters, source.discoveryFilters)) return;
+    if (selected.isEmpty) return _chooseSort(context);
+    for (final filter in filters) {
+      filter.selected = selected[filter.parameter]!;
+    }
+    await feed!.reloadSource();
+  }
+
+  Future<void> _chooseSource(
+    BuildContext context,
+    AutoNovelRepository source,
+  ) async {
+    final groups = source.discoveryGroups.toList();
+    final selected = await showJellySheet<Object>(
+      context: context,
+      reduceMotion: state.reduceMotion,
+      maxHeight: MediaQuery.sizeOf(context).height * .7,
+      builder: (sheet) => SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const AppText('在线书源', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            for (final group in groups)
+              if (group.options.isNotEmpty)
+                GlassChoiceGroup<Object>(
+                  name: 'auto-novel-catalogue-${group.name}',
+                  label: group.name,
+                  value: source.discoverySource,
+                  options: group.options,
+                  onChanged: (value) => Navigator.pop(sheet, value),
+                ),
+          ],
+        ),
+      ),
+    );
+    if (!context.mounted || selected == null) return;
+    if (selected is InstalledSourceExtension) {
+      await openSourceAccount(context, source, selected, reduceMotion: state.reduceMotion);
+      return;
+    }
+    if (selected is SourceSection) {
+      final entry = source.extensions.installedById(selected.id);
+      if (entry == null) return;
+      if (entry.sections[selected.section]?.requiresLogin == true && source.accountFor(entry)?.value == null) {
+        await openSourceAccount(context, source, entry, reduceMotion: state.reduceMotion);
+        if (!context.mounted || source.accountFor(entry)?.value == null) return;
+      }
+    }
+    if (selected is! AutoNovelCatalogue) {
+      if (selected != source.discoverySource && source.selectDiscoverySource(selected)) {
+        onSourceChanged?.call();
+        await feed!.reloadSource();
+      }
+      return;
+    }
+    if (selected == source.discoverySource) {
+      if (!selected.isNovalPie && selected != AutoNovelCatalogue.web) {
+        await _chooseCatalogueOptions(context, source, selected);
+      }
+      return;
+    }
+    if (selected.isFavorites || selected.rankProvider != null) {
+      await _chooseCatalogueOptions(context, source, selected);
+    } else {
+      await _setCatalogue(source, selected);
+    }
+  }
+
+  Future<void> _setCatalogue(AutoNovelRepository source, AutoNovelCatalogue selected) async {
+    if (!source.selectDiscoverySource(selected)) return;
+    onSourceChanged?.call();
+    await feed!.reloadSource();
+  }
+
+  Future<void> _chooseCatalogueOptions(
+    BuildContext context,
+    AutoNovelRepository source,
+    AutoNovelCatalogue selected,
+  ) async {
+    if (feed == null) return;
+    if (selected.isFavorites) {
+      try {
+        final folders = await source.favoriteFolders(wenku: !selected.isWeb);
+        if (!context.mounted) return;
+        final folder = await _catalogueChoice<String>(
+          context,
+          title: '官网收藏夹',
+          value: source.favoredFolder,
+          options: {'all': '全部收藏', for (final folder in folders) folder.id: folder.title},
+        );
+        if (folder == null || !context.mounted) return;
+        source.favoredFolder = folder;
+      } catch (error) {
+        if (context.mounted) {
+          showNovelFeedback(
+            context,
+            error is FormatException
+                ? error.message.toString()
+                : '官网收藏夹加载失败，请重试',
+          );
+        }
+        return;
+      }
+    } else if (selected.rankProvider != null) {
+      final period = await _catalogueChoice<String>(
+        context,
+        title: '榜单周期',
+        value: source.rankPeriod,
+        options: {
+          for (final period in selected.periods)
+            period: period,
+        },
+      );
+      if (period == null || !context.mounted) return;
+      source.rankPeriod = period;
+    } else {
+      final level = await _catalogueChoice<int>(
+        context,
+        title: '文库分类',
+        value: source.wenkuLevel,
+        options: const {0: '全部小说', 1: '轻小说', 2: '轻文学', 3: '文学', 4: '非小说'},
+      );
+      if (level == null || !context.mounted) return;
+      source.wenkuLevel = level;
+    }
+    await _setCatalogue(source, selected);
+  }
+
+  Future<T?> _catalogueChoice<T>(
+    BuildContext context, {
+    required String title,
+    required T value,
+    required Map<T, String> options,
+  }) => showJellySheet<T>(
+    context: context,
+    reduceMotion: state.reduceMotion,
+    maxHeight: MediaQuery.sizeOf(context).height * .7,
+    builder: (sheet) => SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: GlassChoiceGroup<T>(
+        name: 'auto-novel-options',
+        label: title,
+        value: value,
+        options: options,
+        onChanged: (value) => Navigator.pop(sheet, value),
+      ),
+    ),
+  );
 
   Future<void> _chooseSort(BuildContext context) async {
     final features = WenkuFeaturesScope.maybeOf(context);
@@ -1374,6 +1814,7 @@ class DiscoverPage extends StatelessWidget {
         books: feed!.allItems,
         selectedTags: feed!.tags.toSet(),
         availableTags: feed!.tagSuggestions,
+        sortOptions: _autoNovel?.sorts ?? NovelSort.values,
         publicationCatalog: features?.publications,
         selectedPublication: feed!.publication,
         preparePublications: features?.account.initialize,
@@ -1556,6 +1997,14 @@ class FeedFooter extends StatelessWidget {
   );
 }
 
+bool _needsCloudBook(NovelRepository repository, LibraryState state,int id){
+  final record=state.cloudRecord(id);
+  if(record==null || repository is! OfflineNovelRepository)return false;
+  if(isLocalBook(id))return repository.local?.contains(id)!=true;
+  final remote=repository.remote;
+  return remote is AutoNovelRepository && record['ref'] is Map && remote.extensions.installedById(record['ref']['source'])==null;
+}
+
 void openDetail(
   BuildContext context,
   Novel novel,
@@ -1567,8 +2016,14 @@ void openDetail(
   ReadingEntry entry = ReadingEntry.discovery,
 }) {
   final local = isLocalBook(novel.id);
-  final cached = fromCache && !local;
-  if (state.directReadingOn(entry) && !forceDetails) {
+  final missing=_needsCloudBook(repository,state,novel.id);
+  final cached = fromCache && !local && !missing &&
+      (!state.cloudBooks.containsKey(novel.id) || repository is OfflineNovelRepository && repository.offline);
+  final remote = repository is OfflineNovelRepository
+      ? repository.remote
+      : null;
+  final volumeOnly = remote is AutoNovelRepository && remote.isWenku(novel.id);
+  if (!missing && state.directReadingOn(entry) && !forceDetails && !volumeOnly) {
     unawaited(
       pushNovelPage<void>(
         context,
@@ -1665,7 +2120,9 @@ class _ReaderLoaderPageState extends State<ReaderLoaderPage> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<Novel>(
+  Widget build(BuildContext context) => _needsCloudBook(widget.repository,widget.state,widget.novel.id)
+      ? DetailLoaderPage(novel:widget.novel,state:widget.state,repository:widget.repository)
+      : FutureBuilder<Novel>(
     future: _book,
     builder: (context, snapshot) {
       if (snapshot.data case final book?) {
@@ -1725,6 +2182,8 @@ class _ReaderLoaderPageState extends State<ReaderLoaderPage> {
                           : '请检查网络或本机缓存后重试',
                       onRetry: () => setState(() => _book = _load()),
                     )
+                  : !isLocalBook(widget.novel.id)
+                  ? const ReaderLoadingIndicator()
                   : SafeArea(
                       top:
                           !(preferences.hideSystemStatus &&
@@ -1924,7 +2383,7 @@ class ShelfPage extends StatefulWidget {
   State<ShelfPage> createState() => _ShelfPageState();
 }
 
-enum _ShelfSort { recentRead, recentAdded, title }
+enum _ShelfSort { recentRead, recentAdded, title, unimported }
 
 class _ShelfPageState extends State<ShelfPage>
     with SingleTickerProviderStateMixin {
@@ -1949,10 +2408,20 @@ class _ShelfPageState extends State<ShelfPage>
   Map<String, String>? _shelfCategoryCache;
   String? _projectionQuery;
   String? _previewKey;
+  Object? _previewScope;
+  int _previewLimit = 0;
   Future<List<Novel>>? _previewRequest;
   final _query = TextEditingController();
   bool _standaloneSearch = false;
-  _ShelfSort get _sort =>
+  bool get _hasUnimported => hasUnimportedBooks(state, _offline);
+  String get _sourceFilter => effectiveShelfSource(state.shelfSourceFilter, _hasUnimported);
+  Map<String,String> get _sourceOptions => {
+    if (state.combinedShelf || _hasUnimported) 'all': '全部来源',
+    if (state.combinedShelf) ...{'local':'本地导入','cached':'已缓存'},
+    if (_hasUnimported) 'unimported':'未导入',
+  };
+  _ShelfSort get _sort => state.shelfSort == 'unimported' && !_hasUnimported
+      ? _ShelfSort.recentRead :
       _ShelfSort.values.firstWhere((sort) => sort.name == state.shelfSort);
   LibraryState get state => widget.state;
   late final _changes = Listenable.merge([
@@ -2064,7 +2533,7 @@ class _ShelfPageState extends State<ShelfPage>
   }
 
   bool _matches(int id, String term) {
-    if (_cacheOnly && _offline?.availableOffline(id) != true) return false;
+    if (_cacheOnly && _offline?.availableOffline(id) != true && !state.cloudBooks.containsKey(id)) return false;
     final book = _known(id);
     if (!bookshelfMatchesCategory(id, state, book: book)) return false;
     if (term.isNotEmpty &&
@@ -2125,57 +2594,101 @@ class _ShelfPageState extends State<ShelfPage>
   }
 
   Widget _preview(List<int> ids) {
-    Widget carousel(List<Novel> books) => ArchiveFileCarousel(
-      key: ValueKey((
-        'bookshelf-preview',
-        books.map((book) => book.id).join(','),
-        state.shelfContent.followCollection
-            ? (
-                state.shelfSort,
-                state.shelfFilter,
-                state.organization.shelfSelected,
-                _query.text,
-              )
-            : state.shelfContent.record,
-      )),
-      books: books,
-      library: state,
-      entry: ReadingEntry.shelf,
-      reduceMotion: state.reduceMotion,
-      animateEntrance: true,
-      repeatFill: state.shelfPreferences.repeatFill,
-      sourceLabel: state.combinedShelf
-          ? (book) => bookshelfSource(book.id, _offline)
-          : null,
-      onOpen: (book, tag) => openDetail(
-        context,
-        book,
-        state,
-        widget.repository,
-        coverHeroTag: tag,
-        fromCache: _cacheOnly,
-        entry: ReadingEntry.shelf,
-      ),
+    final scope = (
+      _cacheOnly,
+      state.combinedShelf,
+      state.shelfContent.followCollection
+          ? (
+              state.shelfSort,
+              state.shelfFilter,
+              _sourceFilter,
+              state.organization.shelfSelected,
+              _query.text,
+            )
+          : (state.shelfContent.record, _shelfContentCategory),
     );
-    final known = [for (final id in ids) ?_known(id)];
-    final ready = known.length == ids.length;
-    final key = ids.join(',');
+    final preferences = state.shelfPreferences;
+    final limit = preferences.progressiveLoad
+        ? BookShelfPreferences.lookAhead + 1
+        : preferences.maximumBooks;
+    if (_previewScope != scope) {
+      _previewScope = scope;
+      _previewLimit = limit;
+      _previewKey = null;
+    }
+    final pending = ids
+        .take(
+          preferences.progressiveLoad ? math.max(limit, _previewLimit) : limit,
+        )
+        .toList(growable: false);
+    final known = {
+      for (final id in pending)
+        if (_known(id) case final book?) id: book,
+    };
+    final ready = known.length == pending.length;
+    final key = pending.join(',');
     if (!ready && _previewKey != key) {
       _previewKey = key;
-      _previewRequest = _resolvePreview(ids);
+      _previewRequest = _resolvePreview(
+        pending.where((id) => !known.containsKey(id)).toList(),
+      );
     }
     return FutureBuilder<List<Novel>>(
-      // Keep the same parent for resolved and asynchronously resolved books.
-      // Reparenting the carousel on a later rebuild loses its Hero identity.
-      key: const ValueKey('shelf-preview-state'),
+      key: ValueKey(('shelf-preview-state', scope)),
       future: ready ? null : _previewRequest,
-      initialData: ready ? known : null,
       builder: (context, snapshot) {
-        if (!ready && snapshot.connectionState != ConnectionState.done) {
+        final resolved = {
+          for (final book in snapshot.data ?? const <Novel>[]) book.id: book,
+          ...known,
+        };
+        final books = [
+          for (final id in pending)
+            if (resolved[id] case final book?) book,
+        ];
+        final waiting =
+            !ready && snapshot.connectionState != ConnectionState.done;
+        if (books.isNotEmpty) {
+          return ArchiveFileCarousel(
+            key: const ValueKey('bookshelf-preview'),
+            books: books,
+            maximumBooks: preferences.maximumBooks,
+            loadMore: pending.length < ids.length || waiting
+                ? (requiredCount) async {
+                    if (waiting) await _previewRequest;
+                    final wanted = math.min(
+                      ids.length,
+                      requiredCount + pending.length - books.length,
+                    );
+                    if (wanted > _previewLimit &&
+                        mounted &&
+                        _previewScope == scope) {
+                      setState(() => _previewLimit = wanted);
+                    }
+                  }
+                : null,
+            library: state,
+            entry: ReadingEntry.shelf,
+            reduceMotion: state.reduceMotion,
+            animateEntrance: true,
+            repeatFill: state.shelfPreferences.repeatFill,
+            progressiveLoad: preferences.progressiveLoad,
+            sourceLabel: state.combinedShelf
+                ? (book) => bookshelfSource(book.id, _offline)
+                : null,
+            onOpen: (book, tag) => openDetail(
+              context,
+              book,
+              state,
+              widget.repository,
+              coverHeroTag: tag,
+              fromCache: _cacheOnly,
+              entry: ReadingEntry.shelf,
+            ),
+          );
+        }
+        if (waiting) {
           return const ArchiveShelfSkeleton();
         }
-        final books = ready ? known : snapshot.data ?? const <Novel>[];
-        if (books.isNotEmpty) return carousel(books);
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 28),
           child: Column(
@@ -2184,7 +2697,7 @@ class _ShelfPageState extends State<ShelfPage>
               const SizedBox(height: 12),
               GlassTextButton(
                 onPressed: () => setState(() {
-                  for (final id in ids) {
+                  for (final id in pending) {
                     if (_known(id) == null) _requests.remove(id);
                   }
                   _previewKey = null;
@@ -2213,15 +2726,19 @@ class _ShelfPageState extends State<ShelfPage>
     // source lookups O(n log n) times and previously scanned widget.books too.
     final added = <int, int>{};
     int addedAt(int id) => added[id] ??= _addedAt(id);
-    final read = sort == _ShelfSort.recentRead
+    final missing = sort == _ShelfSort.unimported
+        ? saved.where((id) => unimportedBook(id, state, _offline)).toSet()
+        : const <int>{};
+    final read = sort == _ShelfSort.unimported || sort == _ShelfSort.recentRead
         ? {for (final id in saved) id: state.lastReadAt(id)}
         : const <int, int>{};
     final titles = sort == _ShelfSort.title
         ? {for (final id in saved) id: _known(id)?.title ?? '$id'}
         : const <int, String>{};
     saved.sort((a, b) {
+      if (missing.contains(a) != missing.contains(b)) return missing.contains(a) ? -1 : 1;
       final result = switch (sort) {
-        _ShelfSort.recentRead => read[b]!.compareTo(read[a]!),
+        _ShelfSort.unimported || _ShelfSort.recentRead => read[b]!.compareTo(read[a]!),
         _ShelfSort.recentAdded => addedAt(b).compareTo(addedAt(a)),
         _ShelfSort.title => titles[a]!.compareTo(titles[b]!),
       };
@@ -2233,6 +2750,7 @@ class _ShelfPageState extends State<ShelfPage>
     final contentCategory = content.followCollection
         ? '_all'
         : _shelfContentCategory;
+    final contentSource = effectiveShelfSource(content.source, _hasUnimported);
     final featured = content.followCollection
         ? saved
         : bookshelfIds(
@@ -2248,7 +2766,7 @@ class _ShelfPageState extends State<ShelfPage>
                       id,
                       state,
                       _offline,
-                      source: content.source,
+                      source: contentSource,
                     ) &&
                     bookshelfMatchesCategory(
                       id,
@@ -2268,6 +2786,7 @@ class _ShelfPageState extends State<ShelfPage>
       sortShelfContentIds(
         featured,
         content.sort,
+        isUnimported: (id) => unimportedBook(id, state, _offline),
         readAt: state.lastReadAt,
         addedAt: _addedAt,
         title: (id) => _known(id)?.title ?? '$id',
@@ -2319,7 +2838,7 @@ class _ShelfPageState extends State<ShelfPage>
       : LocalLibraryPreferences.all;
 
   int _addedAt(int id) => isLocalBook(id)
-      ? _offline?.local?.importedAt(id) ?? 0
+      ? (_offline?.local?.contains(id) == true ? _offline!.local!.importedAt(id) : state.cloudBooks[id]?['added'] ?? 0)
       : state.addedAt(id);
 
   @override
@@ -2444,8 +2963,8 @@ class _ShelfPageState extends State<ShelfPage>
                             const SizedBox(height: 18),
                             AppText(
                               all.isNotEmpty ||
-                                      state.combinedShelf &&
-                                          state.shelfSourceFilter != 'all'
+                                      (state.combinedShelf || _hasUnimported) &&
+                                          _sourceFilter != 'all'
                                   ? '没有符合条件的书'
                                   : _cacheOnly
                                   ? '没有可离线阅读的书'
@@ -2484,7 +3003,7 @@ class _ShelfPageState extends State<ShelfPage>
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 24),
                         child: showPreview
-                            ? _preview(featured.take(featuredCount).toList())
+                            ? _preview(featured)
                             : AppText(
                                 featured.isEmpty
                                     ? '立体书架暂无符合条件的书籍'
@@ -2554,7 +3073,7 @@ class _ShelfPageState extends State<ShelfPage>
         viewKey: const ValueKey('shelf-view'),
         activeFilters:
             (state.shelfFilter == 'all' ? 0 : 1) +
-            (state.combinedShelf && state.shelfSourceFilter != 'all' ? 1 : 0),
+            ((state.combinedShelf || _hasUnimported) && _sourceFilter != 'all' ? 1 : 0),
         onCategory: _lowerShelfCategories,
         onFilter: _libraryOptions,
         onView: () => _viewOptions(target: BookCollectionViewTarget.collection),
@@ -2617,13 +3136,7 @@ class _ShelfPageState extends State<ShelfPage>
           value: state.shelfContent,
           onChanged: _saveShelfContent,
           categoryOptions: _shelfContentCategories,
-          sourceOptions: state.combinedShelf
-              ? const {
-                  'all': '全部来源',
-                  'local': '本地导入',
-                  'cached': '已缓存',
-                }
-              : const {},
+          sourceOptions: _sourceOptions,
           hint: '只调整立体书架，下方列表保留自己的分类、筛选和排序。',
           reduceMotion: state.reduceMotion,
         ),
@@ -2682,13 +3195,13 @@ class _ShelfPageState extends State<ShelfPage>
       : state.finishedReading(book)
       ? '已读完'
       : (book.chapters.isNotEmpty || book.chapterCount > 0)
-      ? '${state.chapterForNovel(book) + 1}/${book.chapters.isNotEmpty ? book.chapters.length : book.chapterCount}'
-      : '第 ${state.chapterFor(book.id) + 1} 章';
+      ? '${(book.chapters.isEmpty ? state.displayChapterFor(book.id) : state.chapterForNovel(book)) + 1}/${book.chapters.isNotEmpty ? book.chapters.length : book.chapterCount}'
+      : '第 ${state.displayChapterFor(book.id) + 1} 章';
 
   Widget _gridRow(BuildContext context, Novel book) => BookGridTile(
     key: ValueKey('shelf-grid-book-${book.id}'),
     book: book,
-    sourceLabel: state.combinedShelf
+    sourceLabel: state.combinedShelf || unimportedBook(book.id, state, _offline)
         ? bookshelfSource(book.id, _offline)
         : null,
     coverHeroTag: CoverHeroTag(this, book.id),
@@ -2718,7 +3231,7 @@ class _ShelfPageState extends State<ShelfPage>
   Widget _row(BuildContext context, Novel book) => NovelRow(
     key: ValueKey('shelf-book-${book.id}'),
     novel: book,
-    sourceLabel: state.combinedShelf
+    sourceLabel: state.combinedShelf || unimportedBook(book.id, state, _offline)
         ? bookshelfSource(book.id, _offline)
         : null,
     coverHeroTag: CoverHeroTag(this, book.id),
@@ -2795,8 +3308,10 @@ class _ShelfPageState extends State<ShelfPage>
           gridViewport: _gridViewport.value,
           onGridDensity: (v) => save(gridDensity: v),
           reading: state.shelfFilter,
-          sort: state.shelfSort,
-          source: state.combinedShelf ? state.shelfSourceFilter : null,
+          sort: _sort.name,
+          hasUnimported: _hasUnimported,
+          combined: state.combinedShelf,
+          source: state.combinedShelf || _hasUnimported ? _sourceFilter : null,
           onView: (v) => save(layout: v ? 'shelf' : 'list'),
           onReading: (v) => save(filter: v),
           onSource: (v) => save(source: v),
@@ -2842,13 +3357,7 @@ class _ShelfPageState extends State<ShelfPage>
             shelfPreferences: state.shelfPreferences,
             shelfContent: state.shelfContent,
             shelfCategoryOptions: _shelfContentCategories,
-            shelfSourceOptions: state.combinedShelf
-                ? const {
-                    'all': '全部来源',
-                    'local': '本地导入',
-                    'cached': '已缓存',
-                  }
-                : const {},
+            shelfSourceOptions: _sourceOptions,
             shelfContentHint: '仅调整上方立体书架；下方继续使用页面上的分类、筛选和排序。',
             reduceMotion: state.reduceMotion,
             onShelfPreferencesChanged: (preferences) =>
@@ -2887,11 +3396,15 @@ class _ShelfPageState extends State<ShelfPage>
   }
 
   Future<void> _bookMenu(BuildContext context, int id, {Novel? book}) async {
-    if (isLocalBook(id) && book != null && _offline?.local != null) {
-      await pushNovelPage<LocalBookEditResult>(
+    final local = isLocalBook(id) ? _offline?.local : null;
+    final localBook = local?.book(id);
+    if (local != null && localBook != null) {
+      await showLocalBookActions(
         context,
-        LocalBookEditor(book: book, books: _offline!.local!, library: state),
-        reduceMotion: state.reduceMotion,
+        pageContext: this.context,
+        book: localBook,
+        books: local,
+        library: state,
       );
       return;
     }
@@ -2905,7 +3418,13 @@ class _ShelfPageState extends State<ShelfPage>
             label: '移至分类',
             onPressed: () => Navigator.pop(menuContext, 'category'),
           ),
-          GlassMenuItem(
+          if (isLocalBook(id))
+            GlassMenuItem(
+              order: 1,
+              label: '续读',
+              onPressed: () => Navigator.pop(menuContext, 'request'),
+            )
+          else GlassMenuItem(
             order: 1,
             label: !state.contains(id) ? '加入收藏书架' : '移出书架',
             onPressed: () => Navigator.pop(
@@ -2917,6 +3436,11 @@ class _ShelfPageState extends State<ShelfPage>
       ),
     );
     if (!mounted) return;
+    if (action == 'request') {
+      final snapshot = book ?? state.cachedNovel(id);
+      if (snapshot != null) openDetail(this.context, snapshot, state, widget.repository, forceDetails: true);
+      return;
+    }
     if (action == 'add') {
       try {
         await state.setShelfMembership(id, true, novel: book);
@@ -3050,7 +3574,7 @@ class InlineSearchResults extends StatelessWidget {
                 FrostedHeader.toolbarHeight +
                 20,
             24,
-            MediaQuery.paddingOf(context).bottom + 24,
+            MediaQuery.viewPaddingOf(context).bottom + 24,
           ),
           sliver: SliverMainAxisGroup(
             slivers: [
@@ -3189,14 +3713,13 @@ class InlineSearchResults extends StatelessWidget {
             ],
           ),
         ),
+        const SliverToBoxAdapter(child: _SearchKeyboardClearance()),
       ],
     ),
   );
 
-  Widget _buildResults(BuildContext context) {
-    final books = feed.items;
-    if (books.isEmpty &&
-        feed.query.isEmpty &&
+  Widget _buildEmptyResults(BuildContext context) {
+    if (feed.query.isEmpty &&
         onRecall != null &&
         state.recentSearches.isNotEmpty) {
       return ListView(
@@ -3228,10 +3751,10 @@ class InlineSearchResults extends StatelessWidget {
         ],
       );
     }
-    if (books.isEmpty && feed.loading && !feed.hasLoaded) {
+    if (feed.loading && !feed.hasLoaded) {
       return SearchSkeleton(status: feed.tagProgressLabel);
     }
-    if (books.isEmpty && feed.error != null) {
+    if (feed.error != null) {
       return ContentNotice(
         icon: CupertinoIcons.wifi_exclamationmark,
         title: '搜索失败，请稍后重试',
@@ -3239,40 +3762,53 @@ class InlineSearchResults extends StatelessWidget {
         onRetry: feed.retry,
       );
     }
-    if (books.isEmpty) {
-      if (feed.blockedItemCount > 0) {
-        return ContentNotice(
-          icon: CupertinoIcons.eye_slash,
-          title: '当前结果已被标签屏蔽',
-          message: '可管理屏蔽标签，或继续加载后续结果。',
-          secondaryAction: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (allowBlockedTags)
-                BlockedTagsButton(
-                  key: const ValueKey('search-blocked-tags-manage'),
-                  state: state,
-                  feed: feed,
-                  label: '管理屏蔽标签',
-                ),
-              if (feed.loading)
-                const AppText('正在加载…')
-              else if (feed.hasMore)
-                GlassTextButton(
-                  key: const ValueKey('search-blocked-tags-more'),
-                  onPressed: feed.loadMore,
-                  child: const AppText('继续加载'),
-                ),
-            ],
-          ),
-        );
-      }
+    if (feed.blockedItemCount > 0) {
+      return ContentNotice(
+        icon: CupertinoIcons.eye_slash,
+        title: '当前结果已被标签屏蔽',
+        message: '可管理屏蔽标签，或继续加载后续结果。',
+        secondaryAction: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (allowBlockedTags)
+              BlockedTagsButton(
+                key: const ValueKey('search-blocked-tags-manage'),
+                state: state,
+                feed: feed,
+                label: '管理屏蔽标签',
+              ),
+            if (feed.loading)
+              const AppText('正在加载…')
+            else if (feed.hasMore)
+              GlassTextButton(
+                key: const ValueKey('search-blocked-tags-more'),
+                onPressed: feed.loadMore,
+                child: const AppText('继续加载'),
+              ),
+          ],
+        ),
+      );
+    }
+    if (feed.hasLoaded && feed.hasMore) {
       return ContentNotice(
         icon: CupertinoIcons.search,
-        title: feed.searchNotice == null ? '没有找到相关故事' : '部分搜索暂未完成',
-        message: feed.searchNotice ?? '试试更短的书名或作者名',
-        onRetry: feed.searchNotice == null ? null : feed.refresh,
+        title: '这一页没有可显示的书籍',
+        message: '书源还有后续结果。',
+        secondaryAction: FeedFooter(feed: feed, horizontalPadding: 0),
       );
+    }
+    return ContentNotice(
+      icon: CupertinoIcons.search,
+      title: feed.searchNotice == null ? '没有找到相关故事' : '部分搜索暂未完成',
+      message: feed.searchNotice ?? '试试更短的书名或作者名',
+      onRetry: feed.searchNotice == null ? null : feed.refresh,
+    );
+  }
+
+  Widget _buildResults(BuildContext context) {
+    final books = feed.items;
+    if (books.isEmpty) {
+      return _SearchKeyboardClearance(child: _buildEmptyResults(context));
     }
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
@@ -3280,7 +3816,11 @@ class InlineSearchResults extends StatelessWidget {
             !feed.loading &&
             feed.hasMore &&
             feed.error == null &&
-            notification.metrics.extentAfter < 400) {
+            notification.metrics.extentAfter <
+                400 +
+                    _SearchKeyboardClearance.heightOf(
+                      notification.context ?? context,
+                    )) {
           WidgetsBinding.instance.addPostFrameCallback((_) => feed.loadMore());
         }
         return false;
@@ -3292,7 +3832,7 @@ class InlineSearchResults extends StatelessWidget {
             'inline-search-results-${feed.searchField.name}-${feed.query}',
           ),
           leadingCount: 1,
-          trailingCount: 1,
+          trailingCount: 2,
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(
             22,
@@ -3300,9 +3840,9 @@ class InlineSearchResults extends StatelessWidget {
                 FrostedHeader.toolbarHeight +
                 20,
             22,
-            MediaQuery.paddingOf(context).bottom + 24,
+            MediaQuery.viewPaddingOf(context).bottom + 24,
           ),
-          itemCount: books.length + 2,
+          itemCount: books.length + 3,
           itemBuilder: (context, index) {
             if (index == 0) {
               return LoadedContentItem(
@@ -3323,7 +3863,7 @@ class InlineSearchResults extends StatelessWidget {
                             child: AppText(
                               feed.query.isEmpty
                                   ? emptyQueryTitle
-                                  : feed.hasBlockedTags
+                                  : feed.hasBlockedTags || feed.totalItems == null
                                   ? '已显示 ${books.length} 个结果'
                                   : '找到 ${feed.totalItems ?? books.length} 个结果',
                               style: const TextStyle(
@@ -3370,6 +3910,9 @@ class InlineSearchResults extends StatelessWidget {
             if (index == books.length + 1) {
               return FeedFooter(feed: feed, horizontalPadding: 0);
             }
+            if (index == books.length + 2) {
+              return const _SearchKeyboardClearance();
+            }
             final book = books[index - 1];
             return LoadedContentItem(
               key: ValueKey(book.id),
@@ -3404,6 +3947,28 @@ class InlineSearchResults extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _SearchKeyboardClearance extends StatelessWidget {
+  const _SearchKeyboardClearance({this.child});
+  final Widget? child;
+
+  static double heightOf(BuildContext context) => math.max(
+    0,
+    MediaQuery.viewInsetsOf(context).bottom -
+        MediaQuery.viewPaddingOf(context).bottom,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final height = heightOf(context);
+    return child == null
+        ? SizedBox(height: height)
+        : Padding(
+            padding: EdgeInsets.only(bottom: height),
+            child: child,
+          );
   }
 }
 
@@ -3530,6 +4095,13 @@ class DetailLoaderPage extends StatefulWidget {
 class _DetailLoaderPageState extends State<DetailLoaderPage> {
   late Future<Novel> _loaded = _load();
   Novel? _cached;
+  late final Novel? _shelf = !isLocalBook(widget.novel.id) && widget.state.contains(widget.novel.id)
+      ? widget.state.cachedNovel(widget.novel.id)
+      : null;
+
+  Novel? get _warm => _shelf?.chapters.isNotEmpty == true &&
+      !(widget.repository is OfflineNovelRepository && (widget.repository as OfflineNovelRepository).offline)
+      ? _shelf : null;
 
   @override
   void initState() {
@@ -3555,6 +4127,9 @@ class _DetailLoaderPageState extends State<DetailLoaderPage> {
   }
 
   Future<Novel> _load() async {
+    if(_needsCloudBook(widget.repository,widget.state,widget.novel.id)){
+      return widget.state.cachedNovel(widget.novel.id)??widget.novel;
+    }
     final detail = await widget.repository.detail(widget.novel);
     final chapters = await widget.repository.chapters(widget.novel.id);
     final loaded = detail.withChapters(chapters);
@@ -3568,18 +4143,18 @@ class _DetailLoaderPageState extends State<DetailLoaderPage> {
     // Keep the destination cover's element and layout alive from the first
     // route frame through loading, errors and completion of its Hero flight.
     builder: (context, snapshot) => DetailPage(
-      novel: snapshot.data ?? _cached ?? widget.novel,
+      novel: snapshot.data ?? _warm ?? _cached ?? _shelf ?? widget.novel,
       transitionNovel: widget.novel,
       coverHeroTag: widget.coverHeroTag,
       state: widget.state,
       repository: widget.repository,
       isLoading:
           !snapshot.hasData &&
-          _cached == null &&
+          _warm == null && _cached == null &&
           snapshot.connectionState != ConnectionState.done,
-      loadError: _cached == null ? snapshot.error : null,
+      loadError: _warm == null && _cached == null ? snapshot.error : null,
       fromCache:
-          (_cached != null && !snapshot.hasData) ||
+          (_warm == null && _cached != null && !snapshot.hasData) ||
           (widget.repository is OfflineNovelRepository &&
               (widget.repository as OfflineNovelRepository).isDirectoryOffline(
                 widget.novel.id,
@@ -3605,6 +4180,7 @@ class DetailPage extends StatefulWidget {
     this.fromCache = false,
     this.onRead,
     this.onReadTarget,
+    this.onReadFromBeginning,
   });
   final Novel novel;
   final LibraryState state;
@@ -3617,6 +4193,7 @@ class DetailPage extends StatefulWidget {
   final bool fromCache;
   final ValueChanged<int>? onRead;
   final ValueChanged<BookReadingTarget>? onReadTarget;
+  final VoidCallback? onReadFromBeginning;
 
   @override
   State<DetailPage> createState() => _DetailPageState();
@@ -3646,6 +4223,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   bool _readerOpening = false;
   bool _shelfChanging = false;
   bool _cacheOpen = false;
+  final _autoNovelActionsKey = GlobalKey<AutoNovelDownloadsState>();
   bool _catalogueOrderSaving = false;
   bool _summaryExpanded = false;
   late bool _catalogueReversed = state
@@ -3673,8 +4251,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       offset: state.positionFor(novel.id)?.textOffset ?? 0,
     );
     for (final volume in volumes) {
-      if (current >= volume.start &&
-          current < volume.end &&
+      if (volume.contains(current) &&
           !_directoryVolumeKeys.contains(volume.key)) {
         _expandedVolumes.add(volume.key);
       }
@@ -3708,6 +4285,29 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   VoidCallback? get onRetry => widget.onRetry;
   bool get _reduceMotion =>
       state.reduceMotion || MediaQuery.disableAnimationsOf(context);
+  bool get _canCacheChapters =>
+      repository is OfflineNovelRepository && novel.chapters.isNotEmpty;
+  ({AutoNovelRepository source, LocalBookStore books})? get _autoNovelBook =>
+      switch (repository) {
+        OfflineNovelRepository(
+          remote: final AutoNovelRepository source,
+          local: final local?,
+        ) when source.owns(novel.id) => (source: source, books: local),
+        _ => null,
+      };
+  ({NovalPieRepository source, NovalPieSession session, LocalBookStore books})?
+  get _novalPieBook => switch (repository) {
+    OfflineNovelRepository(
+      remote: AutoNovelRepository(
+        novalPie: final source?,
+        novalPieSession: final session?,
+      ),
+      local: final books?,
+    )
+        when source.owns(novel.id) =>
+      (source: source, session: session, books: books),
+    _ => null,
+  };
 
   @override
   void initState() {
@@ -3769,10 +4369,9 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
           subtitle: _directoryCountLabel,
         ),
       ),
-      GlassTextButton(
+      CatalogueOrderButton(
         key: const ValueKey('detail-catalogue-order'),
-        compact: true,
-        selected: _catalogueReversed,
+        reversed: _catalogueReversed,
         onPressed:
             isLoading ||
                 loadError != null ||
@@ -3780,7 +4379,6 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                 _catalogueOrderSaving
             ? null
             : _toggleCatalogueOrder,
-        child: AppText(_catalogueReversed ? '倒序' : '正序'),
       ),
     ],
   );
@@ -3933,15 +4531,32 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                               children: [
                                 _identity(context),
                                 if (isLoading) ...[
-                                  const SizedBox(height: 28),
-                                  const DetailSkeleton(),
+                                  if (!isLocalBook(novel.id)) ...[
+                                    const SizedBox(height: 20),
+                                    if (state.contains(novel.id) && novel.tags.isNotEmpty)
+                                      _sourceReveal(_tags(context), tags: true)
+                                    else
+                                      const SizedBox(height: 27, width: double.infinity, child: LoadingSkeleton(layout: SkeletonLayout.detailTags)),
+                                    const SizedBox(height: 28),
+                                    if (state.contains(novel.id) && novel.summary.trim().isNotEmpty)
+                                      RevealFromTop(animation: _intro, start: .27, end: .76, placeholder: const LoadingSkeleton(layout: SkeletonLayout.detail), child: _synopsis(context))
+                                    else
+                                      const SizedBox(height: 124, width: double.infinity, child: LoadingSkeleton(layout: SkeletonLayout.detail)),
+                                    const SizedBox(height: 24),
+                                    _pendingSourceActions(),
+                                    const SizedBox(height: 30),
+                                    const SizedBox(height: 80, width: double.infinity, child: LoadingSkeleton(layout: SkeletonLayout.actions)),
+                                  ] else ...[
+                                    const SizedBox(height: 28),
+                                    const DetailSkeleton(),
+                                  ],
                                 ] else if (loadError != null) ...[
                                   const SizedBox(height: 28),
                                   _detailFailure(context),
                                 ] else ...[
                                   if (novel.tags.isNotEmpty) ...[
                                     const SizedBox(height: 20),
-                                    _tags(context),
+                                    _sourceReveal(_tags(context), tags: true),
                                   ],
                                   if (_resumeChapter != null) ...[
                                     const SizedBox(height: 24),
@@ -3951,7 +4566,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                     key: const ValueKey(
                                       'detail-summary-reveal',
                                     ),
-                                    animation: _contentIntro,
+                                    animation: _savedSummary ? _intro : _contentIntro,
                                     start: .27,
                                     end: .76,
                                     placeholder: const LoadingSkeleton(
@@ -3968,7 +4583,66 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                           )
                                         : const SizedBox.shrink(),
                                   ),
+                                  if (_missing || (state.cloudRecord(novel.id)?['favorite']!=null && _onlineCommunity?.hasFavorite !=true && !isLocalBook(novel.id)))
+                                    Padding(padding:const EdgeInsets.only(top:20),child:AppText(isLocalBook(novel.id)
+                                      ? '本机暂无原书。可向已配对的设备请求续读，或在本机导入相同文件。'
+                                      : [if(_missing)'待安装 · ${state.cloudRecord(novel.id)?['ref']?['name']}',if(state.cloudRecord(novel.id)?['favorite']!=null)state.cloudRecord(novel.id)?['favorite']==''?'上次同步时官网未收藏':'上次同步时官网已收藏'].join(' · '))),
+                                  if (_missing && isLocalBook(novel.id))
+                                    _editionAction(),
+                                  if (_autoNovelBook case final online?)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 24),
+                                      child: _sourceReveal(AutoNovelDownloads(
+                                        key: _autoNovelActionsKey,
+                                        novel: novel,
+                                        source: online.source,
+                                        books: online.books,
+                                        downloadInHeader: !_canCacheChapters,
+                                        reduceMotion: _reduceMotion,
+                                        onReviews: () => _openBookReviews(
+                                          online.source.community(novel.id)!.reviews(),
+                                        ),
+                                        onRead: (book) => unawaited(
+                                          pushNovelPage<void>(
+                                            context,
+                                            ReaderLoaderPage(
+                                              novel: book,
+                                              state: state,
+                                              repository: repository,
+                                            ),
+                                            reduceMotion: _reduceMotion,
+                                            slot: ('reader-entry', book.id),
+                                          ),
+                                        ),
+                                      )),
+                                    ),
+                                  if (SourceExtensions.owns(novel.id))
+                                    if (repository case OfflineNovelRepository(
+                                        remote: AutoNovelRepository(extensions: final extensions),
+                                        local: final local?,
+                                      ))
+                                    if (extensions.sourceForBook(novel.id) case final source?)
+                                      _sourceReveal(SourceDetailActions(
+                                        source: source, book: novel, local: local, onReviews:_openBookReviews,
+                                        reduceMotion: _reduceMotion,
+                                      )),
+                                  if (_novalPieBook case final online?)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 24),
+                                      child: _sourceReveal(SourceActionBar(
+                                        key:ValueKey(novel.id),
+                                        community:_onlineCommunity,
+                                        website:online.source.sitePage(novel.id),
+                                        showDownload:true,
+                                        onDownload:online.source.canExport(novel.id)?_openNovalPieDownload:null,
+                                        onReviews:()=>_openBookReviews(_onlineCommunity!.reviews()),
+                                        reduceMotion:_reduceMotion,
+                                      )),
+                                    ),
                                   if (!isLocalBook(novel.id) &&
+                                      !SourceExtensions.owns(novel.id) &&
+                                      !AutoNovelRepository.isBookId(novel.id) &&
+                                      !NovalPieRepository.isBookId(novel.id) &&
                                       WenkuFeaturesScope.maybeOf(context) !=
                                           null)
                                     Padding(
@@ -4002,7 +4676,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                             CrossAxisAlignment.start,
                                         children: [
                                           _directoryHeading(context),
-                                          if (novel.chapters.isEmpty) ...[
+                                          if (novel.chapters.isEmpty && !_missing) ...[
                                             const SizedBox(height: 14),
                                             const AppText('暂无章节'),
                                           ],
@@ -4320,6 +4994,37 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     return null;
   }
 
+  Widget _pendingSourceActions() {
+    final api = state.contains(novel.id) ? _onlineCommunity : null;
+    final saved = api?.hasFavorite == true ? api?.snapshot?.value : null;
+    return SizedBox(
+      height: 42,
+      child: Row(children: [
+        if (saved != null) ...[
+          BookSourceAction(
+            icon: saved.isEmpty ? CupertinoIcons.bookmark : CupertinoIcons.bookmark_fill,
+            label: saved.isEmpty ? '官网收藏' : api!.grouped ? '管理官网收藏' : '取消官网收藏',
+            onPressed: null,
+          ),
+          const SizedBox(width: 10),
+        ],
+        const Expanded(child: SizedBox.expand(
+          child: LoadingSkeleton(layout: SkeletonLayout.detailActions),
+        )),
+      ]),
+    );
+  }
+
+  late final bool _savedSummary = state.contains(novel.id) && novel.summary.trim().isNotEmpty;
+  late final bool _savedTags = state.contains(novel.id) && novel.tags.isNotEmpty;
+  Widget _sourceReveal(Widget child, {bool tags = false}) => RevealFromTop(
+    animation: tags && _savedTags ? _intro : _contentIntro,
+    start: tags ? .16 : .34,
+    end: tags ? .62 : .86,
+    placeholder: LoadingSkeleton(layout: tags ? SkeletonLayout.detailTags : SkeletonLayout.detailActions),
+    child: child,
+  );
+
   Widget _tags(BuildContext context) => Wrap(
     key: const ValueKey('detail-book-tags'),
     spacing: 7,
@@ -4527,7 +5232,87 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     return chapter >= 0 && chapter < novel.chapters.length ? chapter : null;
   }
 
-  String get _primaryLabel => isLoading
+  bool get _missing=>_needsCloudBook(repository,state,novel.id);
+  Widget _editionAction() {
+    final source = repository;
+    final record = state.cloudRecord(novel.id);
+    if (source is! OfflineNovelRepository || source.local == null || record == null) {
+      return const SizedBox.shrink();
+    }
+    final match = GithubReadingSync.suggestEdition(
+      novel, record, source.local!.originals,
+    );
+    if (match == null) return const SizedBox.shrink();
+    final chapter = match.book.chapters[match.chapter];
+    return GlassTextButton(
+      child: const AppText('用本机其他版本续读'),
+      onPressed: () async {
+        final accepted = await confirmNovelAction(
+          context,
+          title: '打开本机的另一版本？',
+          message: '将从《${match.book.title}》的「${chapter.title}」章首打开，更新该版本的阅读进度。原书进度和批注保留。',
+          confirmLabel: '打开',
+          reduceMotion: _reduceMotion,
+        );
+        if (!accepted || !mounted) return;
+        await pushNovelPage<void>(
+          context,
+          ReaderPage(
+            novel: match.book, state: state, repository: source,
+            initialChapter: match.chapter,
+            initialPosition: ReadingPosition.fromJson({
+              'chapter': match.chapter, 'chapterId': chapter.id,
+            }),
+          ),
+          reduceMotion: _reduceMotion,
+        );
+      },
+    );
+  }
+
+  bool _fetchingCloudBook=false;
+  Future<void> _obtainBook()async{
+    if(_fetchingCloudBook)return;
+    setState(()=>_fetchingCloudBook=true);
+    try{
+      final data=state.cloudRecord(novel.id)!;
+      if(isLocalBook(novel.id)){
+        if (data['digest'] is! String) {
+          throw const FormatException('这条历史记录没有原书指纹，请在本机导入相同文件');
+        }
+        final sync=LanSyncScope.maybeOf(context);
+        if(sync==null)throw const FormatException('请在另一台设备发送或手动导入相同文件');
+        final requested = await showJellySheet<bool>(
+          context: context,
+          reduceMotion: _reduceMotion,
+          builder: (_) => LanSendBookSheet.request(
+            sync: sync,
+            book: novel,
+            digest: data['digest'],
+            reduceMotion: _reduceMotion,
+          ),
+        );
+        if (mounted && requested == true) {
+          showNovelFeedback(context, '请求已发送，请在另一台设备确认并保持应用在前台');
+        }
+        return;
+      }
+      final source=(repository as OfflineNovelRepository).remote as AutoNovelRepository;
+      final ref=data['ref'] as Map;
+      if(!await confirmNovelAction(context,title:'安装书源插件？',message:'${ref['name']}\n${ref['index']}\n仅添加并安装你信任的仓库和书源。',confirmLabel:'继续',reduceMotion:_reduceMotion)||!mounted)return;
+      final index=await source.extensions.addIndex(ref['index']);
+      final entry=index.entries.where((e)=>e.id==ref['source']).firstOrNull;
+      if(entry==null)throw const FormatException('仓库已不再提供该书源');
+      final plugin=await source.extensions.inspect(index,entry);
+      if(!mounted||!await confirmNovelAction(context,title:'安装${plugin.name}？',message:'此书源将访问 ${plugin.base.host}，版本 ${plugin.version}。',confirmLabel:'安装',reduceMotion:_reduceMotion))return;
+      await source.extensions.install(plugin);
+      if(mounted)onRetry?.call();
+    }catch(e){
+      if(mounted)showNovelFeedback(context,e is FormatException?e.message:'暂时无法连接，请稍后重试');
+    }finally{if(mounted)setState(()=>_fetchingCloudBook=false);}
+  }
+
+  String get _primaryLabel => _missing ? (isLocalBook(novel.id)?'续读':'安装插件') : isLoading
       ? '正在加载目录'
       : loadError != null
       ? '重试加载目录'
@@ -4538,57 +5323,69 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       : '开始阅读';
 
   String get _secondaryLabel => isLocalBook(novel.id)
-      ? '配置书籍'
+      ? '从头开始'
       : state.contains(novel.id)
       ? '移出书架'
       : '加入书架';
+
+  bool get _showSecondaryAction =>
+      !isLocalBook(novel.id) || (!_missing && _resumeChapter != null);
 
   ({bool stacked, double height, double extent}) _footerGeometry(
     BuildContext context,
   ) => glassActionDockGeometry(
     context,
     primary: _primaryLabel,
-    secondary: _secondaryLabel,
+    secondary: _showSecondaryAction ? _secondaryLabel : null,
   );
 
   Widget _footerActions(BuildContext context) {
-    final action = isLoading
+    final action = _missing ? (_fetchingCloudBook ? null : _obtainBook) : isLoading
         ? null
         : loadError != null
         ? onRetry
         : novel.chapters.isEmpty
         ? null
-        : () => _openReader(context, _resumeChapter ?? 0);
+        : () => _openReader(
+            context,
+            _resumeChapter ?? 0,
+            fromBeginning: isLocalBook(novel.id) && _resumeChapter == null,
+          );
     final theme = Theme.of(context);
     final primary = _footerAction(
       context,
       key: const ValueKey('detail-read-button'),
-      icon: CupertinoIcons.play_fill,
+      icon: _missing
+          ? (isLocalBook(novel.id) ? CupertinoIcons.device_laptop : CupertinoIcons.cloud_download)
+          : CupertinoIcons.play_fill,
       label: _primaryLabel,
-      semanticLabel: _readLabel,
-      loading: isLoading,
+      semanticLabel: _missing ? _primaryLabel : _readLabel,
+      loading: _missing ? false : isLoading,
       onTap: action,
     );
-    final secondary = _footerAction(
-      context,
-      key: ValueKey(
-        isLocalBook(novel.id) ? 'local-book-config' : 'detail-shelf-button',
-      ),
-      icon: isLocalBook(novel.id)
-          ? CupertinoIcons.gear_alt
-          : state.contains(novel.id)
-          ? CupertinoIcons.bookmark_fill
-          : CupertinoIcons.bookmark,
-      label: _secondaryLabel,
-      onTap: isLocalBook(novel.id)
-          ? repository is OfflineNovelRepository &&
-                    (repository as OfflineNovelRepository).local != null
-                ? _configureLocalBook
-                : null
-          : _shelfChanging
-          ? null
-          : _toggleShelf,
-    );
+    final secondary = _showSecondaryAction
+        ? _footerAction(
+            context,
+            key: ValueKey(
+              isLocalBook(novel.id)
+                  ? 'detail-read-from-beginning'
+                  : 'detail-shelf-button',
+            ),
+            icon: isLocalBook(novel.id)
+                ? CupertinoIcons.backward_end
+                : state.contains(novel.id)
+                ? CupertinoIcons.bookmark_fill
+                : CupertinoIcons.bookmark,
+            label: _secondaryLabel,
+            onTap: isLocalBook(novel.id)
+                ? !isLoading && loadError == null && novel.chapters.isNotEmpty
+                      ? () => _openReader(context, 0, fromBeginning: true)
+                      : null
+                : _shelfChanging
+                ? null
+                : _toggleShelf,
+          )
+        : null;
     final geometry = _footerGeometry(context);
     return Theme(
       key: const ValueKey('detail-action-dock'),
@@ -4596,7 +5393,9 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       child: ControlMaterialScope.chrome(
         child: SizedBox(
           height: geometry.height,
-          child: geometry.stacked
+          child: secondary == null
+              ? SizedBox(width: double.infinity, child: primary)
+              : geometry.stacked
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -4640,7 +5439,6 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
         loading: loading,
         height: DockLayout.heightOf(context),
         iconSize: DockLayout.iconSize,
-        fontSize: DockLayout.labelFontSize,
       ),
     );
   }
@@ -4739,10 +5537,16 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
 
   Widget _volumeRow(BuildContext context, NovelVolume volume, {int? chapter}) {
     final expanded = _expandedVolumes.contains(volume.key);
+    final resume = _resumeDirectory;
+    final current =
+        resume != null &&
+        (resume == chapter || (!expanded && volume.contains(resume)));
     final entry = chapter == null ? null : novel.directory[chapter];
     final count = novel.directoryLayout.chapterCountIn(volume);
     void toggle() => _changeDirectory(() {
-      if (!_expandedVolumes.add(volume.key)) _expandedVolumes.remove(volume.key);
+      if (!_expandedVolumes.add(volume.key)) {
+        _expandedVolumes.remove(volume.key);
+      }
     });
     final ids = novel.directory
         .skip(volume.start)
@@ -4753,6 +5557,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       final cached = _cacheLabel(ids);
       return Semantics(
         expanded: expanded,
+        selected: current,
         child: JellyTapSurface(
           key: ValueKey('detail-volume-${volume.key}'),
           onTap: entry == null
@@ -4760,7 +5565,9 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
               : () => _openReader(context, entry.chapter, target: entry.target),
           child: Container(
             padding: EdgeInsets.only(
-              left: volume.depth.clamp(0, 6) * 12.0,
+              left: volume.depth == 0
+                  ? 0
+                  : 36 + directoryTitleIndent(volume.depth),
               top: 18,
               bottom: 18,
             ),
@@ -4788,7 +5595,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                       ),
                       const SizedBox(height: 5),
                       AppText(
-                        '$count ${novel.navigation?.entries.isNotEmpty == true ? '项' : '章'}${cached == null ? '' : ' · $cached'}',
+                        '$count ${novel.navigation?.entries.isNotEmpty == true ? '项' : '章'}${current ? ' · 上次阅读' : ''}${cached == null ? '' : ' · $cached'}',
                         style: TextStyle(
                           fontSize: 13,
                           height: 1.5,
@@ -4808,24 +5615,13 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                   ),
                 ],
                 const SizedBox(width: 14),
-                if (entry != null)
-                  DirectoryGroupChevron(
-                    title: volume.title,
-                    expanded: expanded,
-                    reduceMotion: _reduceMotion,
-                    onTap: toggle,
-                    iconSize: 13,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  )
-                else AnimatedRotation(
-                  turns: expanded ? .25 : 0,
-                  duration: _reduceMotion ? Duration.zero : NovelMotion.enter,
-                  curve: NovelMotion.ease,
-                  child: ArchiveIcon(
-                    CupertinoIcons.chevron_right,
-                    size: 13,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
+                DirectoryGroupChevron(
+                  title: volume.title,
+                  expanded: expanded,
+                  reduceMotion: _reduceMotion,
+                  onTap: toggle,
+                  iconSize: 13,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ],
             ),
@@ -4876,7 +5672,9 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                 ),
               Expanded(
                 child: Padding(
-                  padding: EdgeInsets.only(left: layout.depthOf(index).clamp(0, 6) * 12.0),
+                  padding: EdgeInsets.only(
+                    left: directoryTitleIndent(layout.depthOf(index)),
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -4894,7 +5692,9 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                           '上次阅读',
                           style: TextStyle(
                             fontSize: 12,
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -4920,34 +5720,83 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     );
   }
 
-  Widget _header(BuildContext context) => ArchiveHeaderBar(
-    leading: GlassIconButton(
-      icon: CupertinoIcons.back,
-      label: '返回',
-      onPressed: () {
-        if (!LibraryWorkspace.close(context)) Navigator.pop(context);
-      },
+  Widget _header(BuildContext context) {
+    final online = _autoNovelBook;
+    final autoNovelEpub = online != null && !_canCacheChapters;
+    final canOpen = !isLoading && loadError == null;
+    final VoidCallback? onCloudAction;
+    if (!canOpen) {
+      onCloudAction = null;
+    } else if (autoNovelEpub && online.source.downloads(novel).isNotEmpty) {
+      onCloudAction = () => _autoNovelActionsKey.currentState?.openDownloads();
+    } else {
+      onCloudAction = _canCacheChapters ? _openCache : null;
+    }
+    return ArchiveHeaderBar(
+      leading: GlassIconButton(
+        icon: CupertinoIcons.back,
+        label: '返回',
+        onPressed: () {
+          if (!LibraryWorkspace.close(context)) Navigator.pop(context);
+        },
+      ),
+      title: const AppText(
+        '图书详情',
+        style: TextStyle(fontSize: 18, height: 1.2, fontWeight: FontWeight.w700),
+      ),
+      actions: [
+        if (isLocalBook(novel.id) && !_missing)
+          GlassIconButton(
+            key: const ValueKey('local-book-config'),
+            icon: CupertinoIcons.gear_alt,
+            label: '配置书籍',
+            onPressed: canOpen &&
+                    repository is OfflineNovelRepository &&
+                    (repository as OfflineNovelRepository).local != null
+                ? _configureLocalBook
+                : null,
+          )
+        else if (!_missing)
+          GlassIconButton(
+            key: const ValueKey('detail-cache'),
+            icon: CupertinoIcons.cloud_download,
+            label: autoNovelEpub ? '下载 EPUB' : '缓存图书',
+            onPressed: onCloudAction,
+          ),
+      ],
+    );
+  }
+
+  SourceCommunity? get _onlineCommunity=>switch(repository){
+    OfflineNovelRepository(remote:final AutoNovelRepository source)=>source.community(novel.id),
+    _=>null,
+  };
+
+  void _openBookReviews(OnlineReviewSource source) => unawaited(
+    pushNovelPage<void>(
+      context,
+      WenkuReviewsPage(
+        novel: novel,
+        account: null,
+        state: state,
+        repository: repository,
+        source: source,
+      ),
+      reduceMotion: _reduceMotion,
     ),
-    title: const AppText(
-      '图书详情',
-      style: TextStyle(fontSize: 18, height: 1.2, fontWeight: FontWeight.w700),
-    ),
-    actions: [
-      if (!isLocalBook(novel.id))
-        GlassIconButton(
-          key: const ValueKey('detail-cache'),
-          icon: CupertinoIcons.cloud_download,
-          label: '缓存图书',
-          onPressed:
-              repository is OfflineNovelRepository &&
-                  !isLoading &&
-                  loadError == null &&
-                  novel.chapters.isNotEmpty
-              ? _openCache
-              : null,
-        ),
-    ],
   );
+
+  Future<void> _openNovalPieDownload() async {
+    final online = _novalPieBook;
+    if (online == null || !online.source.canExport(novel.id)) return;
+    await downloadNovalPieEpub(
+      context,
+      session: online.session,
+      page: online.source.sitePage(novel.id),
+      books: online.books,
+      reduceMotion: _reduceMotion,
+    );
+  }
 
   Future<void> _openCache() async {
     if (_cacheOpen || repository is! OfflineNovelRepository) return;
@@ -4971,7 +5820,12 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     BuildContext context,
     int chapter, {
     BookReadingTarget? target,
+    bool fromBeginning = false,
   }) async {
+    if (fromBeginning && widget.onReadFromBeginning != null) {
+      widget.onReadFromBeginning!();
+      return;
+    }
     if (target != null && widget.onReadTarget != null) {
       widget.onReadTarget!(target);
       return;
@@ -4990,6 +5844,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
           state: state,
           repository: repository,
           initialChapter: chapter,
+          fromBeginning: fromBeginning,
           animateEntry: target == null,
           initialPosition: target == null
               ? null
@@ -5029,6 +5884,8 @@ typedef _PreparedReaderChapter = ({
   ReaderContent unfiltered,
 });
 
+enum _ReaderBookEdge { start, end }
+
 class ReaderPage extends StatefulWidget {
   const ReaderPage({
     super.key,
@@ -5038,6 +5895,7 @@ class ReaderPage extends StatefulWidget {
     required this.initialChapter,
     this.directEntry = false,
     this.animateEntry = false,
+    this.fromBeginning = false,
     this.initialBookmark,
     this.initialPosition,
     this.initialReadiumLocator,
@@ -5050,6 +5908,7 @@ class ReaderPage extends StatefulWidget {
   final int initialChapter;
   final bool directEntry;
   final bool animateEntry;
+  final bool fromBeginning;
   final ReaderBookmark? initialBookmark;
   final ReadingPosition? initialPosition;
   final Map<String, dynamic>? initialReadiumLocator;
@@ -5061,6 +5920,33 @@ class ReaderPage extends StatefulWidget {
 
   @override
   State<ReaderPage> createState() => _ReaderPageState();
+}
+
+/// Animate the live article as a unit. The surrounding paper, controls and
+/// status overlays stay still, and resuming needs no capture or repagination.
+class ReaderResumeTransition extends StatelessWidget {
+  const ReaderResumeTransition({super.key, required this.animation, required this.child});
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    // Keep the main part of the motion visible as Android brings the task forward.
+    final progress = animation.drive(CurveTween(curve: Curves.easeInOutCubic));
+    // Reveal text ahead of the movement so the first live frame after
+    // Android's task snapshot never shows empty paper.
+    final opacity = animation
+        .drive(CurveTween(curve: Curves.easeOut))
+        .drive(Tween<double>(begin: 0.18, end: 1));
+    return AnimatedBuilder(
+      animation: progress,
+      child: FadeTransition(opacity: opacity, child: child),
+      builder: (context, article) => Transform.translate(
+        offset: Offset(0, 48 * (1 - progress.value)),
+        child: article,
+      ),
+    );
+  }
 }
 
 class _ReaderPageState extends State<ReaderPage>
@@ -5075,17 +5961,31 @@ class _ReaderPageState extends State<ReaderPage>
   double? _nativeSeekPreview;
   int _nativeSeekRequest = 0;
   String? _nativeText;
-  final _nativeSelection = ValueNotifier<({String text, Rect bounds})?>(null);
+  final _nativeSelection = ValueNotifier<({String text, Rect bounds, ReaderRangeHandles? handles})?>(null);
+  void _clearReaderSelection() {
+    _selection.clear();
+    if (_nativeSelection.value != null) {
+      _nativeSelection.value = null;
+      unawaited(_readium?.clearSelection());
+    }
+  }
+
   void _nativeSelectionEnded() {
     if (!mounted) return;
     _selection.value = false;
     _nativeSelection.value = null;
   }
 
-  void _nativeSelected(String text, Rect bounds) {
+  void _nativeSelected(String text, Rect bounds, ReaderRangeHandles? handles) {
     if (!mounted || text.isEmpty) return;
+    final previous = _nativeSelection.value;
+    if (previous == null) {
+      AppHaptics.play(context, HapticCue.longPress);
+    } else if (previous.text != text) {
+      AppHaptics.play(context, HapticCue.selection);
+    }
     _selection.value = true;
-    _nativeSelection.value = (text: text, bounds: bounds);
+    _nativeSelection.value = (text: text, bounds: bounds, handles: handles);
   }
 
   String? _nativeReportedError;
@@ -5217,8 +6117,11 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   void _syncNativeChrome() {
-    if (mounted && _readium!.controls.value != _chromeTarget)
-      _showChrome(_readium!.controls.value);
+    if (mounted && _readium!.controls.value != _chromeTarget) {
+      // Readium's accessibility action and taps over a retained page can
+      // commit through this notifier instead of the regular content tap.
+      _showChrome(_readium!.controls.value, userInitiated: true);
+    }
   }
 
   ReaderQuoteSelection _nativeQuote(String text, {bool selection = false}) {
@@ -5307,6 +6210,10 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   void _nativeAction(String action, String text) {
+    if (action == 'externalLink') {
+      unawaited(_openEpubWebsite(text));
+      return;
+    }
     if (action == 'boundary') {
       AppHaptics.play(context, HapticCue.boundary);
       if (text == '已到书籍末页') unawaited(_completeReadingAtEnd(present: false));
@@ -5314,7 +6221,11 @@ class _ReaderPageState extends State<ReaderPage>
       return;
     }
     if (action == 'note') {
-      unawaited(_showEpubNote(text));
+      final engine = _readium;
+      if (engine == null) return;
+      final parts = ReaderNotePart.fromMarkup(text, engine.noteImageHref);
+      final cache = _nativeImages ??= ReaderIllustrationCache(request: engine.imageBytes);
+      unawaited(_showEpubNote(parts, imageCache: cache));
       return;
     }
     if (action == 'image') {
@@ -5342,6 +6253,24 @@ class _ReaderPageState extends State<ReaderPage>
     }
     if (action == 'bookmark') unawaited(_saveQuote(quote));
     if (action == 'dictionary') unawaited(_lookupQuote(quote));
+  }
+
+  Future<void> _openEpubWebsite(String href) async {
+    final uri = Uri.tryParse(href);
+    if (uri == null ||
+        !const {'http', 'https'}.contains(uri.scheme) ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        const {'readium_package', 'readium_assets'}.contains(uri.host)) {
+      return;
+    }
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // A browser may be unavailable or unable to handle the address.
+    }
+    if (mounted) showNovelFeedback(context, '无法打开书中的网页链接');
   }
 
   String? _nativeMarksKey;
@@ -5860,7 +6789,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   int _chapterSwitchTicket = 0;
   int _chapterTurnDirection = 0;
-  int? _pendingChapter;
+  final _pendingChapter = ValueNotifier<int?>(null);
   bool _boundaryQueued = false;
   ListeningController? _listening;
   (int, int, int, int)? _listeningTarget;
@@ -5877,6 +6806,7 @@ class _ReaderPageState extends State<ReaderPage>
   double _layoutTextScale = 1;
   double _readingInset = 0;
   int _contentGeneration = 0;
+  late final AnimationController _resumeArticle;
   late final AnimationController _chapterReveal;
   bool _chapterRevealPending = false;
   int _chapterRevealFirst = 0;
@@ -5951,7 +6881,7 @@ class _ReaderPageState extends State<ReaderPage>
         chapterEntrance != _chapterEntrance) {
       final position = _currentPosition();
       if (position != null) _prepareRestore(position);
-      _selection.clear();
+      _clearReaderSelection();
       _stopAutoScroll();
     }
     if (paper != _paper ||
@@ -6145,9 +7075,7 @@ class _ReaderPageState extends State<ReaderPage>
     _cancelExitRequest();
     if (_selection.value) {
       AppHaptics.play(context, HapticCue.selection);
-      _selection.clear();
-      unawaited(_readium?.clearSelection());
-      _nativeSelectionEnded();
+      _clearReaderSelection();
       return;
     }
     if (_autoRunning) {
@@ -6193,6 +7121,9 @@ class _ReaderPageState extends State<ReaderPage>
     widget.state.readerSettingsChanges.addListener(_paperChanged);
     widget.state.illustrationChanges.addListener(_illustrationLayoutChanged);
     _autoScroll = createTicker(_autoTick);
+    _resumeArticle = AnimationController(
+      vsync: this, value: 1, duration: const Duration(milliseconds: 500),
+    );
     _chapterReveal = AnimationController(
       vsync: this,
       duration: NovelMotion.enter,
@@ -6208,7 +7139,7 @@ class _ReaderPageState extends State<ReaderPage>
     final saved =
         widget.initialBookmark?.position ??
         widget.initialPosition ??
-        widget.state.positionFor(widget.novel.id);
+        (widget.fromBeginning ? null : widget.state.positionFor(widget.novel.id));
     _bookmarkLandingPending = widget.initialBookmark != null;
     if (widget.initialBookmark != null || widget.initialPosition != null) {
       final target = saved == null
@@ -6232,8 +7163,10 @@ class _ReaderPageState extends State<ReaderPage>
         book: _sourceBook,
         books: source.local!,
         initialChapter: _chapter,
+        fromBeginning: widget.fromBeginning,
         restoreLocator:
-            widget.initialBookmark == null && widget.initialPosition == null,
+            !widget.fromBeginning && widget.initialBookmark == null &&
+            widget.initialPosition == null,
         coverInitialEntry: LocalPlatform.android ||
             (widget.animateEntry && !widget.state.reduceMotion &&
                 _readerPreferences.pageEffect != ReaderPageEffect.none),
@@ -6363,7 +7296,9 @@ class _ReaderPageState extends State<ReaderPage>
     _followScroll.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _scroll.dispose();
+    _resumeArticle.dispose();
     _chapterReveal.dispose();
+    _pendingChapter.dispose();
     _chrome.dispose();
     _autoScroll.dispose();
     _autoPageTimer?.cancel();
@@ -6627,7 +7562,7 @@ class _ReaderPageState extends State<ReaderPage>
     }
     _enablingFollow = true;
     _stopAutoScroll();
-    _selection.clear();
+    _clearReaderSelection();
     try {
       await listening.setFollow(true);
       if (!mounted) return;
@@ -6848,7 +7783,7 @@ class _ReaderPageState extends State<ReaderPage>
         prepared == null &&
         (!_readerPreferences.chapterEntrance || turnDirection != 0) &&
         _currentContent != null) {
-      if (_pendingChapter == index) return;
+      if (_pendingChapter.value == index) return;
       unawaited(
         _stageChapter(
           index,
@@ -6862,8 +7797,8 @@ class _ReaderPageState extends State<ReaderPage>
       return;
     }
     _chapterSwitchTicket++;
-    _pendingChapter = null;
-    _selection.clear();
+    _pendingChapter.value = null;
+    _clearReaderSelection();
     if (!listeningFollow) _suspendListeningFollow();
     _clearBookmarkLanding();
     _bookmarkLandingPending = highlightBookmark;
@@ -6917,12 +7852,14 @@ class _ReaderPageState extends State<ReaderPage>
     int turnDirection = 0,
   }) async {
     final ticket = ++_chapterSwitchTicket, generation = _contentGeneration;
-    _pendingChapter = index;
-    final hint = Timer(const Duration(milliseconds: 500), () {
-      if (mounted && ticket == _chapterSwitchTicket) {
-        showNovelFeedback(context, '正在准备章节，当前正文仍可阅读');
-      }
-    });
+    _pendingChapter.value = index;
+    final hint = isLocalBook(widget.novel.id)
+        ? Timer(const Duration(milliseconds: 500), () {
+            if (mounted && ticket == _chapterSwitchTicket) {
+              showNovelFeedback(context, '正在准备章节，当前正文仍可阅读');
+            }
+          })
+        : null;
     try {
       final prepared = await _prepareDisplayContent(index);
       if (!mounted ||
@@ -6944,8 +7881,8 @@ class _ReaderPageState extends State<ReaderPage>
       _showChrome(true);
       showNovelFeedback(context, '章节未能载入，当前正文已保留，请重试');
     } finally {
-      hint.cancel();
-      if (ticket == _chapterSwitchTicket) _pendingChapter = null;
+      hint?.cancel();
+      if (mounted && ticket == _chapterSwitchTicket) _pendingChapter.value = null;
     }
   }
 
@@ -7002,7 +7939,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   Future<void> _catalogue() async {
     _cancelExitRequest();
-    _selection.clear();
+    _clearReaderSelection();
     if (_catalogueOpen ||
         _toolsOpen ||
         _findOpen ||
@@ -7024,6 +7961,7 @@ class _ReaderPageState extends State<ReaderPage>
         surfaceWrapper: _readerSurface,
         builder: (context) => ReaderCatalogue(
           novel: _sourceBook,
+          titleForChapter: _usesOnlineChapterTitles ? _chapterLabel : null,
           reduceMotion: widget.state.reduceMotion,
           currentChapter: _chapter,
           position: _currentPosition(),
@@ -7380,7 +8318,7 @@ class _ReaderPageState extends State<ReaderPage>
     if (!mounted || _chapter == index || _restoring) return;
     _idleSave?.cancel();
     _chapterSwitchTicket++;
-    _pendingChapter = null;
+    _pendingChapter.value = null;
     _paragraphWidgets.removeWhere((key, _) => (key.$1 - index).abs() > 1);
     _clearBookmarkLanding();
     _highlightTimer?.cancel();
@@ -7399,13 +8337,14 @@ class _ReaderPageState extends State<ReaderPage>
     _saveWhenIdle();
   }
 
-  void _showChrome(bool visible) {
+  void _showChrome(bool visible, {bool userInitiated = false}) {
     if (visible) {
       _dismissChromeHint?.call();
       _dismissChromeHint = null;
     }
     final changed = _chromeTarget != visible;
     if (changed) {
+      if (visible && userInitiated) AppHaptics.readerMenuOpened(context);
       unawaited(
         widget.state.setReaderChromeVisible(visible).catchError((Object _) {
           if (mounted) showNovelFeedback(context, '控件显示偏好未保存，请重试');
@@ -7492,9 +8431,10 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   void _toggleChrome() {
-    if (_ready && !_toolsOpen && !_catalogueOpen && !_findOpen) {
-      AppHaptics.play(context, HapticCue.action);
-      _showChrome(!_chromeTarget);
+    if ((_readium?.canShowChrome ?? _ready) &&
+        !_toolsOpen && !_catalogueOpen && !_findOpen) {
+      if (_chromeTarget) AppHaptics.play(context, HapticCue.action);
+      _showChrome(!_chromeTarget, userInitiated: true);
     }
   }
 
@@ -7504,9 +8444,7 @@ class _ReaderPageState extends State<ReaderPage>
         return;
       _cancelExitRequest();
       if (_selection.value) {
-        _selection.clear();
-        unawaited(_readium!.clearSelection());
-        _nativeSelectionEnded();
+        _clearReaderSelection();
         return;
       }
       _stopAutoScroll();
@@ -7528,9 +8466,9 @@ class _ReaderPageState extends State<ReaderPage>
       }
       return;
     }
-    if (_pendingChapter != null && _pendingChapter != _chapter + direction) {
+    if (_pendingChapter.value != null && _pendingChapter.value != _chapter + direction) {
       _chapterSwitchTicket++;
-      _pendingChapter = null;
+      _pendingChapter.value = null;
     }
     _cancelExitRequest();
     if (!_ready || _toolsOpen || _catalogueOpen || _findOpen || _noteOpen) {
@@ -7538,7 +8476,7 @@ class _ReaderPageState extends State<ReaderPage>
     }
     if (_selection.value) {
       AppHaptics.play(context, HapticCue.selection);
-      _selection.clear();
+      _clearReaderSelection();
       return;
     }
     _stopAutoScroll();
@@ -7826,23 +8764,27 @@ class _ReaderPageState extends State<ReaderPage>
       return;
     }
     final note = (content ?? _currentContent)?.notes[id];
-    if (note != null) await _showEpubNote(note);
+    if (note != null) await _showEpubNote([ReaderNotePart(note)]);
   }
 
-  Future<void> _showEpubNote(String note) async {
-    if (_noteOpen || _toolsOpen || _catalogueOpen || _findOpen) {
+  Future<void> _showEpubNote(
+    List<ReaderNotePart> parts, {
+    ReaderIllustrationCache? imageCache,
+  }) async {
+    if (parts.isEmpty || _noteOpen || _toolsOpen || _catalogueOpen || _findOpen) {
       return;
     }
     AppHaptics.play(context, HapticCue.action);
     _noteOpen = true;
-    _selection.clear();
+    _clearReaderSelection();
     _stopAutoScroll();
     _followTicket++;
     _followScroll.cancel();
     try {
       await showReaderNote(
         context,
-        note,
+        parts,
+        imageCache: imageCache,
         reduceMotion: widget.state.reduceMotion,
         surfaceWrapper: _readerSurface,
       );
@@ -7917,11 +8859,13 @@ class _ReaderPageState extends State<ReaderPage>
       if (mounted && _readium != null) {
         setState(() {});
       }
+      if (animateReturn && mounted && _activityRouteCurrent && _ready &&
+          _activityOverlays.isEmpty && !_selection.value &&
+          !widget.state.reduceMotion && !MediaQuery.disableAnimationsOf(context)) {
+        _resumeArticle.forward(from: 0);
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        if (animateReturn && _activityForeground && _activityRouteCurrent &&
-            !widget.state.reduceMotion) _readium?.turns.animateReturn();
-        _listeningChanged();
+        if (mounted) _listeningChanged();
       });
     }
   }
@@ -8642,68 +9586,52 @@ class _ReaderPageState extends State<ReaderPage>
     });
   }
 
-  void _applyTypography({
+  Future<void> _applyTypography({
     double? fontSize,
     double? lineHeight,
     bool persist = true,
-  }) {
+  }) async {
     final font = fontSize ?? _fontSize;
     final spacing = lineHeight ?? _lineHeight;
-    if (font == _fontSize && spacing == _lineHeight) {
-      if (persist) {
-        unawaited(
-          widget.state
-              .setTypography(
-                fontSize: fontSize,
-                lineHeight: lineHeight,
-                bookId: widget.novel.id,
-              )
-              .catchError((Object _) {
-                if (mounted) showNovelFeedback(context, '排版设置保存失败，请重试');
-              }),
-        );
-      }
+    if (font != _fontSize || spacing != _lineHeight) {
+      final position = _currentPosition();
+      if (position != null) _prepareRestore(position);
+    } else if (!persist) {
       return;
     }
-    final position = _currentPosition();
-    if (position != null) _prepareRestore(position);
-    unawaited(
-      widget.state
-          .setTypography(
-            fontSize: fontSize,
-            lineHeight: lineHeight,
-            persist: persist,
-            bookId: widget.novel.id,
-          )
-          .catchError((Object _) {
-            if (mounted) showNovelFeedback(context, '排版设置保存失败，请重试');
-          }),
-    );
+    try {
+      await widget.state.setTypography(
+        fontSize: fontSize,
+        lineHeight: lineHeight,
+        persist: persist,
+        bookId: widget.novel.id,
+      );
+    } catch (_) {
+      if (mounted) showNovelFeedback(context, '排版设置保存失败，请重试');
+    }
   }
 
-  void _applyReaderPreferences(ReaderPreferences value, bool persist) {
+  Future<void> _applyReaderPreferences(ReaderPreferences value, bool persist) async {
     final changesLayout = value.layoutKey != _readerPreferences.layoutKey;
     if (changesLayout) {
       final position = _currentPosition();
       if (position != null) _prepareRestore(position);
     }
-    unawaited(
-      widget.state
-          .setReaderPreferences(
-            value,
-            persist: persist,
-            bookId: widget.novel.id,
-          )
-          .catchError((Object _) {
-            if (mounted) {
-              _restoring = false;
-              showNovelFeedback(context, '阅读偏好保存失败，请重试');
-            }
-          }),
-    );
+    try {
+      await widget.state.setReaderPreferences(
+        value,
+        persist: persist,
+        bookId: widget.novel.id,
+      );
+    } catch (_) {
+      if (mounted) {
+        _restoring = false;
+        showNovelFeedback(context, '阅读偏好保存失败，请重试');
+      }
+    }
   }
 
-  Future<void> _applyStyleScope(bool enabled) async {
+  Future<void> _applyAppearanceScope(bool applyToAll) async {
     final position = _currentPosition();
     final before = (
       _readerPreferences.layoutKey,
@@ -8711,7 +9639,10 @@ class _ReaderPageState extends State<ReaderPage>
       _lineHeight,
       _readerFontId,
     );
-    await widget.state.setIndependentReaderStyle(widget.novel.id, enabled);
+    await widget.state.setReaderAppearanceAppliesToAll(
+      widget.novel.id,
+      applyToAll,
+    );
     final after = (
       _readerPreferences.layoutKey,
       _fontSize,
@@ -8736,7 +9667,7 @@ class _ReaderPageState extends State<ReaderPage>
       onlyLanguage: onlyLanguage,
     );
     if (!mounted || !identical(source, _unfilteredContent)) return;
-    _selection.clear();
+    _clearReaderSelection();
     _stopAutoScroll();
     final content = source.withHiddenLanguages(
       hidden,
@@ -8921,7 +9852,7 @@ class _ReaderPageState extends State<ReaderPage>
         ),
       );
     }
-    _selection.clear();
+    _clearReaderSelection();
     _cancelExitRequest();
     _stopAutoScroll();
     _suspendListeningFollow();
@@ -8957,7 +9888,7 @@ class _ReaderPageState extends State<ReaderPage>
   Future<void> _lookupQuote(ReaderQuoteSelection selected) async {
     final text = selected.text.trim();
     if (text.isEmpty) return;
-    _selection.clear();
+    _clearReaderSelection();
     _cancelExitRequest();
     _stopAutoScroll();
     _suspendListeningFollow();
@@ -9012,7 +9943,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   Future<void> _volumeIllustrations() async {
     _cancelExitRequest();
-    _selection.clear();
+    _clearReaderSelection();
     _stopAutoScroll();
     _suspendListeningFollow();
     await pushNovelPage<void>(
@@ -9069,7 +10000,7 @@ class _ReaderPageState extends State<ReaderPage>
             anchor.paragraph >= source.paragraphs.length)) {
       return;
     }
-    _selection.clear();
+    _clearReaderSelection();
     _stopAutoScroll();
     _suspendListeningFollow();
     final inserted = await pushNovelPage<bool>(
@@ -9337,7 +10268,7 @@ class _ReaderPageState extends State<ReaderPage>
       return;
     }
     if (_selection.value) {
-      _selection.clear();
+      _clearReaderSelection();
       _cancelExitRequest();
       return;
     }
@@ -9388,6 +10319,8 @@ class _ReaderPageState extends State<ReaderPage>
               (widget.repository as OfflineNovelRepository).offline,
           onRead: (index) => Navigator.of(context).pop(index),
           onReadTarget: (target) => Navigator.of(context).pop(target),
+          onReadFromBeginning: () =>
+              Navigator.of(context).pop(_ReaderBookEdge.start),
         ),
         reduceMotion: widget.state.reduceMotion,
         slot: ('reader-details', widget.novel.id),
@@ -9418,7 +10351,9 @@ class _ReaderPageState extends State<ReaderPage>
       }
       setState(() => _readerBook = current);
     }
-    if (mounted && chapter is BookReadingTarget) {
+    if (mounted && chapter is _ReaderBookEdge) {
+      _jumpBookEdge(chapter);
+    } else if (mounted && chapter is BookReadingTarget) {
       _openBookTarget(chapter, animated: true);
     } else if (mounted && chapter is int && chapter != _chapter) {
       _go(chapter, animateNativeJump: true);
@@ -9464,35 +10399,77 @@ class _ReaderPageState extends State<ReaderPage>
         books?.isIncompleteBook(widget.novel.id) != true;
   }
 
+  AutoNovelRepository? get _readerOnlineSource => switch (widget.repository) {
+    OfflineNovelRepository(remote: final AutoNovelRepository source) => source,
+    final AutoNovelRepository source => source,
+    _ => null,
+  };
+
+  Widget _readerReviewAction(AutoNovelRepository source) {
+    final book = _sourceBook;
+    final community=source.community(book.id)!;
+    final chapter=community.hasChapterReviews && book.chapters.isNotEmpty && _chapter>=0 && _chapter<book.chapters.length?book.chapters[_chapter].id:null;
+    return _readerHeaderAction(
+      context,
+      layerKey: const ValueKey('reader-chrome-reviews'),
+      child: ReaderHeaderActionChip(
+        key: const ValueKey('reader-reviews'),
+        icon: CupertinoIcons.text_bubble,
+        label: chapter == null ? '作品评论' : '本章评论',
+        onPressed: () {
+          if(chapter==null && !community.hasReviews)return;
+          final reviews=community.reviews(chapterId:chapter,chapter:chapter==null?null:source.extensions.sourceForBook(book.id)?.chapterKey(book.id,chapter));
+          _contentTapSurface.commitPreview();
+          unawaited(
+            pushNovelPage<void>(
+              context,
+              WenkuReviewsPage(
+                novel: book,
+                account: null,
+                state: widget.state,
+                repository: widget.repository,
+                source: reviews,
+              ),
+              reduceMotion: widget.state.reduceMotion,
+              slot: ('reader-reviews', book.id, reviews.chapterId),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   double _readerHeaderExtent(BuildContext context) =>
       math.max(46, MediaQuery.textScalerOf(context).scale(16) * 1.25);
 
   // The secondary action floats independently. It must not extend the title
   // row's full-width blur/shade or change its entrance travel distance.
-  Widget _readerHandoff(BuildContext context) => Listener(
-    onPointerDown: (_) => _contentTapSurface.commitPreview(),
-    child: ReaderChromeLayer(
-      key: const ValueKey('reader-chrome-handoff'),
-      animation: _chrome.drive(CurveTween(curve: const Interval(0, .90))),
-      interactionThreshold: 0,
-      slide: const Offset(0, -1),
-      curve: NovelMotion.settle,
-      scaleFrom: .96,
-      clip: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          16 + MediaQuery.viewPaddingOf(context).left,
-          0,
-          16 + MediaQuery.viewPaddingOf(context).right,
-          4,
-        ),
-        child: Center(
-          child: ControlMaterialScope.chrome(
-            child: ReaderHandoffChip(
-              key: const ValueKey('reader-header-handoff'),
-              onPressed: _openHandoff,
-            ),
+  Widget _readerHeaderAction(
+    BuildContext context, {
+    required Key layerKey,
+    required ReaderHeaderActionChip child,
+  }) => Positioned(
+    top: _readerHeaderTop(context) + _readerHeaderExtent(context) + 2,
+    left: 0,
+    right: 0,
+    child: Listener(
+      onPointerDown: (_) => _contentTapSurface.commitPreview(),
+      child: ReaderChromeLayer(
+        key: layerKey,
+        animation: _chrome.drive(CurveTween(curve: const Interval(0, .90))),
+        interactionThreshold: 0,
+        slide: const Offset(0, -1),
+        curve: NovelMotion.settle,
+        scaleFrom: .96,
+        clip: false,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            16 + MediaQuery.viewPaddingOf(context).left,
+            0,
+            16 + MediaQuery.viewPaddingOf(context).right,
+            4,
           ),
+          child: Center(child: ControlMaterialScope.chrome(child: child)),
         ),
       ),
     ),
@@ -9792,6 +10769,39 @@ class _ReaderPageState extends State<ReaderPage>
     _go(target, turnDirection: _paginated ? direction : 0);
   }
 
+  void _jumpBookEdge(_ReaderBookEdge edge) {
+    if (!_ready || _sourceBook.chapters.isEmpty) return;
+    _cancelExitRequest();
+    _stopAutoScroll();
+    _suspendListeningFollow();
+    final end = edge == _ReaderBookEdge.end;
+    if (_readium case final bridge?) {
+      final animated = _readerPreferences.pageEffect != ReaderPageEffect.none &&
+          !widget.state.reduceMotion && !MediaQuery.disableAnimationsOf(context);
+      unawaited(bridge.goBookEdge(end: end, animated: animated));
+      return;
+    }
+    final chapter = end ? _sourceBook.chapters.length - 1 : 0;
+    final fraction = end ? 1.0 : 0.0;
+    if (chapter == _chapter) {
+      unawaited(_seekProgress(fraction));
+      return;
+    }
+    _go(
+      chapter,
+      position: ReadingPosition(
+        chapter: chapter,
+        chapterId: _sourceBook.chapters[chapter].id,
+        offset: 0,
+        fraction: fraction,
+        fontSize: _fontSize,
+        width: 0,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+      turnDirection: _paginated ? (end ? 1 : -1) : 0,
+    );
+  }
+
   Rect? get _readerDockAnchor {
     if (_chrome.value == 0) return null;
     final box = _readerDockKey.currentContext?.findRenderObject();
@@ -9947,7 +10957,7 @@ class _ReaderPageState extends State<ReaderPage>
                           chapterLabel: _readium?.chapterTitle ??
                               (_sourceBook.chapters.isEmpty
                                   ? '目录为空'
-                                  : _sourceBook.readingTitleFor(_chapter)),
+                                  : _chapterLabel(_chapter)),
                           position: _paginated || sourceFraction != null
                               ? _currentPosition()
                               : null,
@@ -9960,6 +10970,12 @@ class _ReaderPageState extends State<ReaderPage>
                           onNext: _chapter + 1 < _sourceBook.chapters.length
                               ? () => _jumpAdjacentChapter(1)
                               : null,
+                          onBookStart: _sourceBook.chapters.isEmpty
+                              ? null
+                              : () => _jumpBookEdge(_ReaderBookEdge.start),
+                          onBookEnd: _sourceBook.chapters.isEmpty
+                              ? null
+                              : () => _jumpBookEdge(_ReaderBookEdge.end),
                           onPreview: (value) {
                             if (generation == _contentGeneration) {
                               _previewChromeProgress(value);
@@ -9975,7 +10991,7 @@ class _ReaderPageState extends State<ReaderPage>
                             _chromeProgressActive = active;
                             _typographyPreviewing = active;
                             if (active) {
-                              _selection.clear();
+                              _clearReaderSelection();
                               _stopAutoScroll();
                               _suspendListeningFollow();
                               _clearBookmarkLanding();
@@ -10048,7 +11064,9 @@ class _ReaderPageState extends State<ReaderPage>
                                 key: const ValueKey('reader-find-entry'),
                                 icon: CupertinoIcons.search,
                                 label: '查找',
-                                onPressed: _ready ? _findInChapter : null,
+                                onPressed: _sourceBook.chapters.isEmpty
+                                    ? null
+                                    : _findInChapter,
                               ),
                               _readerAction(
                                 key: const ValueKey('reader-night-entry'),
@@ -10073,10 +11091,7 @@ class _ReaderPageState extends State<ReaderPage>
       );
     },
   );
-  Widget _readerScrollInformation(
-    NovelChapter chapter, {
-    bool footer = false,
-  }) => ActiveListenableBuilder(
+  Widget _readerScrollInformation({bool footer = false}) => ActiveListenableBuilder(
     listenable: widget.state.readerSettingsChanges,
     builder: (context) {
       if (_paginated && _readium == null) return const SizedBox.shrink();
@@ -10140,10 +11155,7 @@ class _ReaderPageState extends State<ReaderPage>
                     externalProgress: _readium?.progress,
                     title:
                         _readium?.chapterTitle ??
-                        readerInformationTitle(
-                          chapter.title,
-                          _sourceBook.directoryIndexFor(_chapter) + 1,
-                        ),
+                        _chapterLabel(_chapter, numbered: true),
                     showTitle: preferences.showChapterInfo,
                     showProgress: preferences.showReadingProgress,
                     bookTitle: null,
@@ -10226,6 +11238,7 @@ class _ReaderPageState extends State<ReaderPage>
         children: [
           ReaderScreenBinding(
             state: widget.state,
+            bookId: widget.novel.id,
             onPage: _pageBy,
             readerOverlayOpen: () =>
                 _toolsOpen || _catalogueOpen || _findOpen || _noteOpen,
@@ -10268,7 +11281,9 @@ class _ReaderPageState extends State<ReaderPage>
                           const CustomSemanticsAction(label: '切换阅读控件'):
                               _toggleChrome,
                         },
-                        child: _readium != null
+                        child: ReaderResumeTransition(
+                          animation: _resumeArticle,
+                          child: _readium != null
                             ? _nativeBody(context)
                             : ReaderSelection(
                                 controller: _selection,
@@ -10292,6 +11307,7 @@ class _ReaderPageState extends State<ReaderPage>
                                   ),
                                 ),
                               ),
+                        ),
                       ),
                     ),
                   ),
@@ -10322,20 +11338,35 @@ class _ReaderPageState extends State<ReaderPage>
               bottom: MediaQuery.paddingOf(context).bottom + 116,
               child: ReaderBrightnessGesture(
                 state: widget.state,
+                bookId: widget.novel.id,
                 onChanged: _applyReaderPreferences,
                 onExitSwipe: LocalPlatform.ios ? _requestExit : null,
               ),
             ),
-          _readerScrollInformation(chapter),
-          _readerScrollInformation(chapter, footer: true),
+          _readerScrollInformation(),
+          if (_usesOnlineChapterTitles && !_paginated)
+            FutureBuilder<Object?>(
+              future: _content,
+              builder: (context, snapshot) => _readerScrollInformation(footer: true),
+            )
+          else
+            _readerScrollInformation(footer: true),
           Positioned(top: 0, left: 0, right: 0, child: _readerHeader(context)),
           if (_canHandoff(context))
-            Positioned(
-              top: _readerHeaderTop(context) + _readerHeaderExtent(context) + 2,
-              left: 0,
-              right: 0,
-              child: _readerHandoff(context),
-            ),
+            _readerHeaderAction(
+              context,
+              layerKey: const ValueKey('reader-chrome-handoff'),
+              child: ReaderHeaderActionChip(
+                key: const ValueKey('reader-header-handoff'),
+                icon: CupertinoIcons.device_laptop,
+                label: '在其他设备上续读',
+                onPressed: _openHandoff,
+              ),
+            )
+          else if (_readerOnlineSource case final source?
+              when source.community(_sourceBook.id)?.hasReviews==true ||
+                  source.community(_sourceBook.id)?.hasChapterReviews==true)
+            _readerReviewAction(source),
           Align(
             alignment: Alignment.bottomCenter,
             child: Padding(
@@ -10359,7 +11390,10 @@ class _ReaderPageState extends State<ReaderPage>
                 valueListenable: _nativeSelection,
                 builder: (context, selected, _) => selected == null
                     ? const SizedBox.shrink()
-                    : ReaderNativeSelectionToolbar(
+                    : ReaderSelectionOverlay(
+                        handles: selected.handles,
+                        onMove: _readium!.moveSelection,
+                        onDismiss: _clearReaderSelection,
                         bounds: selected.bounds,
                         onAction: (action) => _nativeAction(action, selected.text),
                       ),
@@ -10432,7 +11466,7 @@ class _ReaderPageState extends State<ReaderPage>
     ),
   );
 
-  Widget _scrollFailure(Object? error, VoidCallback retry) => Column(
+  Widget _scrollFailure(int chapter, Object? error, VoidCallback retry) => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
       AppText(error is FormatException ? error.message : '章节加载失败'),
@@ -10445,6 +11479,30 @@ class _ReaderPageState extends State<ReaderPage>
             onChanged: retry,
           ),
       GlassTextButton(onPressed: retry, child: const AppText('重试')),
+      if (widget.repository case OfflineNovelRepository(
+        offline: false,
+        remote: AutoNovelRepository(
+          novalPie: final source?,
+          novalPieSession: final session?,
+        ),
+      ) when source.owns(widget.novel.id))
+        GlassTextButton(
+          onPressed: () async {
+            final result = await pushNovelPage<bool>(
+              context,
+              NovalPieChapterPage(
+                session: session,
+                page: source.siteChapter(
+                  widget.novel.id,
+                  _sourceBook.chapters[chapter].id,
+                ),
+              ),
+              reduceMotion: widget.state.reduceMotion,
+            );
+            if (mounted && result == true) retry();
+          },
+          child: const AppText('打开官网本章'),
+        ),
     ],
   );
 
@@ -10626,6 +11684,7 @@ class _ReaderPageState extends State<ReaderPage>
                               child: const ReaderSkeleton(),
                             )
                           : _scrollFailure(
+                              _chapter,
                               error,
                               () => setState(() {
                                 _content = _loadContent();
@@ -10678,7 +11737,9 @@ class _ReaderPageState extends State<ReaderPage>
                       vertical: 12,
                     ),
                     child: error != null
-                        ? _scrollFailure(error, retry)
+                        ? _scrollFailure(chapter, error, retry)
+                        : !isLocalBook(widget.novel.id)
+                        ? const SizedBox(height: 72, child: ReaderLoadingIndicator())
                         : const SizedBox(
                             height: 72,
                             child: LoadingSkeleton(
@@ -10689,6 +11750,9 @@ class _ReaderPageState extends State<ReaderPage>
                   ),
                   itemBuilder: (context, chapter, data, row) {
                     if (row < 0) {
+                      if (_usesOnlineChapterTitles) {
+                        return const SizedBox.shrink();
+                      }
                       return _scrollHeading(
                         chapter,
                         prefs,
@@ -10751,6 +11815,36 @@ class _ReaderPageState extends State<ReaderPage>
     );
   }
 
+  bool get _usesOnlineChapterTitles =>
+      SourceExtensions.owns(widget.novel.id) ||
+      AutoNovelRepository.isBookId(widget.novel.id) ||
+      NovalPieRepository.isBookId(widget.novel.id);
+
+  String _chapterLabel(
+    int index, {
+    ReaderTextAnchor? anchor,
+    bool numbered = false,
+  }) {
+    if (_usesOnlineChapterTitles) {
+      final content = index == _chapter
+          ? _currentContent
+          : _cachedDisplay(index)?.content;
+      if (content != null && content.formats[0]?.alignment == 'center') {
+        return content.paragraphs.first;
+      }
+      return _sourceBook.chapters[index].title;
+    }
+    final paragraph = anchor?.paragraph ?? 0;
+    final offset = anchor?.offset ?? 0;
+    final title = _sourceBook.readingTitleFor(index, paragraph: paragraph, offset: offset);
+    return numbered
+        ? readerInformationTitle(
+            title,
+            _sourceBook.directoryIndexFor(index, paragraph: paragraph, offset: offset) + 1,
+          )
+        : title;
+  }
+
   Widget _article(BuildContext context, NovelChapter chapter) => AnimatedBuilder(
     animation: widget.state.readerSettingsChanges,
     builder: (context, child) =>
@@ -10759,13 +11853,7 @@ class _ReaderPageState extends State<ReaderPage>
           builder: (context, snapshot) {
             final prefs = _readerPreferences;
             final ink = readerArticleInk(context);
-            final chapterIndex = _chapter, sourceBook = _sourceBook;
-            String pageTitle(int index, ReaderTextAnchor anchor) =>
-                sourceBook.readingTitleFor(
-                  index,
-                  paragraph: anchor.paragraph,
-                  offset: anchor.offset,
-                );
+            final chapterIndex = _chapter;
             _layoutKey =
                 _currentContent?.layoutKey(prefs.layoutKey) ?? prefs.layoutKey;
             _layoutTextScale =
@@ -10775,6 +11863,7 @@ class _ReaderPageState extends State<ReaderPage>
             _readingInset = _scrollReadingInset(prefs);
             final content = _currentContent;
             final ready = content != null;
+            final online = !isLocalBook(widget.novel.id);
             final failed =
                 snapshot.connectionState == ConnectionState.done &&
                 (snapshot.hasError || snapshot.data?.error != null);
@@ -10834,12 +11923,9 @@ class _ReaderPageState extends State<ReaderPage>
               return ReaderPagedChapter(
                 key: (widget.novel.id, index),
                 content: display.content,
-                title: readerInformationTitle(
-                  sourceBook.readingTitleFor(index),
-                  index + 1,
-                ),
+                title: _chapterLabel(index, numbered: true),
                 titleForAnchor: (anchor) =>
-                    readerInformationTitle(pageTitle(index, anchor), index + 1),
+                    _chapterLabel(index, anchor: anchor, numbered: true),
                 pageBuilder: (page) => _pagedLeaf(
                   page,
                   paragraphStyle,
@@ -10872,9 +11958,11 @@ class _ReaderPageState extends State<ReaderPage>
                   children: [
                     DefaultTextStyle.merge(
                       style: TextStyle(color: ink),
-                      child: _paginated && !ready && !failed
+                      child: online && !ready && !failed
+                          ? const ReaderLoadingIndicator()
+                          : _paginated && !ready && !failed
                           ? ReaderPageSkeleton(
-                              title: chapter.title,
+                              title: _chapterLabel(chapterIndex),
                               padding: pagedPadding,
                               style: paragraphStyle,
                               vertical: prefs.mode == ReaderMode.vertical,
@@ -10894,12 +11982,14 @@ class _ReaderPageState extends State<ReaderPage>
                               paper: Theme.of(context).colorScheme.surface,
                               style: paragraphStyle,
                               title: chapter.title,
+                              useReaderLoadingIndicator: online,
                               bookTitle: _sourceBook.title,
                               chrome: _chrome,
                               titleForAnchor: (anchor) =>
-                                  readerInformationTitle(
-                                    pageTitle(chapterIndex, anchor),
-                                    chapterIndex + 1,
+                                  _chapterLabel(
+                                    chapterIndex,
+                                    anchor: anchor,
+                                    numbered: true,
                                   ),
                               position: _restorePending,
                               preservePositionStart: _restoreAlignStart,
@@ -10910,7 +12000,7 @@ class _ReaderPageState extends State<ReaderPage>
                               onUserScroll: () {
                                 _armPageAdvance();
                                 _chapterSwitchTicket++;
-                                _pendingChapter = null;
+                                _pendingChapter.value = null;
                                 _cancelExitRequest();
                                 _stopAutoScroll();
                                 _suspendListeningFollow(userDrag: true);
@@ -10940,6 +12030,21 @@ class _ReaderPageState extends State<ReaderPage>
                               snapshot.data?.error ?? snapshot.error,
                             ),
                     ),
+                    if (online && ready)
+                      ValueListenableBuilder<int?>(
+                        valueListenable: _pendingChapter,
+                        builder: (context, pending, _) => pending == null
+                            ? const SizedBox.shrink()
+                            : const IgnorePointer(
+                                child: Align(
+                                  alignment: Alignment(0, .7),
+                                  child: SizedBox.square(
+                                    dimension: 60,
+                                    child: ReaderLoadingIndicator(),
+                                  ),
+                                ),
+                              ),
+                      ),
                   ],
                 ),
               ),
@@ -10956,89 +12061,120 @@ class _ReaderPageState extends State<ReaderPage>
   }) async {
     _cancelExitRequest();
     if (_toolsOpen || _catalogueOpen || _findOpen) return;
-    _selection.clear();
+    _clearReaderSelection();
     _stopAutoScroll();
     _toolsOpen = true;
     _followTicket++;
     _followScroll.cancel();
-    final preview = ValueNotifier(false);
+    final position = _currentPosition();
+    final anchor = fromDock ? _readerDockAnchor : null;
+    final dock = !fromDock || _chrome.value == 0
+        ? null
+        : _readerDockKey.currentContext;
+    final maxHeight = math.min(760.0, MediaQuery.sizeOf(context).height * .86);
+
+    Future<ReaderToolAction?> openTools(
+      BuildContext menuContext, {
+      String? appearanceCategory,
+    }) async {
+      final preview = ValueNotifier(false);
+      final isCategory = appearanceCategory != null;
+      try {
+        return await showJellySheet<ReaderToolAction>(
+          context: menuContext,
+          anchor: anchor,
+          sourceContext: dock,
+          stackOnParentSheet: isCategory,
+          reduceMotion: widget.state.effectiveReduceMotion,
+          previewing: preview,
+          maxWidth: 720,
+          maxHeight: maxHeight,
+          surfaceWrapper: _readerSurface,
+          builder: (context) => ReaderTools(
+            novel: _sourceBook,
+            state: widget.state,
+            position: position,
+            onAddBookmark: _addBookmark,
+            rangeContextResolver: _annotationRangeContext,
+            onFontSize: (value) => _applyTypography(fontSize: value),
+            onLineHeight: (value) => _applyTypography(lineHeight: value),
+            onFontPreview: (value) =>
+                _applyTypography(fontSize: value, persist: false),
+            onLineHeightPreview: (value) =>
+                _applyTypography(lineHeight: value, persist: false),
+            onPreviewChanged: (value) {
+              _typographyPreviewing = value;
+              preview.value = value;
+            },
+            onReset: () async {
+              await _applyTypography(fontSize: 19, lineHeight: 1.72);
+              if (!mounted) return;
+              await _applyReaderPreferences(
+                _readerPreferences.copyWith(
+                  margin: 26,
+                  marginTop: ReaderPreferences.defaultVerticalMargin,
+                  marginBottom: ReaderPreferences.defaultVerticalMargin,
+                  paragraphGap: 12,
+                  paragraphGapOverride: false,
+                  letterSpacing: .1,
+                  textWeight: ReaderTextWeight.regular,
+                  indent: false,
+                  justify: false,
+                ),
+                true,
+              );
+            },
+            initialBookmarks: bookmarks,
+            initialTab: appearanceCategory ?? initialTab,
+            scope: scope,
+            appearanceCategoryRoute: isCategory,
+            onAppearanceCategory:
+                !isCategory && scope == ReaderToolsScope.appearance
+                ? (category, categoryContext) async {
+                    final action = await openTools(
+                      categoryContext,
+                      appearanceCategory: category,
+                    );
+                    if (action != null && categoryContext.mounted) {
+                      Navigator.pop(categoryContext, action);
+                    }
+                  }
+                : null,
+            canHandoff: _canHandoff(context),
+            listeningBuilder: _listening == null
+                ? null
+                : (sheetContext) => ListeningPanel(
+                    controller: _listening!,
+                    novel: _sourceBook,
+                    chapter: _chapter,
+                    paragraph: position?.paragraphIndex ?? 0,
+                    embedded: true,
+                    languages: _unfilteredContent?.languages ?? const {},
+                    onOpenReader: (target) async {
+                      final route = ModalRoute.of(sheetContext);
+                      Navigator.pop(sheetContext);
+                      if (route != null) await route.completed;
+                      if (mounted) await _openListeningReader(target);
+                    },
+                  ),
+            onPreferencesChanged: _applyReaderPreferences,
+            onApplyToAllChanged: _applyAppearanceScope,
+            onReaderTypefaceChanged: _applyReaderTypeface,
+            languages: _unfilteredContent?.languages ?? const {},
+            onHiddenLanguagesChanged: _applyHiddenLanguages,
+            onIllustrations: isLocalBook(widget.novel.id)
+                ? null
+                : () => Navigator.pop(context, const ReaderOpenIllustrations()),
+          ),
+        );
+      } finally {
+        _typographyPreviewing = false;
+        preview.dispose();
+      }
+    }
 
     try {
-      final position = _currentPosition();
-      final action = await showJellySheet<ReaderToolAction>(
-        context: context,
-        anchor: fromDock ? _readerDockAnchor : null,
-        sourceContext: !fromDock || _chrome.value == 0
-            ? null
-            : _readerDockKey.currentContext,
-        reduceMotion: widget.state.reduceMotion,
-        previewing: preview,
-        maxWidth: 720,
-        maxHeight: math.min(760, MediaQuery.sizeOf(context).height * .86),
-        surfaceWrapper: _readerSurface,
-        builder: (context) => ReaderTools(
-          novel: _sourceBook,
-          state: widget.state,
-          position: position,
-          onAddBookmark: _addBookmark,
-          rangeContextResolver: _annotationRangeContext,
-          onFontSize: (value) => _applyTypography(fontSize: value),
-          onLineHeight: (value) => _applyTypography(lineHeight: value),
-          onFontPreview: (value) =>
-              _applyTypography(fontSize: value, persist: false),
-          onLineHeightPreview: (value) =>
-              _applyTypography(lineHeight: value, persist: false),
-          onPreviewChanged: (value) {
-            _typographyPreviewing = value;
-            preview.value = value;
-          },
-          onReset: () {
-            _applyTypography(fontSize: 19, lineHeight: 1.72);
-            _applyReaderPreferences(
-              _readerPreferences.copyWith(
-                margin: 26,
-                marginTop: ReaderPreferences.defaultVerticalMargin,
-                marginBottom: ReaderPreferences.defaultVerticalMargin,
-                paragraphGap: 12,
-                paragraphGapOverride: false,
-                letterSpacing: .1,
-                textWeight: ReaderTextWeight.regular,
-                indent: false,
-                justify: false,
-              ),
-              true,
-            );
-          },
-          initialBookmarks: bookmarks,
-          initialTab: initialTab,
-          scope: scope,
-          canHandoff: _canHandoff(context),
-          listeningBuilder: _listening == null
-              ? null
-              : (sheetContext) => ListeningPanel(
-                  controller: _listening!,
-                  novel: _sourceBook,
-                  chapter: _chapter,
-                  paragraph: position?.paragraphIndex ?? 0,
-                  embedded: true,
-                  languages: _unfilteredContent?.languages ?? const {},
-                  onOpenReader: (target) async {
-                    final route = ModalRoute.of(sheetContext);
-                    Navigator.pop(sheetContext);
-                    if (route != null) await route.completed;
-                    if (mounted) await _openListeningReader(target);
-                  },
-                ),
-          onPreferencesChanged: _applyReaderPreferences,
-          onStyleScopeChanged: _applyStyleScope,
-          onReaderTypefaceChanged: _applyReaderTypeface,
-          languages: _unfilteredContent?.languages ?? const {},
-          onHiddenLanguagesChanged: _applyHiddenLanguages,
-          onIllustrations: isLocalBook(widget.novel.id)
-              ? null
-              : () => Navigator.pop(context, const ReaderOpenIllustrations()),
-        ),
-      );
+      final action = await openTools(context);
       if (!mounted) return;
       await _handleReaderAction(action);
       if (mounted && _readium != null) {
@@ -11048,7 +12184,6 @@ class _ReaderPageState extends State<ReaderPage>
     } finally {
       _toolsOpen = false;
       _typographyPreviewing = false;
-      preview.dispose();
       _listeningTarget = null;
       if (mounted) _listeningChanged();
       _savePosition(notify: false);
@@ -11120,7 +12255,7 @@ class _ReaderPageState extends State<ReaderPage>
     final position = _currentPosition();
     if (sync == null || position == null || !_canHandoff(context)) return;
     _cancelExitRequest();
-    _selection.clear();
+    _clearReaderSelection();
     _stopAutoScroll();
     _followTicket++;
     _followScroll.cancel();
@@ -11186,9 +12321,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   Future<void> _findInChapter({bool wholeBook = false}) async {
     _cancelExitRequest();
-    final content = _currentContent;
-    if (!_ready ||
-        content == null ||
+    if (_sourceBook.chapters.isEmpty ||
         _findOpen ||
         _toolsOpen ||
         _catalogueOpen) {
@@ -11197,11 +12330,22 @@ class _ReaderPageState extends State<ReaderPage>
     _stopAutoScroll();
     _clearBookmarkLanding();
     _suspendListeningFollow();
-    _chapterSwitchTicket++;
-    _pendingChapter = null;
+    if (_readium == null) {
+      _chapterSwitchTicket++;
+      _pendingChapter.value = null;
+    }
     _findOpen = true;
     final generation = _contentGeneration;
     try {
+      final content = _currentContent ?? (await _content).content;
+      if (!mounted || generation != _contentGeneration ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      if (content == null) {
+        showNovelFeedback(context, '当前章节未能加载，暂时无法查找');
+        return;
+      }
       final result = await showJellySheet<Object>(
         context: context,
         anchor: _readerDockAnchor,

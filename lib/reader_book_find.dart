@@ -143,57 +143,67 @@ class _ReaderSearchPanelState extends State<ReaderSearchPanel> {
   @override
   Widget build(BuildContext context) => SizedBox(
     height: math.min(600, MediaQuery.sizeOf(context).height * .72),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 8, 14, 8),
-          child: Row(
-            children: [
-              const Expanded(
-                child: AppText(
-                  '查找',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                ),
-              ),
-              GlassIconButton(
-                icon: CupertinoIcons.xmark,
-                label: '关闭查找',
-                onPressed: () => Navigator.pop(context),
-              ),
-            ],
-          ),
+    child: LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        primary: false,
+        child: SizedBox(
+          height: math.max(300, constraints.maxHeight),
+          child: _contents(context),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
-          child: AppControls.segments<int>(
-            context,
-            key: const ValueKey('reader-find-tabs'),
-            groupValue: _tab,
-            children: const {0: AppText('章内查找'), 1: AppText('整书查找')},
-            onValueChanged: (value) {
-              if (value == null || value == _tab) return;
-              FocusScope.of(context).unfocus();
-              setState(() => _tab = value);
-            },
-          ),
-        ),
-        Expanded(
-          child: IndexedStack(
-            index: _tab,
-            children: [
-              ReaderFindPanel(content: widget.content, embedded: true),
-              ReaderBookFindPanel(
-                novel: widget.novel,
-                repository: widget.repository,
-                locale: widget.locale,
-                embedded: true,
-              ),
-            ],
-          ),
-        ),
-      ],
+      ),
     ),
+  );
+
+  Widget _contents(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(24, 8, 14, 8),
+        child: Row(
+          children: [
+            const Expanded(
+              child: AppText(
+                '查找',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+            ),
+            GlassIconButton(
+              icon: CupertinoIcons.xmark,
+              label: '关闭查找',
+              onPressed: () => Navigator.pop(context),
+            ),
+          ],
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+        child: AppControls.segments<int>(
+          context,
+          key: const ValueKey('reader-find-tabs'),
+          groupValue: _tab,
+          children: const {0: AppText('章内查找'), 1: AppText('整书查找')},
+          onValueChanged: (value) {
+            if (value == null || value == _tab) return;
+            FocusScope.of(context).unfocus();
+            setState(() => _tab = value);
+          },
+        ),
+      ),
+      Expanded(
+        child: IndexedStack(
+          index: _tab,
+          children: [
+            ReaderFindPanel(content: widget.content, embedded: true),
+            ReaderBookFindPanel(
+              novel: widget.novel,
+              repository: widget.repository,
+              locale: widget.locale,
+              embedded: true,
+            ),
+          ],
+        ),
+      ),
+    ],
   );
 }
 
@@ -218,8 +228,7 @@ class _ReaderBookFindPanelState extends State<ReaderBookFindPanel> {
   Timer? _debounce;
   int _generation = 0;
   bool _busy = false;
-  String _editedText = '';
-  bool _wasComposing = false;
+  String? _term = '';
   BookTextSearchResult _result = const BookTextSearchResult([], 0, 0, 0);
 
   @override
@@ -230,28 +239,37 @@ class _ReaderBookFindPanelState extends State<ReaderBookFindPanel> {
 
   void _edited() {
     final value = _query.value;
-    final composing = !value.composing.isCollapsed;
-    if (value.text == _editedText && composing == _wasComposing) return;
-    _editedText = value.text;
-    _wasComposing = composing;
-    _generation++;
+    final term = value.composing.isCollapsed ? value.text.trim() : null;
+    if (term == _term) return;
+    setState(() => _resetSearch(term));
+  }
+
+  void _resetSearch(String? term) {
+    _term = term;
     _debounce?.cancel();
-    if (composing) return;
-    // An IME may commit the same characters by changing only its composing
-    // range. The controller observes that commit; onChanged does not.
-    _debounce = Timer(const Duration(milliseconds: 250), _search);
+    _generation++;
+    _result = const BookTextSearchResult([], 0, 0, 0);
+    _busy = term != null && term.isNotEmpty && term.length <= 120;
+    if (_busy) {
+      _debounce = Timer(const Duration(milliseconds: 250), _search);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ReaderBookFindPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.novel, oldWidget.novel) ||
+        !identical(widget.repository, oldWidget.repository) ||
+        widget.locale != oldWidget.locale) {
+      _resetSearch(_term);
+    }
   }
 
   Future<void> _search({bool network = false}) async {
+    final term = _term;
+    if (term == null || term.isEmpty || term.length > 120) return;
     _debounce?.cancel();
-    final term = _query.text.trim(), generation = ++_generation;
-    if (term.isEmpty || term.length > 120) {
-      setState(() {
-        _busy = false;
-        _result = const BookTextSearchResult([], 0, 0, 0);
-      });
-      return;
-    }
+    final generation = ++_generation;
     setState(() {
       _busy = true;
       _result = const BookTextSearchResult([], 0, 0, 0);
@@ -277,6 +295,23 @@ class _ReaderBookFindPanelState extends State<ReaderBookFindPanel> {
     _query.removeListener(_edited);
     _query.dispose();
     super.dispose();
+  }
+
+  String get _status {
+    final term = _term;
+    if (term == null) return '输入完成后开始查找';
+    if (term.length > 120) return '查找文字请控制在 120 字以内';
+    if (term.isEmpty) return '查找本地原书和已缓存正文；不会自动缓存整本在线书。';
+    if (!_busy &&
+        _result.matches.isEmpty &&
+        _result.missing == 0 &&
+        _result.failed == 0) {
+      return '全书没有匹配文字';
+    }
+    return '${_busy ? '正在查找 · ' : ''}${_result.matches.length} 处 · '
+        '已查 ${_result.scanned}/${widget.novel.chapters.length} 章'
+        '${_result.failed > 0 ? ' · ${_result.failed} 章读取失败' : ''}'
+        '${_result.truncated ? ' · 显示前 500 处' : ''}';
   }
 
   @override
@@ -316,11 +351,7 @@ class _ReaderBookFindPanelState extends State<ReaderBookFindPanel> {
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 12, 24, 8),
           child: AppText(
-            _query.text.trim().length > 120
-                ? '查找文字请控制在 120 字以内'
-                : _query.text.isEmpty
-                ? '查找本地原书和已缓存正文；不会自动缓存整本在线书。'
-                : '${_busy ? '正在查找 · ' : ''}${_result.matches.length} 处 · 已查 ${_result.scanned}/${widget.novel.chapters.length} 章${_result.failed > 0 ? ' · ${_result.failed} 章读取失败' : ''}${_result.truncated ? ' · 显示前 500 处' : ''}',
+            _status,
             style: TextStyle(
               fontSize: 12,
               height: 1.6,

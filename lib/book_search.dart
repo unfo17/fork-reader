@@ -1,14 +1,19 @@
 /// A metadata query for the device's known books. Keywords are partial matches;
 /// spaces join terms with AND, while # limits a term to tags/classification.
-enum BookSearchField {
-  all('全部', '书名、作者、标签、书籍 ID'),
-  title('书名', '只搜索书名'),
-  author('作者', '只搜索作者'),
-  tags('标签', '如：奇幻、女性视角'),
-  id('书籍 ID', '输入完整书籍 ID');
+class BookSearchField {
+  static const all = BookSearchField('all', '全部', '书名、作者、标签、书籍 ID');
+  static const title = BookSearchField('title', '书名', '只搜索书名');
+  static const author = BookSearchField('author', '作者', '只搜索作者');
+  static const tags = BookSearchField('tags', '标签', '如：奇幻、女性视角');
+  static const id = BookSearchField('id', '书籍 ID', '输入完整书籍 ID');
 
-  const BookSearchField(this.label, this.hint);
-  final String label, hint;
+  const BookSearchField(this.name, this.label, this.hint);
+  final String name, label, hint;
+  @override
+  bool operator ==(Object other) =>
+      other is BookSearchField && other.name == name;
+  @override
+  int get hashCode => name.hashCode;
 }
 
 class BookSearch {
@@ -47,12 +52,12 @@ class BookSearch {
   }) {
     if (terms.isEmpty) return true;
     final tagText = _normalize('$tags $classification');
-    final fields = switch (field) {
-      BookSearchField.title => [_normalize(title)],
-      BookSearchField.author => [_normalize(author)],
-      BookSearchField.tags => [tagText],
-      BookSearchField.id => [id],
-      BookSearchField.all => [
+    final fields = switch (field.name) {
+      'title' => [_normalize(title)],
+      'author' => [_normalize(author)],
+      'tags' => [tagText],
+      'id' => [id],
+      _ => [
         _normalize(title),
         _normalize(author),
         tagText,

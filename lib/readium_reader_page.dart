@@ -9,11 +9,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_readium/flutter_readium.dart' as rd;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:html/parser.dart' as html;
 import 'catalog.dart';
 import 'frame_rate_settings.dart';
+import 'loading_ui.dart';
 import 'local_books.dart';
 import 'reader_preferences.dart';
+import 'reader_selection.dart';
 import 'readium_page_turn.dart';
 
 enum _ReaderDragSource { navigator, retained }
@@ -39,6 +40,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     required this.books,
     required this.initialChapter,
     this.restoreLocator = true,
+    this.fromBeginning = false,
     this.coverInitialEntry = false,
     required this.onLocation,
     required this.onPage,
@@ -57,12 +59,18 @@ class ReadiumReaderBridge extends ChangeNotifier {
       if (owner == null || owner._disposed) return;
       switch (call.method) {
         case 'selectionStarted':
+          owner._resetSelection(active: true);
+          owner.selectedLocator = null;
+          owner.onSelectionEnd();
           owner.turns.setSelectionActive(true);
           owner._seekTicket++;
           owner.onUserNavigation();
         case 'selectionChanged':
-          owner._selected(call.arguments as Map);
+          if (owner._selecting && call.arguments is Map) {
+            owner._selected(call.arguments as Map);
+          }
         case 'selectionEnded':
+          owner._resetSelection(active: false);
           owner.turns.setSelectionActive(false);
           owner.onSelectionEnd();
         case 'pageContact':
@@ -88,6 +96,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
   final LocalBookStore books;
   final int initialChapter;
   final bool restoreLocator;
+  final bool fromBeginning;
   final bool coverInitialEntry;
   bool get hasSavedLocator => _hasSavedLocator;
   bool _hasSavedLocator = false;
@@ -109,28 +118,82 @@ class ReadiumReaderBridge extends ChangeNotifier {
   final VoidCallback onUserNavigation;
   final VoidCallback onPageTurn;
   final ValueChanged<String> onAnnotation;
-  final void Function(String text, Rect bounds) onSelection;
+  final void Function(String text, Rect bounds, ReaderRangeHandles? handles) onSelection;
   final VoidCallback onSelectionEnd;
   final _viewKey = GlobalKey();
+  bool _selecting = false;
+  int _selectionEpoch = 0;
+  void _resetSelection({required bool active}) {
+    _selectionEpoch++;
+    _selecting = active;
+    _pendingHandle = null;
+  }
+
   Future<void> clearSelection() async {
+    _resetSelection(active: false);
     if (Platform.isAndroid && _owner == this)
       await native.invokeMethod<void>('clearSelection');
   }
 
   void _selected(Map snapshot) {
-    final rawBounds = snapshot['bounds'] as List;
+    final rawBounds = snapshot['bounds'];
+    if (rawBounds is! List || rawBounds.length != 4 ||
+        rawBounds.any((n) => n is! num || !n.isFinite)) return;
     final box = _viewKey.currentContext?.findRenderObject();
     if (box is! RenderBox || !box.hasSize) return;
-    final values = rawBounds.cast<double>();
+    final values = rawBounds.cast<num>().map((n) => n.toDouble()).toList();
     final bounds = Rect.fromLTWH(
       values[0], values[1], values[2], values[3],
-    ).intersect(Offset.zero & box.size).shift(box.localToGlobal(Offset.zero));
+    ).intersect(Offset.zero & box.size);
     if (bounds.isEmpty) return;
     final at = rd.Locator.fromJson(jsonDecode(snapshot['locator'] as String));
     final text = at?.text?.highlight;
     if (text == null || text.isEmpty) return;
     selectedLocator = at;
-    onSelection(text, bounds);
+    final handles = snapshot['handles'];
+    ReaderRangeHandles? range;
+    if (snapshot['custom'] == true && handles is List && handles.length == 6 &&
+        handles.every((n) => n is num && n.isFinite)) {
+      final v = handles.cast<num>().map((n) => n.toDouble()).toList();
+      range = (
+        start: Rect.fromLTWH(v[0], v[1] - v[4], 0, v[4]),
+        end: Rect.fromLTWH(v[2], v[3] - v[5], 0, v[5]),
+        rtl: snapshot['rtl'] == true,
+      );
+    }
+    onSelection(text, bounds, range);
+  }
+
+  // Coalesce pointer moves while WebView resolves the previous DOM caret.
+  ({bool start, Offset point})? _pendingHandle;
+  bool _movingHandle = false;
+  Future<void> moveSelection(bool start, Offset point) async {
+    _pendingHandle = (start: start, point: point);
+    if (_movingHandle) return;
+    _movingHandle = true;
+    try {
+      while (_pendingHandle != null && _selecting && !_disposed && _owner == this) {
+        final next = _pendingHandle!;
+        _pendingHandle = null;
+        final epoch = _selectionEpoch;
+        try {
+          final snapshot = await native.invokeMapMethod<String, dynamic>('moveSelection', {
+            'start': next.start, 'x': next.point.dx, 'y': next.point.dy,
+          });
+          if (snapshot != null && epoch == _selectionEpoch && _selecting &&
+              !_disposed && _owner == this) {
+            _selected(snapshot);
+          }
+        } on PlatformException {
+          // A failed request on the previous page must not clear a new range.
+          if (epoch == _selectionEpoch && !_disposed && _owner == this) {
+            await clearSelection();
+          }
+        }
+      }
+    } finally {
+      _movingHandle = false;
+    }
   }
 
   bool _previewing = false, _landing = false;
@@ -286,7 +349,8 @@ class ReadiumReaderBridge extends ChangeNotifier {
   String? error;
   bool _disposed = false;
   bool _navigatorReady = false, _styleReady = false;
-  bool get ready => _navigatorReady && _styleReady && !_navigating;
+  bool get canShowChrome => _navigatorReady && _styleReady;
+  bool get ready => canShowChrome && !_navigating;
   bool? _fixedLayout;
   String? _appliedStyleSignature;
   int chapter = 0;
@@ -332,8 +396,8 @@ class ReadiumReaderBridge extends ChangeNotifier {
     void addAddresses(Iterable<rd.Link> links) {
       for (final link in links) {
         addresses.add(link.href);
-        addAddresses(link.alternates ?? const []);
-        addAddresses(link.children ?? const []);
+        addAddresses(link.alternates);
+        addAddresses(link.children);
       }
     }
     addAddresses(pub.readingOrder);
@@ -437,6 +501,37 @@ class ReadiumReaderBridge extends ChangeNotifier {
     final url = Uri.parse(await api.getResourceUrl(href));
     if (url.scheme != 'file') throw StateError('原书插图未能缓存到本地');
     return File.fromUri(url).readAsBytes();
+  }
+
+  String? noteImageHref(String source) {
+    final value = Uri.tryParse(source);
+    if (value == null || source.isEmpty) return null;
+    if (value.scheme == 'data') {
+      return source.length <= 24000 && value.data?.isBase64 == true &&
+          const {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
+              .contains(value.data?.mimeType)
+          ? source
+          : null;
+    }
+    if (value.hasAuthority || value.hasScheme) {
+      if (value.scheme != 'https' || value.host != 'readium_package' ||
+          value.userInfo.isNotEmpty || value.hasPort) return null;
+    }
+    final path = value.hasScheme
+        ? value.pathSegments.join('/')
+        : (Uri.tryParse(locator?.href ?? '') ?? Uri()).resolveUri(value).pathSegments.join('/');
+    String? match;
+    var length = 0;
+    for (final link in [...?publication?.resources, ...?publication?.readingOrder]) {
+      if (link.type?.startsWith('image/') != true) continue;
+      final resource = Uri.tryParse(link.href)?.pathSegments.join('/');
+      if (resource == null || resource.length <= length) continue;
+      if (path == resource || (value.hasScheme && path.endsWith('/$resource'))) {
+        match = link.href;
+        length = resource.length;
+      }
+    }
+    return match;
   }
 
   int chapterFor(rd.Locator at) {
@@ -633,7 +728,9 @@ class ReadiumReaderBridge extends ChangeNotifier {
           }
         } catch (_) {}
       }
-      final first = linkForChapter(chapter);
+      final first = fromBeginning && !_openedOnce
+          ? publication?.readingOrder.firstOrNull
+          : linkForChapter(chapter);
       _openedOnce = true;
       if (initialLocator == null && first != null)
         initialLocator = publication!.locatorFromLink(first);
@@ -727,6 +824,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     try {
       await turns.navigate(() => _jumpToLocator(at, seek: seek),
         capture: () => _capturePage(allowNavigating: true),
+        present: Platform.isAndroid ? () => native.invokeMethod<void>('present') : null,
         transitionDirection: transitionDirection, chapterEntrance: chapterEntrance);
     } finally {
       _navigating = false;
@@ -742,11 +840,70 @@ class ReadiumReaderBridge extends ChangeNotifier {
     final moved = await native.invokeMethod<bool>('jump', {
       'locator': jsonEncode(at.toJson()),
       'seek': seek,
+      'style': _fixedLayout == true ? null : _appliedStyleSignature,
     });
     if (moved != true) throw StateError('原书位置未能打开');
-    await _waitForPageReady(stable: true);
+    await _waitForPageReady(stable: true, expectedHref: at.href);
     final visible = await _visibleLocator();
     if (visible != null) await _publishVisibleLocator(visible);
+  }
+
+  Future<void> _followBookLink(String href) async {
+    if (_disposed || _owner != this || _navigating) return;
+    onUserNavigation();
+    _layoutAnchor = null;
+    final ticket = ++_seekTicket;
+    _interruptPreview();
+    await command(() async {
+      if (ticket != _seekTicket) return;
+      final origin = locator;
+      int? direction;
+      _navigating = true;
+      _nativeEventTicket++;
+      try {
+        await turns.navigate(() async {
+          if (_disposed || _owner != this || ticket != _seekTicket) return;
+          final moved = await native.invokeMethod<bool>('bookLink', {
+            'href': href,
+            'style': _fixedLayout == true ? null : _appliedStyleSignature,
+          });
+          if (_disposed || _owner != this) return;
+          if (moved != true) {
+            onAction('boundary', '原书链接的目标暂时无法定位');
+          }
+          final visible = await _visibleLocator();
+          if (visible == null) return;
+          if (moved == true) direction = _bookLinkDirection(origin, visible);
+          await _publishVisibleLocator(visible);
+        }, capture: () => _capturePage(allowNavigating: true),
+          present: () => native.invokeMethod<void>('present'),
+          landedDirection: () => direction);
+      } on PlatformException {
+        if (!_disposed) onAction('boundary', '原书链接的目标暂时无法定位');
+      } finally {
+        _navigating = false;
+        if (!_disposed) notifyListeners();
+      }
+    }, waitForPreparation: false);
+  }
+
+  int? _bookLinkDirection(rd.Locator? origin, rd.Locator destination) {
+    if (origin == null) return null;
+    String resource(String href) => href.split('#').first.split('?').first;
+    final from = resource(origin.href), to = resource(destination.href);
+    if (from == to) {
+      final previous = origin.locations?.progression;
+      final current = destination.locations?.progression;
+      if (previous == null || current == null || (previous - current).abs() < 0.00001) {
+        return null;
+      }
+      return current.compareTo(previous);
+    }
+    final order = publication?.readingOrder;
+    final start = order?.indexWhere((link) => resource(link.href) == from) ?? -1;
+    final end = order?.indexWhere((link) => resource(link.href) == to) ?? -1;
+    if (start >= 0 && end >= 0) return end.compareTo(start);
+    return chapterFor(destination) < chapterFor(origin) ? -1 : 1;
   }
 
   Future<rd.Locator?> _visibleLocator() async {
@@ -795,6 +952,31 @@ class ReadiumReaderBridge extends ChangeNotifier {
         ..['locations'] = {'progression': fraction.clamp(0.0, 1.0)};
       final requested = rd.Locator.fromJson(json);
       if (requested != null) await _navigate(requested, seek: true);
+    }, waitForPreparation: false);
+  }
+
+  Future<void> goBookEdge({required bool end, required bool animated}) {
+    final ticket = ++_seekTicket;
+    _layoutAnchor = null;
+    _interruptPreview();
+    onUserNavigation();
+    return command(() async {
+      if (ticket != _seekTicket) return;
+      final publication = this.publication;
+      final order = publication?.readingOrder;
+      final link = end ? order?.lastOrNull : order?.firstOrNull;
+      if (link == null) return;
+      final position = publication?.locatorFromLink(link);
+      if (position == null) return;
+      final at = rd.Locator.fromJson(
+        position.toJson()..['locations'] = {'progression': end ? 1.0 : 0.0},
+      );
+      if (at == null) return;
+      await _navigate(
+        at,
+        seek: true,
+        transitionDirection: animated ? (end ? 1 : -1) : null,
+      );
     }, waitForPreparation: false);
   }
 
@@ -969,6 +1151,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
 
   Future<void> _waitForPageReady({
     String? anchor, int? previewVersion, bool stable = false, bool waitForPaint = true,
+    String? expectedHref,
   }) async {
     final ready = await native.invokeMethod<bool>('ready', {
       'style': _fixedLayout == true ? null : _appliedStyleSignature,
@@ -976,6 +1159,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
       'waitForPaint': waitForPaint,
       if (anchor != null) 'anchor': anchor,
       if (previewVersion != null) 'previewVersion': previewVersion,
+      if (expectedHref != null) 'expectedHref': expectedHref,
     });
     if (ready != true) throw StateError('页面尚未就绪');
   }
@@ -1141,6 +1325,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     final ticket = ++_seekTicket;
     _layoutAnchor = null;
     onUserNavigation();
+    _interruptPreview();
     var applied = false;
     await command(() async {
       if (ticket != _seekTicket) return;
@@ -1345,7 +1530,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     tint.id='wenku-reader-selection';
     (document.head||root).appendChild(tint);
   }
-  var selectionStyle=${jsonEncode('::selection,body *::selection{background-color:$selection !important;}')};
+  var selectionStyle=${jsonEncode('::selection,body *::selection{background-color:$selection !important;}::highlight(reading-range){background-color:$selection;}')};
   if(tint.textContent!==selectionStyle)tint.textContent=selectionStyle;
   if(${_fixedLayout == true})return ${jsonEncode(cssColor(paper))};
   var authored=window.__wenkuAuthoredPaper;
@@ -1539,6 +1724,38 @@ class ReadiumReaderBridge extends ChangeNotifier {
           'padding:0 ${prefs.rightMargin}px 0 ${prefs.leftMargin}px !important;'
           '-webkit-box-decoration-break:clone;box-decoration-break:clone;line-height:$lineHeight !important;}',
         );
+        // These single-image leaves can rotate landscape art after it loads.
+        // Fit the rotated bounds and keep its pre-transform box out of pagination.
+        css.write('''
+body > .kuchie.duokan-image-single:has(> img:only-child){
+  container-type:size;
+  width:100%;height:90vh;min-width:0;
+  overflow:clip;
+}
+body > .kuchie.duokan-image-single > img:only-child{
+  display:block;flex:none;
+  width:auto;height:auto;
+  max-width:100cqw !important;max-height:100cqh !important;
+}
+body > .kuchie.duokan-image-single > img.change:only-child{
+  max-width:100cqh !important;max-height:100cqw !important;
+}''');
+        // Keep the publisher's centered title and credits outside prose
+        // alignment overrides. Indenting a full-width image overflows its column.
+        css.write('''
+body > .center:has(+ .textbox > .p-author):has(+ .textbox > .p-illust) > .tilh:has(> img),
+body > .center:has(> .tilh > img) + .textbox:has(> .p-author):has(> .p-illust) > p{
+  text-indent:0 !important;
+  text-align:center !important;
+}
+@media (max-height:550px){
+  body > .center:has(> .tilh > img):has(+ .textbox > .p-author):has(+ .textbox > .p-illust){
+    margin-top:min(3em,9vh)!important;
+  }
+  body > .center:has(> .tilh > img) + .textbox:has(> .p-author):has(> .p-illust){
+    padding-bottom:min(5em,8vh);
+  }
+}''');
         if (prefs.indent) css.write('p{text-indent:2em !important;}');
         if (prefs.justify) css.write('p{text-align:justify !important;}');
         if (prefs.paragraphGapOverride)
@@ -1594,9 +1811,9 @@ class ReadiumReaderBridge extends ChangeNotifier {
                   var ready=true,w=innerWidth,h=innerHeight;
                   for(var img of Array.from(document.images)){
                     var r=img.getBoundingClientRect();
-                    var visible=r.right>0&&r.left<w&&r.bottom>0&&r.top<h;
                     var nearby=r.right>-w&&r.left<2*w&&r.bottom>-h&&r.top<2*h;
-                    if(!nearby)continue;
+                    if(!nearby||getComputedStyle(img).visibility!=='visible')continue;
+                    var visible=r.right>0&&r.left<w&&r.bottom>0&&r.top<h;
                     if(img.loading==='lazy')img.loading='eager';
                     if(!img.complete){if(visible)ready=false;continue;}
                     if(!img.naturalWidth||!img.decode)continue;
@@ -1743,7 +1960,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     if (_suspended) return const SizedBox.expand();
     if (publication == null) {
       if (error case final message?) return Center(child: Text(message));
-      return const ReadiumLoadingIndicator();
+      return const ReaderLoadingIndicator();
     }
     return ReadiumPageSurface(
       controller: turns,
@@ -1766,6 +1983,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
       onPrioritize: _interruptPreview,
       canWarm: () => !controls.value && !_paletteApplying,
       onTurnAvailable: _continueHeldDrag,
+      onBlockedCenterTap: () => controls.value = !controls.value,
       replayTap: (point) => native.invokeMethod<void>('tap', {'x': point.dx, 'y': point.dy}),
       replayPress: Platform.isAndroid
           ? (phase, point) => native.invokeMethod<void>('press', {
@@ -1792,11 +2010,9 @@ class ReadiumReaderBridge extends ChangeNotifier {
                 // Links, footnotes, annotations and selection handles retain their taps.
                 onReaderTap: onTap,
                 onReaderDrag: _pageDrag,
-                onFootnote: (markup) {
-                  final note = html.parseFragment(markup).text;
-                  if (note != null && note.trim().isNotEmpty)
-                    onAction('note', note.trim());
-                },
+                onExternalLinkActivated: (href) => onAction('externalLink', href),
+                onBookLinkActivated: (href) => unawaited(_followBookLink(href)),
+                onFootnote: (markup) => onAction('note', markup),
                 onUserNavigation: () {
                   _layoutAnchor = null;
                   _seekTicket++;
@@ -1830,7 +2046,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
             ),
           ),
           if (!_styleReady && !coverInitialEntry)
-            const ReadiumLoadingIndicator(),
+            const ReaderLoadingIndicator(),
         ],
       ),
     );

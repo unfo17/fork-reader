@@ -92,23 +92,29 @@ class Novel {
   }
 
   int directoryIndexFor(int chapter, {int paragraph = 0, int offset = 0}) {
-    var best = 0;
+    var bestIndex = 0;
+    NovelDirectoryEntry? best;
     final rows = directory;
-    var bestPosition = -1;
     for (var i = 0; i < rows.length; i++) {
-      final e = rows[i];
-      if (e.chapter < chapter ||
-          e.chapter == chapter &&
-              (e.target.paragraph < paragraph ||
-                  e.target.paragraph == paragraph &&
-                      e.target.offset <= offset)) {
-        if (e.chapter >= bestPosition) {
-          best = i;
-          bestPosition = e.chapter;
-        }
+      final entry = rows[i];
+      final target = entry.target;
+      if (entry.chapter > chapter ||
+          entry.chapter == chapter &&
+              (target.paragraph > paragraph ||
+                  target.paragraph == paragraph && target.offset > offset)) {
+        continue;
+      }
+      if (best == null ||
+          entry.chapter > best.chapter ||
+          entry.chapter == best.chapter &&
+              (target.paragraph > best.target.paragraph ||
+                  target.paragraph == best.target.paragraph &&
+                      target.offset >= best.target.offset)) {
+        bestIndex = i;
+        best = entry;
       }
     }
-    return best;
+    return bestIndex;
   }
 
   /// A page title belongs to its reading resource and source position. The
@@ -261,6 +267,7 @@ class NovelVolume {
   final int start, end;
   final int depth;
   int get length => end - start;
+  bool contains(int index) => index >= start && index < end;
 
   static List<NovelVolume> of(List<NovelChapter> chapters) {
     final result = <NovelVolume>[];
@@ -320,12 +327,22 @@ class NovelDirectoryLayout {
         parents.add(i);
       }
     }
-    volumes = _branches.isEmpty
-        ? NovelVolume.of(_chapters)
-        : [
-            for (final i in _entries.asMap().keys)
-              if (_branches[i] case final group?) group,
-          ];
+    // A flat authored TOC stays flat even if an older import inferred volume
+    // titles. Local compilations keep their explicit volume labels.
+    final authored = novel.navigation?.entries.isNotEmpty == true;
+    final compilation = novel.genre.split(' ').first == '本地合订本';
+    _useAuthoredRows = _branches.isNotEmpty || (authored && !compilation);
+    volumes = _useAuthoredRows
+        ? [for (final i in _entries.asMap().keys) ?_branches[i]]
+        : NovelVolume.of(_chapters);
+    if (!_useAuthoredRows) {
+      for (final volume in volumes) {
+        if (volume.title.isEmpty) continue;
+        for (var i = volume.start; i < volume.end; i++) {
+          _depths[i] = 1;
+        }
+      }
+    }
     _numbers = List.filled(_entries.length, null);
     for (var i = 0; i < _entries.length; i++) {
       if (!_branches.containsKey(i)) {
@@ -345,6 +362,7 @@ class NovelDirectoryLayout {
   final _numbered = <int>[];
   final _chapterTotals = <int>[0];
   late final List<int?> _numbers;
+  late final bool _useAuthoredRows;
   late final List<NovelVolume> volumes;
 
   int? numberOf(int index) => _numbers[index];
@@ -368,7 +386,7 @@ class NovelDirectoryLayout {
     return {
       for (final (index, chapter) in _chapters.indexed)
         if (chapter.title.toLowerCase().contains(text) ||
-            (_branches.isEmpty &&
+            (!_useAuthoredRows &&
                 chapter.volumeTitle.toLowerCase().contains(text)))
           index,
     };
@@ -386,14 +404,15 @@ class NovelDirectoryLayout {
           (i) => volume.start + i,
         ).any(matches.contains);
 
-    if (_branches.isEmpty) {
+    if (!_useAuthoredRows) {
       for (final volume in reversed ? volumes.reversed : volumes) {
         if (!containsMatch(volume)) continue;
         if (volume.title.isNotEmpty) yield (volume: volume, chapter: null);
         if (matches == null &&
             volume.title.isNotEmpty &&
-            !expanded.contains(volume.key))
+            !expanded.contains(volume.key)) {
           continue;
+        }
         for (var i = 0; i < volume.length; i++) {
           final index = reversed ? volume.end - i - 1 : volume.start + i;
           if (matches == null || matches.contains(index)) {

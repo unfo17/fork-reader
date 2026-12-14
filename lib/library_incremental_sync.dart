@@ -184,6 +184,14 @@ class LibraryIncrementalSync extends ChangeNotifier {
     _replica = result.replica;
   }
 
+  Future<Map<String, Object>> fullPacket() => _serialize(() async {
+    await _capture();
+    return {
+      'versions': _replica.versions,
+      'records': _replica.toJson()['records']!,
+    };
+  });
+
   Future<Map<String, Object>> packet(Object? acknowledged) =>
       _serialize(() async {
         if (!_loaded) throw const FormatException('同步尚未准备好');

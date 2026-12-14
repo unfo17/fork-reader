@@ -15,6 +15,7 @@ class CoverArrival extends StatefulWidget {
     required this.child,
     this.recordArrival = true,
     this.fade = false,
+    this.retainOnReplacement = false,
   });
 
   final Uint8List bytes;
@@ -23,6 +24,7 @@ class CoverArrival extends StatefulWidget {
   final Widget child;
   final bool recordArrival;
   final bool fade;
+  final bool retainOnReplacement;
 
   // Weak keys follow the byte cache lifetime; this is not another cover cache.
   static final _presented = Expando<bool>('presented-cover-frame');
@@ -62,7 +64,8 @@ class _CoverArrivalState extends State<CoverArrival>
   @override
   void didUpdateWidget(CoverArrival oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(widget.bytes, oldWidget.bytes)) {
+    if (!identical(widget.bytes, oldWidget.bytes) &&
+        !(widget.retainOnReplacement && _done)) {
       _clock?.stop();
       _clock?.value = 0;
       _started = false;
@@ -89,6 +92,12 @@ class _CoverArrivalState extends State<CoverArrival>
     // size resolves, but frameBuilder temporarily reports frame == null.
     // Those pixels must not be covered by the skeleton again.
     _hasFrame |= widget.ready;
+    if (_done &&
+        widget.ready &&
+        widget.retainOnReplacement &&
+        widget.recordArrival) {
+      CoverArrival._presented[widget.bytes] = true;
+    }
     if (!_hasFrame || _done) return;
     if (!widget.recordArrival) {
       _done = true;

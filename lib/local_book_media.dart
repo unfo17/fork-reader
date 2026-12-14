@@ -62,6 +62,7 @@ class LocalBookMedia {
   }
 
   static Uint8List? peek(String? url) => _touch(url)?.bytes;
+  static bool hasCachedCover(String url) => _covers.containsKey(url);
 
   /// Reader caches tag local bytes/headers with this generation. Late work from
   /// an evicted source must not populate a newly relinked book's cache.
