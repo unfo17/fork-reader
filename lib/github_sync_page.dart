@@ -183,7 +183,18 @@ class _GithubSyncPageState extends State<GithubSyncPage>
   );
 
   List<Widget> get installationForm => [
-    hint('首次使用请在个人账号创建 Reading-Sync 私有仓库，勾选添加 README。已有仓库可直接安装。'),
+    hint('首次使用请在 GitHub 个人账号安装 Reading Sync by unfo17。返回后会自动检查仓库，缺少时自动创建。'),
+    hint('已有 Reading-Sync 时，选择 Only select repositories，只勾选这个仓库。'),
+    GlassPillButton(
+      icon: CupertinoIcons.lock_shield,
+      label: '安装或配置 Reading Sync',
+      onPressed: () => openSetup(ReadingGithubApp.installation, check: true),
+    ),
+    GlassTextButton(
+      onPressed: checkInstallation,
+      child: const AppText('重新检查授权'),
+    ),
+    hint('如果 GitHub 要求先选择仓库或未开放建仓权限，可先手动创建私有仓库。'),
     GlassTextButton(
       onPressed: () => openSetup(
         Uri.https('github.com', '/new', {
@@ -191,17 +202,7 @@ class _GithubSyncPageState extends State<GithubSyncPage>
           'visibility': 'private',
         }),
       ),
-      child: const AppText('创建私有仓库'),
-    ),
-    hint('安装时选择 Only select repositories，仅勾选 Reading-Sync。已经安装的账号可以调整授权。'),
-    GlassPillButton(
-      icon: CupertinoIcons.lock_shield,
-      label: '安装或配置 GitHub App',
-      onPressed: () => openSetup(ReadingGithubApp.installation, check: true),
-    ),
-    GlassTextButton(
-      onPressed: checkInstallation,
-      child: const AppText('重新检查授权'),
+      child: const AppText('手动创建私有仓库'),
     ),
   ];
 
@@ -267,7 +268,9 @@ class _GithubSyncPageState extends State<GithubSyncPage>
       ];
     }
     return [
-      hint('登录时将复制一次性验证码并打开 GitHub。仅授权个人私有仓库 Reading-Sync，验证通过后自动合并本机和云端记录。'),
+      hint(
+        '登录时会复制一次性验证码并打开 GitHub。安装 Reading Sync 后，如个人账号下没有 Reading-Sync，将自动创建私有仓库。仅授权此仓库后会自动合并阅读记录。',
+      ),
       GlassPillButton(
         icon: CupertinoIcons.person_crop_circle,
         label: '登录 GitHub',
@@ -313,8 +316,11 @@ class _GithubSyncPageState extends State<GithubSyncPage>
                 ),
                 if (sync.login == null && !authorizing && !checking)
                   hint('同步记录不额外加密。拥有仓库读取权限的人可查看阅读历史和批注。旧版加密记录不会导入。'),
+                if (feedback != null && authorizedSession != null)
+                  hint(feedback),
                 ...accountControls,
-                if (feedback != null) hint(feedback),
+                if (feedback != null && authorizedSession == null)
+                  hint(feedback),
               ]),
               const SizedBox(height: 26),
               const ArchiveSection(title: '同步范围', code: 'SYNC / DATA'),

@@ -144,6 +144,18 @@ class GithubSyncStore {
         throw const FormatException('GitHub App 授权已失效，请重新登录');
       }
       if (res.statusCode == 404 && optional) return {'missing': true};
+      if (method == 'POST' && url.path == '/user/repos') {
+        if (res.statusCode == 403) {
+          throw const FormatException(
+            'GitHub 拒绝建仓，请检查 Reading Sync 的 Repository creation 写入权限',
+          );
+        }
+        if (res.statusCode == 409 || res.statusCode == 422) {
+          // GitHub can hide an existing private repository from this token.
+          // Recheck the installation, never modify or replace that repository.
+          return {'creationRejected': true};
+        }
+      }
       if (res.statusCode == 409 || (res.statusCode == 422 && method == 'PUT')) {
         throw const SyncConflict();
       }
@@ -247,7 +259,8 @@ class GithubSyncStore {
 
   /// Validate the installation before reading or writing any repository data.
   /// GitHub returns installations of this app across the user's organizations.
-  Future<Map> verify() async {
+  /// Only an interactive connection can supply [createWhileActive].
+  Future<Map> verify({bool Function()? createWhileActive}) async {
     final user = await api('/user');
     final uid = user['id'];
     if (uid is! int || user['login'] is! String) {
@@ -272,28 +285,7 @@ class GithubSyncStore {
             app['permissions']?['contents'] != 'write') {
           throw const FormatException('请在 GitHub 启用 Reading 的安装并允许读写仓库内容');
         }
-        if (app['repository_selection'] != 'selected') {
-          throw const FormatException(
-            '请在 GitHub 选择 Only select repositories，仅授权 Reading-Sync',
-          );
-        }
-        final installation = app['id'] as int;
-        final allowed = await api(
-          '/user/installations/$installation/repositories',
-        );
-        final repositories = allowed['repositories'] as List;
-        if (allowed['total_count'] != 1 || repositories.length != 1) {
-          throw const FormatException('请仅授权本人名下的 Reading-Sync 仓库');
-        }
-        final info = repositories.single;
-        if (info['name'] != repo ||
-            info['private'] != true ||
-            info['owner']?['id'] != uid ||
-            info['archived'] == true ||
-            info['disabled'] == true ||
-            info['permissions']?['push'] != true) {
-          throw const FormatException('请确认 Reading-Sync 为本人名下可写的私有仓库');
-        }
+        await _checkRepository(app, uid, user['login'], createWhileActive);
         return user;
       }
       if (installations.isEmpty ||
@@ -302,7 +294,89 @@ class GithubSyncStore {
       }
       page++;
     }
-    throw const FormatException('请先在个人账号安装 GitHub App，授权 Reading-Sync 后重新检查');
+    throw const FormatException('请先在 GitHub 个人账号安装 Reading Sync，再返回此页');
+  }
+
+  Future<void> _checkRepository(
+    Map app,
+    int uid,
+    String login,
+    bool Function()? createWhileActive,
+  ) async {
+    const narrowAccess = FormatException(
+      '请在 GitHub 选择 Only select repositories，仅授权 Reading-Sync',
+    );
+    final selected = app['repository_selection'] == 'selected';
+    if (!selected &&
+        (app['repository_selection'] != 'all' || createWhileActive == null)) {
+      throw narrowAccess;
+    }
+    final installation = app['id'] as int;
+    Future<Map> repositories() =>
+        api('/user/installations/$installation/repositories');
+    bool hasTarget(Map allowed) => (allowed['repositories'] as List)
+        .whereType<Map>()
+        .any((info) => _isPersonalRepo(info, uid));
+
+    // Never enumerate the user's other repositories on an 'all' installation.
+    var allowed = selected
+        ? await repositories()
+        : const <String, dynamic>{'repositories': []};
+    if (createWhileActive != null && !hasTarget(allowed)) {
+      final existing = await api('/repos/$login/$repo', optional: true);
+      if (existing['missing'] != true) throw narrowAccess;
+      if (!createWhileActive()) throw const FormatException('已取消登录');
+      final created = await _createPrivateRepository(uid);
+      // A second device might have won the race. Only retry permission reads.
+      if (selected) {
+        for (final delay in [0, 350, 900]) {
+          if (delay > 0) {
+            await Future<void>.delayed(Duration(milliseconds: delay));
+          }
+          if (!createWhileActive()) throw const FormatException('已取消登录');
+          allowed = await repositories();
+          if (hasTarget(allowed)) break;
+        }
+      }
+      if (!hasTarget(allowed)) {
+        throw FormatException(
+          created
+              ? '已创建私有仓库 Reading-Sync，请在 GitHub 仅授权该仓库后重新检查'
+              : 'GitHub 未能新建 Reading-Sync。若已有同名私有仓库，请仅授权该仓库',
+        );
+      }
+    }
+    final entries = allowed['repositories'] as List;
+    if (!selected ||
+        allowed['total_count'] != 1 ||
+        entries.length != 1 ||
+        !hasTarget(allowed)) {
+      throw narrowAccess;
+    }
+    final info = entries.single;
+    if (info['private'] != true ||
+        info['archived'] == true ||
+        info['disabled'] == true ||
+        info['permissions']?['push'] != true) {
+      throw const FormatException('请确认 Reading-Sync 为本人名下可写的私有仓库');
+    }
+  }
+
+  bool _isPersonalRepo(Map info, int uid) =>
+      info['name']?.toString().toLowerCase() == repo.toLowerCase() &&
+      info['owner']?['id'] == uid;
+
+  Future<bool> _createPrivateRepository(int uid) async {
+    final created = await api(
+      '/user/repos',
+      method: 'POST',
+      body: {'name': repo, 'private': true, 'auto_init': true},
+    );
+    if (created['creationRejected'] == true) return false;
+    if (!_isPersonalRepo(created, uid) || created['private'] != true) {
+      throw const FormatException('无法确认新仓库的归属或可见性，已停止同步');
+    }
+    return true;
   }
 
   // Separate namespace: encrypted snapshots, parts and covers from earlier

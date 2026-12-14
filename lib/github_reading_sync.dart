@@ -170,7 +170,9 @@ class GithubReadingSync extends ChangeNotifier {
     _update();
     try {
       final store = GithubSyncStore(session.token);
-      final user = await store.verify();
+      final user = await store.verify(
+        createWhileActive: () => !closed && (active?.call() ?? true),
+      );
       verified = user;
       if (closed || active?.call() == false) {
         message = null;
