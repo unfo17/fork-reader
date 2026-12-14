@@ -5922,6 +5922,27 @@ class ReaderPage extends StatefulWidget {
   State<ReaderPage> createState() => _ReaderPageState();
 }
 
+/// Animate the live article as a unit. The surrounding paper, controls and
+/// status overlays stay still, and resuming needs no capture or repagination.
+class ReaderResumeTransition extends StatelessWidget {
+  const ReaderResumeTransition({super.key, required this.animation, required this.child});
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final progress = animation.drive(CurveTween(curve: Curves.easeOutCubic));
+    return AnimatedBuilder(
+      animation: progress,
+      child: FadeTransition(opacity: progress, child: child),
+      builder: (context, article) => Transform.translate(
+        offset: Offset(0, 10 * (1 - progress.value)),
+        child: article,
+      ),
+    );
+  }
+}
+
 class _ReaderPageState extends State<ReaderPage>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   ReadiumReaderBridge? _readium;
@@ -5934,17 +5955,25 @@ class _ReaderPageState extends State<ReaderPage>
   double? _nativeSeekPreview;
   int _nativeSeekRequest = 0;
   String? _nativeText;
-  final _nativeSelection = ValueNotifier<({String text, Rect bounds, Offset start, Offset end, bool settled})?>(null);
+  final _nativeSelection = ValueNotifier<({String text, Rect bounds, ReaderRangeHandles? handles})?>(null);
+  void _clearReaderSelection() {
+    _selection.clear();
+    if (_nativeSelection.value != null) {
+      _nativeSelection.value = null;
+      unawaited(_readium?.clearSelection());
+    }
+  }
+
   void _nativeSelectionEnded() {
     if (!mounted) return;
     _selection.value = false;
     _nativeSelection.value = null;
   }
 
-  void _nativeSelected(String text, Rect bounds, Offset start, Offset end, bool settled) {
+  void _nativeSelected(String text, Rect bounds, ReaderRangeHandles? handles) {
     if (!mounted || text.isEmpty) return;
     _selection.value = true;
-    _nativeSelection.value = (text: text, bounds: bounds, start: start, end: end, settled: settled);
+    _nativeSelection.value = (text: text, bounds: bounds, handles: handles);
   }
 
   String? _nativeReportedError;
@@ -6765,6 +6794,7 @@ class _ReaderPageState extends State<ReaderPage>
   double _layoutTextScale = 1;
   double _readingInset = 0;
   int _contentGeneration = 0;
+  late final AnimationController _resumeArticle;
   late final AnimationController _chapterReveal;
   bool _chapterRevealPending = false;
   int _chapterRevealFirst = 0;
@@ -6839,7 +6869,7 @@ class _ReaderPageState extends State<ReaderPage>
         chapterEntrance != _chapterEntrance) {
       final position = _currentPosition();
       if (position != null) _prepareRestore(position);
-      _selection.clear();
+      _clearReaderSelection();
       _stopAutoScroll();
     }
     if (paper != _paper ||
@@ -7033,9 +7063,7 @@ class _ReaderPageState extends State<ReaderPage>
     _cancelExitRequest();
     if (_selection.value) {
       AppHaptics.play(context, HapticCue.selection);
-      _selection.clear();
-      unawaited(_readium?.clearSelection());
-      _nativeSelectionEnded();
+      _clearReaderSelection();
       return;
     }
     if (_autoRunning) {
@@ -7081,6 +7109,9 @@ class _ReaderPageState extends State<ReaderPage>
     widget.state.readerSettingsChanges.addListener(_paperChanged);
     widget.state.illustrationChanges.addListener(_illustrationLayoutChanged);
     _autoScroll = createTicker(_autoTick);
+    _resumeArticle = AnimationController(
+      vsync: this, value: 1, duration: const Duration(milliseconds: 340),
+    );
     _chapterReveal = AnimationController(
       vsync: this,
       duration: NovelMotion.enter,
@@ -7253,6 +7284,7 @@ class _ReaderPageState extends State<ReaderPage>
     _followScroll.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _scroll.dispose();
+    _resumeArticle.dispose();
     _chapterReveal.dispose();
     _pendingChapter.dispose();
     _chrome.dispose();
@@ -7518,7 +7550,7 @@ class _ReaderPageState extends State<ReaderPage>
     }
     _enablingFollow = true;
     _stopAutoScroll();
-    _selection.clear();
+    _clearReaderSelection();
     try {
       await listening.setFollow(true);
       if (!mounted) return;
@@ -7754,7 +7786,7 @@ class _ReaderPageState extends State<ReaderPage>
     }
     _chapterSwitchTicket++;
     _pendingChapter.value = null;
-    _selection.clear();
+    _clearReaderSelection();
     if (!listeningFollow) _suspendListeningFollow();
     _clearBookmarkLanding();
     _bookmarkLandingPending = highlightBookmark;
@@ -7895,7 +7927,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   Future<void> _catalogue() async {
     _cancelExitRequest();
-    _selection.clear();
+    _clearReaderSelection();
     if (_catalogueOpen ||
         _toolsOpen ||
         _findOpen ||
@@ -8400,9 +8432,7 @@ class _ReaderPageState extends State<ReaderPage>
         return;
       _cancelExitRequest();
       if (_selection.value) {
-        _selection.clear();
-        unawaited(_readium!.clearSelection());
-        _nativeSelectionEnded();
+        _clearReaderSelection();
         return;
       }
       _stopAutoScroll();
@@ -8434,7 +8464,7 @@ class _ReaderPageState extends State<ReaderPage>
     }
     if (_selection.value) {
       AppHaptics.play(context, HapticCue.selection);
-      _selection.clear();
+      _clearReaderSelection();
       return;
     }
     _stopAutoScroll();
@@ -8734,7 +8764,7 @@ class _ReaderPageState extends State<ReaderPage>
     }
     AppHaptics.play(context, HapticCue.action);
     _noteOpen = true;
-    _selection.clear();
+    _clearReaderSelection();
     _stopAutoScroll();
     _followTicket++;
     _followScroll.cancel();
@@ -8817,11 +8847,13 @@ class _ReaderPageState extends State<ReaderPage>
       if (mounted && _readium != null) {
         setState(() {});
       }
+      if (animateReturn && mounted && _activityRouteCurrent && _ready &&
+          _activityOverlays.isEmpty && !_selection.value &&
+          !widget.state.reduceMotion && !MediaQuery.disableAnimationsOf(context)) {
+        _resumeArticle.forward(from: 0);
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        if (animateReturn && _activityForeground && _activityRouteCurrent &&
-            !widget.state.reduceMotion) _readium?.turns.animateReturn();
-        _listeningChanged();
+        if (mounted) _listeningChanged();
       });
     }
   }
@@ -9623,7 +9655,7 @@ class _ReaderPageState extends State<ReaderPage>
       onlyLanguage: onlyLanguage,
     );
     if (!mounted || !identical(source, _unfilteredContent)) return;
-    _selection.clear();
+    _clearReaderSelection();
     _stopAutoScroll();
     final content = source.withHiddenLanguages(
       hidden,
@@ -9808,7 +9840,7 @@ class _ReaderPageState extends State<ReaderPage>
         ),
       );
     }
-    _selection.clear();
+    _clearReaderSelection();
     _cancelExitRequest();
     _stopAutoScroll();
     _suspendListeningFollow();
@@ -9844,7 +9876,7 @@ class _ReaderPageState extends State<ReaderPage>
   Future<void> _lookupQuote(ReaderQuoteSelection selected) async {
     final text = selected.text.trim();
     if (text.isEmpty) return;
-    _selection.clear();
+    _clearReaderSelection();
     _cancelExitRequest();
     _stopAutoScroll();
     _suspendListeningFollow();
@@ -9899,7 +9931,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   Future<void> _volumeIllustrations() async {
     _cancelExitRequest();
-    _selection.clear();
+    _clearReaderSelection();
     _stopAutoScroll();
     _suspendListeningFollow();
     await pushNovelPage<void>(
@@ -9956,7 +9988,7 @@ class _ReaderPageState extends State<ReaderPage>
             anchor.paragraph >= source.paragraphs.length)) {
       return;
     }
-    _selection.clear();
+    _clearReaderSelection();
     _stopAutoScroll();
     _suspendListeningFollow();
     final inserted = await pushNovelPage<bool>(
@@ -10224,7 +10256,7 @@ class _ReaderPageState extends State<ReaderPage>
       return;
     }
     if (_selection.value) {
-      _selection.clear();
+      _clearReaderSelection();
       _cancelExitRequest();
       return;
     }
@@ -10947,7 +10979,7 @@ class _ReaderPageState extends State<ReaderPage>
                             _chromeProgressActive = active;
                             _typographyPreviewing = active;
                             if (active) {
-                              _selection.clear();
+                              _clearReaderSelection();
                               _stopAutoScroll();
                               _suspendListeningFollow();
                               _clearBookmarkLanding();
@@ -11237,7 +11269,9 @@ class _ReaderPageState extends State<ReaderPage>
                           const CustomSemanticsAction(label: '切换阅读控件'):
                               _toggleChrome,
                         },
-                        child: _readium != null
+                        child: ReaderResumeTransition(
+                          animation: _resumeArticle,
+                          child: _readium != null
                             ? _nativeBody(context)
                             : ReaderSelection(
                                 controller: _selection,
@@ -11261,6 +11295,7 @@ class _ReaderPageState extends State<ReaderPage>
                                   ),
                                 ),
                               ),
+                        ),
                       ),
                     ),
                   ),
@@ -11344,9 +11379,9 @@ class _ReaderPageState extends State<ReaderPage>
                 builder: (context, selected, _) => selected == null
                     ? const SizedBox.shrink()
                     : ReaderSelectionOverlay(
-                        settled: selected.settled,
-                        start: selected.start,
-                        end: selected.end,
+                        handles: selected.handles,
+                        onMove: _readium!.moveSelection,
+                        onDismiss: _clearReaderSelection,
                         bounds: selected.bounds,
                         onAction: (action) => _nativeAction(action, selected.text),
                       ),
@@ -12014,7 +12049,7 @@ class _ReaderPageState extends State<ReaderPage>
   }) async {
     _cancelExitRequest();
     if (_toolsOpen || _catalogueOpen || _findOpen) return;
-    _selection.clear();
+    _clearReaderSelection();
     _stopAutoScroll();
     _toolsOpen = true;
     _followTicket++;
@@ -12208,7 +12243,7 @@ class _ReaderPageState extends State<ReaderPage>
     final position = _currentPosition();
     if (sync == null || position == null || !_canHandoff(context)) return;
     _cancelExitRequest();
-    _selection.clear();
+    _clearReaderSelection();
     _stopAutoScroll();
     _followTicket++;
     _followScroll.cancel();

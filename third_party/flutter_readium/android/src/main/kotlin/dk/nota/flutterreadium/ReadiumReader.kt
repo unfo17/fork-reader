@@ -391,25 +391,69 @@ object ReadiumReader :
         }
     }
 
-    suspend fun appSelectionSnapshot(): Map<String, Any>? {
+    // Keep the DOM range in its own document. Only one layer owns the drag:
+    // Flutter for CSS Highlights, otherwise the standard WebView handles.
+    private var rangeView: android.webkit.WebView? = null
+    private var rangeGeneration = 0
+    val hasReaderRange get() = rangeView != null
+
+    fun clearReaderRange() {
+        rangeGeneration++
+        val view = rangeView ?: return
+        rangeView = null
+        view.evaluateJavascript("CSS.highlights.delete('reading-range');", null)
+        appSelectionDidEnd?.invoke()
+    }
+
+    suspend fun appSelectionSnapshot(
+        handle: String? = null, x: Double = 0.0, y: Double = 0.0,
+    ): Map<String, Any>? {
         val root = currentReaderWidget?.getView() ?: return null
         val view = appVisibleWebView() ?: return null
         val locator = epubNavigator?.currentLocator?.value ?: return null
+        val generation = rangeGeneration
+        val viewPosition = IntArray(2).also(view::getLocationInWindow)
+        val rootPosition = IntArray(2).also(root::getLocationInWindow)
+        val density = root.resources.displayMetrics.density.toDouble()
+        if (view.width <= 0 || view.height <= 0) return null
+        if (handle != null && (rangeView !== view || !x.isFinite() || !y.isFinite())) return null
+        val px = (x * density + rootPosition[0] - viewPosition[0]) / view.width
+        val py = (y * density + rootPosition[1] - viewPosition[1]) / view.height
         val raw = kotlinx.coroutines.suspendCancellableCoroutine<String?> { continuation ->
             view.evaluateJavascript("""
                 (function(){
                     const selection = window.getSelection();
-                    if (!selection || !selection.rangeCount || selection.isCollapsed) return null;
-                    let text;
-                    try { text = readium.getCurrentSelection()?.text; } catch (_) {}
-                    const highlight = selection.toString();
+                    const moving = ${handle != null}, start = ${handle == "start"};
+                    const key = 'reading-range';
+                    let text, range;
+                    if (moving) {
+                        const saved = CSS.highlights.get(key)?.values().next().value;
+                        if (!saved || !saved.startContainer.isConnected) return null;
+                        const hit = document.caretRangeFromPoint(
+                            Math.max(0, Math.min(innerWidth-1, $px * innerWidth)),
+                            Math.max(0, Math.min(innerHeight-1, $py * innerHeight)));
+                        if (!hit || hit.startContainer.nodeType !== 3) return null;
+                        range = saved.cloneRange();
+                        if (start) range.setStart(hit.startContainer, hit.startOffset);
+                        else range.setEnd(hit.startContainer, hit.startOffset);
+                        if (range.collapsed) return null;
+                        text = {
+                            before: range.startContainer.textContent.slice(0,range.startOffset).slice(-80),
+                            after: range.endContainer.textContent.slice(range.endOffset,range.endOffset+80)
+                        };
+                    } else {
+                        if (!selection || !selection.rangeCount || selection.isCollapsed) return null;
+                        range = selection.getRangeAt(0).cloneRange();
+                        try { text = readium.getCurrentSelection()?.text; } catch (_) {}
+                    }
+                    const highlight = moving ? range.toString() : selection.toString();
                     if (!highlight.trim()) return null;
                     text = Object.assign({}, text || {}, {highlight});
                     // A paginated selection can include off-screen columns.
                     // Anchor the toolbar to visible fragments, not their union.
                     let first, last;
                     let x = innerWidth, y = innerHeight, right = 0, bottom = 0;
-                    for (const r of selection.getRangeAt(0).getClientRects()) {
+                    for (const r of range.getClientRects()) {
                         if (!r.width || !r.height || r.right <= 0 || r.bottom <= 0 ||
                             r.left >= innerWidth || r.top >= innerHeight) continue;
                         if (!first) first = r;
@@ -420,10 +464,17 @@ object ReadiumReader :
                         bottom = Math.max(bottom, Math.min(innerHeight, r.bottom));
                     }
                     if (right <= x || bottom <= y) return null;
-                    const rtl = getComputedStyle(document.documentElement).direction === 'rtl';
-                    return {text, x, y, width: right-x, height: bottom-y, viewport: innerWidth,
-                        startX: rtl ? first.right : first.left, startY: first.top + first.height/2,
-                        endX: rtl ? last.left : last.right, endY: last.top + last.height/2};
+                    const rtl = getComputedStyle(first && range.startContainer.parentElement || document.body).direction === 'rtl';
+                    let custom = false;
+                    if (window.Highlight && window.CSS?.highlights && document.caretRangeFromPoint) {
+                        try {
+                            CSS.highlights.set(key, new Highlight(range));
+                            custom = true;
+                        } catch (_) {}
+                    }
+                    return {text, x, y, custom, rtl, width: right-x, height: bottom-y, viewport: innerWidth,
+                        startX: rtl ? first.right : first.left, startY: first.bottom, startH: first.height,
+                        endX: rtl ? last.left : last.right, endY: last.bottom, endH: last.height};
                 })()
             """.trimIndent()) { value ->
                 if (continuation.isActive) continuation.resumeWith(Result.success(value))
@@ -434,17 +485,25 @@ object ReadiumReader :
         val text = Locator.Text.fromJSON(value.optJSONObject("text"))
         val viewport = value.optDouble("viewport")
         if (!viewport.isFinite() || viewport <= 0 || text.highlight.isNullOrBlank()) return null
-        val viewPosition = IntArray(2).also(view::getLocationInWindow)
-        val rootPosition = IntArray(2).also(root::getLocationInWindow)
-        val density = root.resources.displayMetrics.density.toDouble()
+        if (generation != rangeGeneration) return null
+        if (value.optBoolean("custom") && handle == null) {
+            rangeView = view
+            // Chromium keeps its popup handles alive after ActionMode.finish().
+            // The CSS Highlight owns a cloned range, so remove the OS selection.
+            view.evaluateJavascript("window.getSelection()?.removeAllRanges()", null)
+        }
         val scale = view.width / viewport / density
         return mapOf(
             "locator" to locator.copy(text = text).toJSON().toString(),
+            "custom" to value.optBoolean("custom"),
+            "rtl" to value.optBoolean("rtl"),
             "handles" to listOf(
                 (viewPosition[0] - rootPosition[0]) / density + value.getDouble("startX") * scale,
                 (viewPosition[1] - rootPosition[1]) / density + value.getDouble("startY") * scale,
                 (viewPosition[0] - rootPosition[0]) / density + value.getDouble("endX") * scale,
                 (viewPosition[1] - rootPosition[1]) / density + value.getDouble("endY") * scale,
+                value.getDouble("startH") * scale,
+                value.getDouble("endH") * scale,
             ),
             "bounds" to listOf(
                 (viewPosition[0] - rootPosition[0]) / density + value.getDouble("x") * scale,
@@ -786,7 +845,7 @@ object ReadiumReader :
 
     fun appOwnsPageGestures(): Boolean = appSelectionToolbar &&
         epubNavigator != null && epubNavigator?.preferences?.scroll != true &&
-        appSelectionMode == null
+        appSelectionMode == null && !hasReaderRange
 
     // Snapshot identity must not resolve DOM selectors or traverse the TOC.
     fun appPageKeyJson(): String? = epubNavigator?.currentLocator?.value?.toJSON()?.toString()
@@ -2031,6 +2090,7 @@ object ReadiumReader :
 
     /** Close the active visual navigator, regardless of type (EPUB or PDF). */
     fun visualClose() {
+        clearReaderRange()
         currentReaderWidget = null
         visualNavigator?.dispose()
         visualNavigator = null

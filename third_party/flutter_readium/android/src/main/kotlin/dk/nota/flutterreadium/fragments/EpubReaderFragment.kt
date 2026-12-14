@@ -767,7 +767,6 @@ class EpubReaderFragment :
         return object : ActionMode.Callback {
             private var selectionUpdate: Job? = null
             private var stopWatching: (() -> Unit)? = null
-            private var settled = false
             private var selectionDirty = false
             private var lastSelection: Map<String, Any>? = null
 
@@ -788,15 +787,16 @@ class EpubReaderFragment :
                                 null
                             }
                             if (ReadiumReader.appSelectionMode === mode && snapshot != null &&
-                                (snapshot != lastSelection || settled)) {
+                                snapshot != lastSelection) {
                                 lastSelection = snapshot
                                 if (android.util.Log.isLoggable("ReadiumControlTiming", android.util.Log.DEBUG)) {
                                     android.util.Log.d("ReadiumControlTiming", "selectionUpdate")
                                 }
-                                ReadiumReader.appSelectionChanged?.invoke(
-                                    if (settled) snapshot + ("settled" to true) else snapshot
-                                )
-                                settled = false
+                                ReadiumReader.appSelectionChanged?.invoke(snapshot)
+                                if (ReadiumReader.hasReaderRange) {
+                                    mode?.finish()
+                                    return@launch
+                                }
                             } else if (snapshot == null && retries > 0) {
                                 retries--
                                 selectionDirty = true
@@ -818,7 +818,7 @@ class EpubReaderFragment :
                     selectionUpdate?.cancel()
                     selectionUpdate = null
                     lastSelection = null
-                    settled = false
+                    ReadiumReader.clearReaderRange()
                     stopWatching?.invoke()
                     stopWatching = runCatching {
                         ReadiumReader.watchAppSelection {
@@ -849,8 +849,6 @@ class EpubReaderFragment :
             ): Boolean {
                 if (menu == null) return false
                 if (ReadiumReader.appSelectionToolbar) {
-                    // Chromium invalidates ActionMode when the handle is released.
-                    settled = lastSelection != null
                     scheduleSelection(mode)
                     if (menu.size() == 0) return false
                     menu.clear()
@@ -904,7 +902,7 @@ class EpubReaderFragment :
                 selectionUpdate?.cancel()
                 selectionUpdate = null
                 lastSelection = null
-                ReadiumReader.appSelectionDidEnd?.invoke()
+                if (!ReadiumReader.hasReaderRange) ReadiumReader.appSelectionDidEnd?.invoke()
             }
         }
     }

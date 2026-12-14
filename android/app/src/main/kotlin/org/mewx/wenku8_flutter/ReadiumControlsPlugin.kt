@@ -84,7 +84,14 @@ class ReadiumControlsPlugin : FlutterPlugin {
                                 )
                                 result.success(null)
                             }
+                            "moveSelection" -> {
+                                result.success(ReadiumReader.appSelectionSnapshot(
+                                    if (call.argument<Boolean>("start") == true) "start" else "end",
+                                    call.argument<Double>("x")!!, call.argument<Double>("y")!!,
+                                ))
+                            }
                             "clearSelection" -> {
+                                ReadiumReader.clearReaderRange()
                                 ReadiumReader.appSelectionMode?.finish()
                                 ReadiumReader.epubEvaluateJavascript("window.getSelection().removeAllRanges();")
                                 result.success(null)

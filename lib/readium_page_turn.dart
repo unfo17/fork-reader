@@ -265,9 +265,8 @@ class ReadiumPageTurnController {
 
   void requestTurn(int direction) => _owner?._prioritizeTurn(direction);
 
-  void animateReturn() => unawaited(_owner?._animateReturn());
   void animateEntry(ReaderPageEffect effect) =>
-      unawaited(_owner?._animateReturn(effect: effect));
+      unawaited(_owner?._animateEntry(effect));
   bool get entering => _owner?._entering ?? false;
   bool get waitingForEntry => _owner?._coverInitialEntry ?? false;
 
@@ -368,7 +367,6 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
   ReadiumPageFrame? _returnFrame;
   ReaderPageEffect _entryEffect = ReaderPageEffect.staggered;
   bool _entryFromBottom = true;
-  bool _resuming = false;
   late bool _coverInitialEntry = widget.coverInitialEntry;
   ReadiumPageFrame? _from, _to;
   ReaderPageEffect _effect = ReaderPageEffect.none;
@@ -537,10 +535,9 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     _warmTimer?.cancel();
   }
 
-  Future<void> _animateReturn({ReaderPageEffect? effect}) async {
-    final initial = effect != null;
+  Future<void> _animateEntry(ReaderPageEffect effect) async {
     void clearEntryCover() {
-      if (initial && mounted && _coverInitialEntry) {
+      if (mounted && _coverInitialEntry) {
         setState(() => _coverInitialEntry = false);
         _warmLater();
       }
@@ -553,25 +550,19 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
     _stopReturnAnimation();
     final epoch = _returnEpoch, key = widget.frameKey;
     _warmTimer?.cancel();
-    if (initial) {
-      widget.onPrioritize?.call();
-      _preparationInterrupted = true;
-    }
-    ReadiumPageFrame? frame = initial ? null : (_presented ?? _cached)?.retain();
+    widget.onPrioritize?.call();
+    _preparationInterrupted = true;
+    ReadiumPageFrame? frame;
     try {
-      if (frame == null) {
-        if (_warming) await _warmDone?.future;
-        await _preparing;
-        if (mounted && _returnEpoch == epoch && !_busy) {
-          frame = initial
-              ? await (widget.captureEntry ?? widget.capture)()
-              : (_presented ?? _cached)?.retain() ?? await widget.capture();
-        }
+      if (_warming) await _warmDone?.future;
+      await _preparing;
+      if (mounted && _returnEpoch == epoch && !_busy) {
+        frame = await (widget.captureEntry ?? widget.capture)();
       }
     } catch (_) {
       // An unavailable snapshot should still reveal the live reader.
     } finally {
-      if (initial && mounted && _returnEpoch == epoch) _preparationInterrupted = false;
+      if (mounted && _returnEpoch == epoch) _preparationInterrupted = false;
     }
     if (frame == null || !mounted || _returnEpoch != epoch || key != widget.frameKey || _busy || _routePaused) {
       frame?.dispose();
@@ -579,23 +570,19 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
       if (mounted && _returnEpoch == epoch) _warmLater();
       return;
     }
-    final entryEffect = effect ?? ReaderPageEffect.staggered;
-    _returnClock.duration = initial ? widget.preferences.pageSpeed.durationFor(entryEffect) : ReaderTurnScope.duration;
+    _returnClock.duration = widget.preferences.pageSpeed.durationFor(effect);
     _returnClock.value = 0;
     setState(() {
       _returnFrame = frame;
-      _entryEffect = entryEffect;
-      _entryFromBottom = effect == null;
-      _resuming = !initial;
-      if (initial) {
-        _coverInitialEntry = false;
-        if (widget.preview != null) _cached ??= frame!.retain();
-      }
+      _entryEffect = effect;
+      _entryFromBottom = false;
+      _coverInitialEntry = false;
+      if (widget.preview != null) _cached ??= frame!.retain();
     });
-    if (initial) await WidgetsBinding.instance.endOfFrame;
+    await WidgetsBinding.instance.endOfFrame;
     if (!mounted || _returnEpoch != epoch) return;
     unawaited(_returnClock.forward().orCancel.then((_) {
-      if (mounted && _returnEpoch == epoch) _stopReturnAnimation(keepPage: initial);
+      if (mounted && _returnEpoch == epoch) _stopReturnAnimation(keepPage: true);
     }).catchError((Object error) {
       if (error is! TickerCanceled) throw error;
     }));
@@ -1665,7 +1652,6 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
           _returnFrame = target!.retain();
           _entryEffect = ReaderPageEffect.staggered;
           _entryFromBottom = true;
-          _resuming = false;
         });
         await _returnClock.forward(from: 0).orCancel;
         return;
@@ -1932,7 +1918,6 @@ class _ReadiumPageSurfaceState extends State<ReadiumPageSurface>
         frame, _returnClock, direction, true,
         !_entryFromBottom && widget.preferences.mode == ReaderMode.vertical,
         enterFromBottom: _entryFromBottom,
-        resuming: _resuming,
         fillPaper: true,
       ));
     }
@@ -2366,7 +2351,6 @@ class _ReadiumParagraphTurn extends CustomPainter {
     this.incoming,
     this.vertical, {
     this.enterFromBottom = false,
-    this.resuming = false,
     this.fillPaper = false,
     this.predecessor,
   }) : super(repaint: clock);
@@ -2374,7 +2358,7 @@ class _ReadiumParagraphTurn extends CustomPainter {
   final ReadiumPageFrame frame;
   final Animation<double> clock;
   final double direction;
-  final bool incoming, vertical, enterFromBottom, resuming;
+  final bool incoming, vertical, enterFromBottom;
   final bool fillPaper;
   final _ReadiumParagraphTurn? predecessor;
   Size? _size;
@@ -2412,12 +2396,6 @@ class _ReadiumParagraphTurn extends CustomPainter {
         ? [const Rect.fromLTRB(0, 0, 1, 1)]
         : frame.bands;
     Interval timingFor(int index) {
-      if (resuming) {
-        // Match ReaderTurnScope's original incoming paragraph timing.
-        final rank = bands.length < 2 ? 0.0 : index / (bands.length - 1);
-        final start = .06 + .56 * rank;
-        return Interval(start, start + .38, curve: Curves.easeOutCubic);
-      }
       final band = bands[index];
       if (!enterFromBottom && !vertical && bands.length > 1) {
         // Nearby short paragraphs still need distinct phases. Keep a spatial
@@ -2469,7 +2447,6 @@ class _ReadiumParagraphTurn extends CustomPainter {
   double _travel(Interval timing, double progress) {
     final fraction = timing.transform(progress);
     final distance = (incoming ? 1 - fraction : -fraction) * (enterFromBottom ? 1 : direction);
-    if (resuming) return (distance * 8 / _scaleY).roundToDouble();
     if (enterFromBottom) return (distance * frame.image.height / 2).roundToDouble();
     final offset = distance * frame.image.width;
     // Text and illustration textures may have different pixel densities.
@@ -2539,7 +2516,7 @@ class _ReadiumParagraphTurn extends CustomPainter {
       old.incoming != incoming ||
       old.direction != direction ||
       old.vertical != vertical ||
-      old.resuming != resuming || old.enterFromBottom != enterFromBottom || old.fillPaper != fillPaper ||
+      old.enterFromBottom != enterFromBottom || old.fillPaper != fillPaper ||
       old.predecessor != predecessor;
 }
 

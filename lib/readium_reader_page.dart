@@ -14,6 +14,7 @@ import 'frame_rate_settings.dart';
 import 'loading_ui.dart';
 import 'local_books.dart';
 import 'reader_preferences.dart';
+import 'reader_selection.dart';
 import 'readium_page_turn.dart';
 
 enum _ReaderDragSource { navigator, retained }
@@ -117,12 +118,13 @@ class ReadiumReaderBridge extends ChangeNotifier {
   final VoidCallback onUserNavigation;
   final VoidCallback onPageTurn;
   final ValueChanged<String> onAnnotation;
-  final void Function(String text, Rect bounds, Offset start, Offset end, bool settled) onSelection;
+  final void Function(String text, Rect bounds, ReaderRangeHandles? handles) onSelection;
   final VoidCallback onSelectionEnd;
   final _viewKey = GlobalKey();
   bool _selecting = false;
   Future<void> clearSelection() async {
     _selecting = false;
+    _pendingHandle = null;
     if (Platform.isAndroid && _owner == this)
       await native.invokeMethod<void>('clearSelection');
   }
@@ -143,14 +145,42 @@ class ReadiumReaderBridge extends ChangeNotifier {
     if (text == null || text.isEmpty) return;
     selectedLocator = at;
     final handles = snapshot['handles'];
-    if (handles is List && handles.length == 4 &&
+    ReaderRangeHandles? range;
+    if (snapshot['custom'] == true && handles is List && handles.length == 6 &&
         handles.every((n) => n is num && n.isFinite)) {
-      final points = handles.cast<num>();
-      onSelection(text, bounds,
-        Offset(points[0].toDouble(), points[1].toDouble()),
-        Offset(points[2].toDouble(), points[3].toDouble()), snapshot['settled'] == true);
-    } else {
-      onSelection(text, bounds, bounds.centerLeft, bounds.centerRight, true);
+      final v = handles.cast<num>().map((n) => n.toDouble()).toList();
+      range = (
+        start: Rect.fromLTWH(v[0], v[1] - v[4], 0, v[4]),
+        end: Rect.fromLTWH(v[2], v[3] - v[5], 0, v[5]),
+        rtl: snapshot['rtl'] == true,
+      );
+    }
+    onSelection(text, bounds, range);
+  }
+
+  // Coalesce pointer moves while WebView resolves the previous DOM caret.
+  ({bool start, Offset point})? _pendingHandle;
+  bool _movingHandle = false;
+  Future<void> moveSelection(bool start, Offset point) async {
+    _pendingHandle = (start: start, point: point);
+    if (_movingHandle) return;
+    _movingHandle = true;
+    try {
+      while (_pendingHandle != null && _selecting && !_disposed && _owner == this) {
+        final next = _pendingHandle!;
+        _pendingHandle = null;
+        final snapshot = await native.invokeMapMethod<String, dynamic>('moveSelection', {
+          'start': next.start, 'x': next.point.dx, 'y': next.point.dy,
+        });
+        if (snapshot != null && _selecting && !_disposed && _owner == this) {
+          _selected(snapshot);
+        }
+      }
+    } on PlatformException {
+      // A resource may have closed while the handle was moving.
+      if (!_disposed && _owner == this) await clearSelection();
+    } finally {
+      _movingHandle = false;
     }
   }
 
@@ -1488,7 +1518,7 @@ class ReadiumReaderBridge extends ChangeNotifier {
     tint.id='wenku-reader-selection';
     (document.head||root).appendChild(tint);
   }
-  var selectionStyle=${jsonEncode('::selection,body *::selection{background-color:$selection !important;}')};
+  var selectionStyle=${jsonEncode('::selection,body *::selection{background-color:$selection !important;}::highlight(reading-range){background-color:$selection;}')};
   if(tint.textContent!==selectionStyle)tint.textContent=selectionStyle;
   if(${_fixedLayout == true})return ${jsonEncode(cssColor(paper))};
   var authored=window.__wenkuAuthoredPaper;

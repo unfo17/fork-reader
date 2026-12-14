@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -532,82 +531,110 @@ Widget _selectionAction({
   ),
 );
 
-/// The same reader action buttons for a native Readium selection.
-/// WebView owns the handles, which can live in a separate Android popup.
-/// Follow the moving range endpoint instead of relying on Flutter pointer events.
+/// Endpoints of a DOM selection in logical reader coordinates.
+typedef ReaderRangeHandles = ({Rect start, Rect end, bool rtl});
+
+/// Android EPUBs keep a DOM range for text and locator resolution. The touch
+/// handles and magnifier are the same Material controls as SelectionArea.
 class ReaderSelectionOverlay extends StatefulWidget {
   const ReaderSelectionOverlay({
-    super.key, required this.start, required this.end, required this.bounds, required this.settled,
+    super.key,
+    required this.handles,
+    required this.bounds,
     required this.onAction,
+    required this.onMove,
+    required this.onDismiss,
   });
-  final Offset start, end;
-  final bool settled;
+  final ReaderRangeHandles? handles;
   final Rect bounds;
   final ValueChanged<String> onAction;
+  final void Function(bool start, Offset point) onMove;
+  final VoidCallback onDismiss;
 
   @override
   State<ReaderSelectionOverlay> createState() => _ReaderSelectionOverlayState();
 }
 
 class _ReaderSelectionOverlayState extends State<ReaderSelectionOverlay> {
-  Timer? _settle;
-  Offset? _point;
-
-  @override
-  void didUpdateWidget(ReaderSelectionOverlay oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.settled) {
-      _settle?.cancel();
-      _point = null;
-      return;
-    }
-    final start = (oldWidget.start - widget.start).distanceSquared;
-    final end = (oldWidget.end - widget.end).distanceSquared;
-    if (start < 1 && end < 1) return;
-    _point = start > end ? widget.start : widget.end;
-    _settle?.cancel();
-    // Some WebView builds omit the final ActionMode invalidation.
-    _settle = Timer(const Duration(milliseconds: 780), () {
-      if (mounted) setState(() => _point = null);
-    });
-  }
+  final _info = ValueNotifier(MagnifierInfo.empty);
+  int? _pointer;
+  Offset _offset = Offset.zero;
 
   @override
   void dispose() {
-    _settle?.cancel();
+    _info.dispose();
     super.dispose();
+  }
+
+  void _finish(PointerEvent event) {
+    if (event.pointer == _pointer) setState(() => _pointer = null);
+  }
+
+  Widget _handle(ReaderRangeHandles handles, bool start, Size size) {
+    final caret = start ? handles.start : handles.end;
+    final type = start != handles.rtl
+        ? TextSelectionHandleType.left
+        : TextSelectionHandleType.right;
+    final controls = materialTextSelectionHandleControls;
+    final anchor = controls.getHandleAnchor(type, caret.height);
+    final handleSize = controls.getHandleSize(caret.height);
+    final center = caret.bottomCenter - anchor + handleSize.center(Offset.zero);
+    void update(PointerEvent event) {
+      if (_pointer != event.pointer) return;
+      final target = event.position + _offset;
+      final point = Offset(target.dx.clamp(0.0, size.width), target.dy.clamp(0.0, size.height));
+      _info.value = MagnifierInfo(
+        globalGesturePosition: point,
+        caretRect: Rect.fromCenter(center: point, width: 1, height: caret.height),
+        fieldBounds: Offset.zero & size,
+        currentLineBoundaries: Offset.zero & size,
+      );
+      if (event is PointerMoveEvent) widget.onMove(start, point);
+    }
+    return Positioned(
+      key: ValueKey('reader-handle-$start'),
+      left: center.dx - 22,
+      top: center.dy - 22,
+      width: 44,
+      height: 44,
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (event) {
+          if (_pointer != null) return;
+          _offset = caret.center - event.position;
+          setState(() => _pointer = event.pointer);
+          update(event);
+        },
+        onPointerMove: update,
+        onPointerUp: _finish,
+        onPointerCancel: _finish,
+        child: Center(child: IgnorePointer(
+          child: controls.buildHandle(context, type, caret.height),
+        )),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final point = _point;
-    if (point == null) {
-      return ReaderNativeSelectionToolbar(bounds: widget.bounds, onAction: widget.onAction);
-    }
-    return IgnorePointer(child: LayoutBuilder(builder: (context, constraints) {
-      final safe = MediaQuery.viewPaddingOf(context);
-      final area = safe.deflateRect(Offset.zero & constraints.biggest);
-      if (area.width < 132 || area.height < 112) return const SizedBox.shrink();
-      final center = Offset(
-        point.dx.clamp(area.left + 66, area.right - 66),
-        (point.dy - 76 < area.top + 28 ? point.dy + 76 : point.dy - 76)
-            .clamp(area.top + 28, area.bottom - 28),
-      );
-      return Stack(children: [
-        Positioned(
-          left: center.dx - 62, top: center.dy - 24,
-          child: RawMagnifier(
-            size: const Size(124, 48),
-            magnificationScale: 1.55,
-            focalPointOffset: point - center,
-            decoration: MagnifierDecoration(
-              shape: StadiumBorder(side: BorderSide(color: Theme.of(context).colorScheme.outline)),
-              shadows: const [BoxShadow(color: Color(0x33000000), blurRadius: 6)],
-            ),
-          ),
+    final menu = ReaderNativeSelectionToolbar(
+      bounds: widget.bounds, onAction: widget.onAction,
+    );
+    final handles = widget.handles;
+    // WebViews without CSS Highlights retain native handles and native loupe.
+    if (handles == null) return menu;
+    return LayoutBuilder(builder: (context, constraints) {
+      return Stack(fit: StackFit.expand, children: [
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onDismiss,
+          onPanStart: (_) => widget.onDismiss(),
         ),
+        _handle(handles, true, constraints.biggest),
+        _handle(handles, false, constraints.biggest),
+        if (_pointer == null) menu else TextMagnifier(magnifierInfo: _info),
       ]);
-    }));
+    });
   }
 }
 
